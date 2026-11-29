@@ -3466,7 +3466,8 @@ async def main():
     assert "共 8 条" in ex.catalog("#位面天骄图鉴", c21, doc=dc)
     dc.ext["tianjiao_defeated"] = ["青冥剑子"]
     assert "✅已获得" in ex.catalog("#位面天骄图鉴", c21, doc=dc)
-    assert "未开放兑换码兑换" in ex.catalog("#兑换码图鉴", c21, doc=dc)
+    assert "--- #兑换码图鉴 ---" in ex.catalog("#兑换码图鉴", c21, doc=dc)
+    assert "新手礼包" in ex.catalog("#兑换码图鉴", c21, doc=dc)
     pg1 = ex.catalog("#命格图鉴", c21, page=1, doc=dc)
     pg4 = ex.catalog("#命格图鉴", c21, page=4, doc=dc)
     assert "第 1/4 页" in pg1 and "第 4/4 页" in pg4 and pg1 != pg4
@@ -9415,7 +9416,7 @@ async def main():
     assert "每日" in text251 and "修仙助手" in text251
     d252 = PlayerDoc(uid="u252", name="大能", realm_index=39, ext={"xueqi": 100, "shouyuan": 9999, "power": 0})
     text252 = as250.advice(d252, "神话时代")
-    assert "渡劫" in text252 and "神话" in text252, text252
+    assert "神话" in text252 and "修仙签到" in text252, text252
 
     # —— 悬赏 / 江湖传闻
     text250b, pool250b = bt250.bounty_text(d250, "20261111", 3)

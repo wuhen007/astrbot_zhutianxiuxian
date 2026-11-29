@@ -164,6 +164,11 @@ def redeem_list(rows: Any) -> str:
         brief = "、".join(f"{k}×{v}" for k, v in items.items())
         if stones:
             brief += f"｜灵石×{stones:,}" if brief else f"灵石×{stones:,}"
+        gate = e.get("gate")
+        if gate:
+            m_min = int(gate.get("mijing", 0) or 0) if isinstance(gate, dict) else 16
+            x_min = int(gate.get("xiangu", 0) or 0) if isinstance(gate, dict) else 14
+            brief += f"｜门槛：秘境≥{m_min} 或 仙古≥{x_min}"
         lines.append(f"· {name}｜码 {masked}｜{brief or desc or '神秘奖励'}")
     lines.append("兑换：#兑换码兑换 完整码")
     return "\n".join(lines)
@@ -185,6 +190,23 @@ def redeem(doc: PlayerDoc, rows: Any, code: str, now: float,
             break
     if entry is None:
         return False, "【兑换码·无效】兑换码无效（#兑换码图鉴 查看在册名单）。", {}, 0
+    gate = entry.get("gate")
+    if gate:
+        try:
+            from . import extra_cultivation as _ec
+            mijing_lv = _ec.level_of(doc, "mijing")
+            xiangu_lv = _ec.level_of(doc, "xiangu")
+        except Exception:
+            mijing_lv = xiangu_lv = 0
+        if isinstance(gate, dict):
+            ok_gate = (mijing_lv >= int(gate.get("mijing", 0) or 0)
+                       or xiangu_lv >= int(gate.get("xiangu", 0) or 0))
+        else:
+            ok_gate = mijing_lv >= 16 or xiangu_lv >= 14
+        if not ok_gate:
+            name_g, _, _, _ = _rewards_of(entry)
+            return False, (f"「{name_g}」此等因果你承受不起——"
+                           "需秘境等级≥16 或 仙古等级≥14（人道领域绝巅）。"), {}, 0
     name, items, stones, _ = _rewards_of(entry)
     redeemed = list(st.get("redeemed") or [])
     if code.upper() in redeemed or name in redeemed:

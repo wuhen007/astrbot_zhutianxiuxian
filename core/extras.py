@@ -132,8 +132,6 @@ def catalog(cmd: str, content: Callable[[str], Any], page: int = 1,
         return "\n".join(lines)
     if not rows:
         lines.append("当前没有可用记录。")
-        if cmd == "#兑换码图鉴":
-            lines.append("本移植未开放兑换码兑换（原版兑换码绑定全局推送群，单群插件无此场景）。")
         lines.append(f"你的已获得记录：{len(owned)} 条。")
         return "\n".join(lines)
     pages = max(1, (len(rows) + CATALOG_PER_PAGE - 1) // CATALOG_PER_PAGE)
