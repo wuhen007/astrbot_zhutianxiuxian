@@ -1057,7 +1057,7 @@ async def main():
 
     lvl, realm = 1, 3
     ns, ng, nsec = quest_mod.requirements(lvl, realm)
-    assert ns == ng == (5 + 6) * 20000 and nsec == 2, (ns, ng, nsec)
+    assert ns == ng == 800 and nsec == 2, (ns, ng, nsec)
     rec = quest_mod.accept_record(None, "u1", "2026-11-01")
     assert rec["w1"] == rec["w2"] == rec["w3"] == 1 and rec["renwu"] == 0
     rec["j1"] = ns

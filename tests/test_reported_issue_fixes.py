@@ -1,0 +1,162 @@
+import ast
+import unittest
+from pathlib import Path
+
+from core import academy, assistant, cultivate, dibing, items, market, quest, sellall, xiangu
+from core.player import PlayerDoc
+
+
+PLUGIN = Path(__file__).resolve().parents[1]
+MAIN_SOURCE = (PLUGIN / "main.py").read_text(encoding="utf-8")
+MAIN_TREE = ast.parse(MAIN_SOURCE)
+PLUGIN_CLASS = next(
+    node for node in MAIN_TREE.body
+    if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin"
+)
+HANDLERS = {
+    node.name: node for node in PLUGIN_CLASS.body
+    if isinstance(node, ast.AsyncFunctionDef)
+}
+
+
+class ReportedIssueFixTests(unittest.TestCase):
+    def test_new_player_daily_stone_targets_fit_sign_in_income_and_scale(self):
+        consume, earn, secret_runs = quest.requirements(1, 0)
+        self.assertEqual((consume, earn, secret_runs), (200, 200, 2))
+        self.assertLessEqual(consume, 400)
+        self.assertLess(quest.requirements(10, 10)[0], (10 * 5 + 10 * 2) * 20_000)
+
+    def test_work_rejects_silently_rounded_short_duration_with_guidance(self):
+        player = PlayerDoc(uid="short-work")
+        ok, message, updated = cultivate.start_work(player, 1)
+        self.assertFalse(ok)
+        self.assertIs(updated, player)
+        self.assertIn("最短时长为 15 分钟", message)
+        self.assertEqual(player.state, "空闲")
+
+    def test_full_health_potion_is_not_consumed(self):
+        player = PlayerDoc(uid="full-health", ext={"hp": 1_000})
+        ok, message, updated, consumed = items.use_item(
+            player, {"name": "还春丹", "HP": 5_923}, 1, max_hp=1_000
+        )
+        self.assertFalse(ok)
+        self.assertFalse(consumed)
+        self.assertIs(updated, player)
+        self.assertIn("气血正满", message)
+
+    def test_market_accepts_star_and_space_separated_targets(self):
+        self.assertEqual(market.parse_trade_target("丹鼎阁*2", "buy"), ("丹鼎阁", 2))
+        self.assertEqual(market.parse_trade_target("丹鼎阁 2", "buy"), ("丹鼎阁", 2))
+        self.assertEqual(market.parse_trade_target("丹鼎阁", "sell"), ("丹鼎阁", -1))
+        self.assertIsNone(market.parse_trade_target("丹鼎阁 两张", "buy"))
+
+    def test_bound_imperial_cannot_be_sold_directly_or_in_bulk(self):
+        player = PlayerDoc(uid="bound-sale", stones=10, ext={"imperial": ["废铁"]})
+        item = {"name": "废铁", "出售价": 5}
+        ok, message, updated = items.sell(player, item, 1)
+        self.assertFalse(ok)
+        self.assertIs(updated, player)
+        self.assertIn("认主绑定", message)
+        self.assertEqual(player.stones, 10)
+
+        lookup = lambda name: {"name": name, "出售价": 5}
+        inventory = {"废铁": 1, "生骨丹": 2}
+        _text, _total, preview = sellall.preview(player, inventory, lookup)
+        self.assertNotIn("废铁", preview)
+        message, total, delta = sellall.execute(
+            player, inventory, {"废铁": 1, "生骨丹": 2}, lookup
+        )
+        self.assertEqual((total, delta), (10, {"生骨丹": -2}))
+        self.assertNotIn("废铁", message)
+
+    def test_academy_top_rank_is_reachable_at_xiangu_level_cap(self):
+        player = PlayerDoc(uid="academy-top", ext={
+            "xiangu": {"academy": {
+                "学院": academy.ACADEMY_NAME,
+                "身份": "长老亲传",
+                "分院": "仙院",
+            }}
+        })
+        ok, _message, cost = academy.promote(player, 11, 20_000)
+        self.assertTrue(ok)
+        self.assertEqual(cost, 20_000)
+        self.assertEqual(academy.rank_of(academy.state_of(player))["name"], "书院首席")
+        self.assertLessEqual(max(rank["xg"] for rank in academy.RANKS), 11)
+
+    def test_assistant_matches_the_tribulation_boundary(self):
+        before = PlayerDoc(uid="tribulation-before", realm_index=39, ext={"power": 0})
+        eligible = PlayerDoc(uid="tribulation-ready", realm_index=40, ext={"power": 0})
+        self.assertNotIn("无妄真劫境", assistant.advice(before))
+        self.assertIn("无妄真劫境", assistant.advice(eligible))
+
+    def test_xiangu_run_summary_handles_seconds_and_legacy_milliseconds(self):
+        start = 1_700_000_000
+        for started_at, now in (
+            (start, start + 125),
+            (start * 1000, start + 125),
+            (start * 1000, (start + 125) * 1000),
+        ):
+            with self.subTest(started_at=started_at, now=now):
+                result = xiangu.run_summary({"run": {"started_at": started_at}, "bag": {}}, now)
+                self.assertEqual(result["minutes"], 2)
+
+    def test_xiangu_lifecycle_shows_next_check_and_guaranteed_opening_ceiling(self):
+        text = xiangu.lifecycle_brief(
+            {"stage": "closed", "prob": 0.15, "next_check_year": 120}, 100
+        )
+        self.assertIn("第 120 世界年再次判定", text)
+        self.assertIn("提高 10%", text)
+        self.assertIn("最高 100%", text)
+
+    def test_help_defaults_to_directory_instead_of_oversized_summary(self):
+        handler = HANDLERS["handle_help"]
+        calls = [node for node in ast.walk(handler)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                 and node.func.attr == "_help_groups"]
+        self.assertEqual(calls, [])
+        self.assertIn("not key", ast.unparse(handler))
+
+    def test_empty_equip_argument_has_usable_usage_hint(self):
+        self.assertIn("格式：{CMD_EQUIP} 装备名", ast.unparse(HANDLERS["handle_equip"]))
+        self.assertIn("{CMD_BAG}", ast.unparse(HANDLERS["handle_equip"]))
+
+    def test_garden_handlers_reuse_loaded_player_document(self):
+        for name in ("handle_sec_plant", "handle_sec_harvest", "handle_sec_uproot"):
+            with self.subTest(handler=name):
+                source = ast.unparse(HANDLERS[name])
+                self.assertIn("_sec_open(event, doc=doc)", source)
+        sec_open = ast.unparse(HANDLERS["_sec_open"])
+        self.assertIn("doc: PlayerDoc | None", sec_open)
+        self.assertIn("if doc is None", sec_open)
+
+    def test_pet_feed_uses_the_player_pet_record_in_its_receipt(self):
+        source = ast.unparse(HANDLERS["handle_pet_feed"])
+        wrong_refs = [node for node in ast.walk(HANDLERS["handle_pet_feed"])
+                      if isinstance(node, ast.Subscript)
+                      and isinstance(node.value, ast.Name) and node.value.id == "pet"
+                      and isinstance(node.slice, ast.Constant) and node.slice.value == "name"]
+        self.assertEqual(wrong_refs, [])
+        self.assertIn("my_pet['name']", source)
+
+    def test_pet_placement_requires_and_atomically_consumes_inventory(self):
+        source = ast.unparse(HANDLERS["_place_pet_run"])
+        self.assertIn("inv.get(name, 0)", source)
+        self.assertIn("if removed:", source)
+        self.assertIn("await self.db.save_player", source)
+
+    def test_imperial_hints_list_supported_gold_and_valid_nurture_syntax(self):
+        source = ast.unparse(HANDLERS["handle_db_my"])
+        self.assertIn("dibing.GOLD_RARITY", source)
+        self.assertIn("#蕴养帝兵 次数", dibing.summary({"name": "测试剑"}))
+        self.assertNotIn("#蕴养帝兵*次数", dibing.summary({"name": "测试剑"}))
+
+    def test_xiangu_enter_and_confirm_do_not_reacquire_the_decorator_lock(self):
+        for name in ("handle_xgm_enter", "handle_xgm_confirm"):
+            with self.subTest(handler=name):
+                source = ast.unparse(HANDLERS[name])
+                self.assertNotIn("self._pl_lock", source)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2723,7 +2723,7 @@ class ZhutianPlugin(Star):
                 (CMD_DB_MY, "查看帝兵（品阶/潜力/融合/蕴养）"),
                 (f"{CMD_DB_FUSE} 仙金名", "融合仙金提潜力（每种限一次，九金齐备解锁雷劫）"),
                 (CMD_DB_TRIB, "雷劫洗礼进阶（需九金全融合）"),
-                (f"{CMD_DB_NURTURE}*次数", "蕴养（修为血气各 2000 万/次，三维 +50 万）"),
+                (f"{CMD_DB_NURTURE} 次数", "蕴养（修为血气各 2000 万/次，三维 +50 万）"),
                 (f"{CMD_DB_RENAME} 新名", "更名（仍须含形态字）"),
                 (f"{CMD_DB_INSCRIBE} 铭文", "刻写铭文（圣兵起/超凡入圣，每阶一道）"),
             ]},
@@ -3436,7 +3436,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         key = (catalog_name or "").strip().lstrip("#")
-        if key == "目录":
+        if not key or key == "目录":
             names = "、".join(self.HELP_CATALOGS)
             yield event.plain_result(f"【修仙帮助目录】\n可用分类：{names}\n发送「{CMD_HELP} 分类名」查看对应指令。")
             return
@@ -3465,21 +3465,6 @@ class ZhutianPlugin(Star):
             async for _r in self._smart(event, "\n".join(lines)):
                 yield _r
             return
-        groups = self._help_groups()
-        if self.render_on:
-            png = await render.render_panel(
-                "help", {"title": "诸天修仙 · 指令总览", "groups": groups}, self.panel_dir)
-            if png:
-                yield event.image_result(str(png))
-                return
-        lines = ["【诸天修仙 · 已开放指令】"]
-        for g in groups:
-            lines.append(f"—— {g['title']} ——")
-            for c, d in g["lines"]:
-                lines.append(f"{c}：{d}")
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
-
     @filter.command(CMD_UPDATE_NOTES, "查看最近的修仙更新内容")
     async def handle_update_notes(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -4352,6 +4337,9 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         name = (item_name or "").strip()
+        if not name:
+            yield event.plain_result(f"格式：{CMD_EQUIP} 装备名。先发「{CMD_BAG}」查看纳戒中的装备，装备槽位按物品类型自动判断。")
+            return
         w = dibing.system_of(doc)
         is_own_dibing = bool(w and name == w.get("name"))
         item = dibing.item_card(w) if is_own_dibing else self.item_index.get(name)
@@ -5380,14 +5368,17 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        raw = (target or "").strip()
-        name, _, qtxt = raw.partition("*")
+        parsed = market.parse_trade_target(target, side)
+        if not parsed:
+            example = "#买入 丹鼎阁*2（也可用 #买入 丹鼎阁 2）" if side == "buy" else "#卖出 丹鼎阁*2"
+            yield event.plain_result(f"格式错误：{example}")
+            return
+        name, qty = parsed
         g = await self._market()
         stock = market.find_stock(g, name)
         if not stock:
             yield event.plain_result(f"灵市没有「{name}」这家商会（#灵市 看行情）。")
             return
-        qty = int(qtxt) if qtxt.strip().lstrip("-").isdigit() else (-1 if side == "sell" else 0)
         now = time.time()
         if side == "buy":
             ok, msg = market.buy(g, doc, stock, qty, now)
@@ -7705,7 +7696,7 @@ class ZhutianPlugin(Star):
             return
         inv = await self.db.get_inventory(doc.uid)
         info = self._pet_item_info(name)
-        if not info:
+        if not info or int(inv.get(name, 0) or 0) < 1:
             yield event.plain_result(f"纳戒里没有仙宠「{name}」（仙宠需先入纳戒，或收获时驯服野外仙兽）。")
             return
         shanhe = xt_mod.yield_mult(doc, "smallworld") > 1.0
@@ -7718,8 +7709,12 @@ class ZhutianPlugin(Star):
         d = doc.model_copy(deep=True)
         d.ext["xiaoshijie"] = nw
         async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            await self.db.remove_item(doc.uid, name, 1)
+            removed = await self.db.remove_item(doc.uid, name, 1)
+            if removed:
+                await self.db.save_player(d.model_dump())
+        if not removed:
+            yield event.plain_result(f"纳戒里的仙宠「{name}」已变化，请重新查看后再安置。")
+            return
         yield event.plain_result(msg)
 
     def _pet_item_info(self, name: str) -> dict | None:
@@ -10783,7 +10778,7 @@ class ZhutianPlugin(Star):
         if not w:
             yield event.plain_result(
                 "尚未炼制本命帝兵。\n格式：#炼制帝兵 仙金名*帝兵名（名称需含剑/鼎/枪/钟/塔/镜/印/刀等形态字）\n"
-                "可用仙金：仙泪绿金、凰血赤金、龙纹黑金、永恒蓝金、神痕紫金、道劫黄金、羽化青金、混沌石精、大罗银精"
+                f"可用仙金：{'、'.join(dibing.GOLD_RARITY)}"
             )
             return
         async for r in self._smart(event, dibing.summary(w), "本命帝兵"):
@@ -12433,11 +12428,13 @@ class ZhutianPlugin(Star):
     def _sec_rows(self) -> list[dict]:
         return self.content.table("item/洞天福地") or []
 
-    async def _sec_open(self, event: AstrMessageEvent, master_only: bool = False):
+    async def _sec_open(self, event: AstrMessageEvent, master_only: bool = False,
+                        doc: PlayerDoc | None = None):
         """取玩家 + 宗门档 + 惰性运营结算。返回 (doc, row, s, cal, prefix, err)。"""
-        doc, err = await self._require_player(event)
-        if err:
-            return None, None, None, None, "", err
+        if doc is None:
+            doc, err = await self._require_player(event)
+            if err:
+                return None, None, None, None, "", err
         name = doc.ext.get("sect")
         if not name:
             return None, None, None, None, "", "道友尚无宗门，可发「#宗门列表」寻一山门。"
@@ -23866,7 +23863,7 @@ class ZhutianPlugin(Star):
         await self.db.save_player(d.model_dump())
         st = self._stats(d)
         yield event.plain_result(
-            f"「{pet['name']}」升至 {lv + gain_lv} 级（耗 {spent} 灵石）！加成上涨。\n"
+            f"「{my_pet['name']}」升至 {lv + gain_lv} 级（耗 {spent} 灵石）！加成上涨。\n"
             f"当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}"
         )
 
@@ -27718,7 +27715,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        _doc, row, s, cal, _prefix, err = await self._sec_open(event)
+        _doc, row, s, cal, _prefix, err = await self._sec_open(event, doc=doc)
         if err:
             yield event.plain_result(err)
             return
@@ -27738,7 +27735,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        _doc, row, s, cal, _prefix, err = await self._sec_open(event)
+        _doc, row, s, cal, _prefix, err = await self._sec_open(event, doc=doc)
         if err:
             yield event.plain_result(err)
             return
@@ -27760,7 +27757,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        _doc, row, s, cal, _prefix, err = await self._sec_open(event)
+        _doc, row, s, cal, _prefix, err = await self._sec_open(event, doc=doc)
         if err:
             yield event.plain_result(err)
             return

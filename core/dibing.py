@@ -218,5 +218,5 @@ def summary(d: Mapping) -> str:
         f"已融仙金 {total}/9：{'、'.join(fused) or '（仅主材）'}\n"
         f"铭文：{'、'.join(d.get('inscriptions') or []) or '（未刻）'}\n"
         f"蕴养：{d.get('nurture', 0)}/{cap}\n"
-        f"#装备 {d.get('name')} 穿戴｜#蕴养帝兵*次数｜#融合帝兵 仙金｜#雷劫洗礼帝兵｜#为帝兵更名 新名"
+        f"#装备 {d.get('name')} 穿戴｜#蕴养帝兵 次数｜#融合帝兵 仙金｜#雷劫洗礼帝兵｜#为帝兵更名 新名"
     )

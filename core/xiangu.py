@@ -1462,7 +1462,10 @@ def lifecycle_brief(lc: Mapping, world_year: int) -> str:
     if stage == "preparing":
         remain = max(0, int(lc.get("prep_end_year", 0)) - year)
         return f"{icon} 仙古花蕾·现世凝聚（尚需 {remain} 年绽放）"
-    return f"{icon} 仙古花蕾·沉寂（气运汇聚中，开启概率 {float(lc.get('prob', 0.05)):.0%}）"
+    probability = min(1.0, max(0.0, float(lc.get("prob", 0.05) or 0.05)))
+    next_check = max(year, int(lc.get("next_check_year", 0) or 0))
+    return (f"{icon} 仙古花蕾·沉寂（气运汇聚中；第 {next_check} 世界年再次判定，"
+            f"当前开启概率 {probability:.0%}；每次未开启后提高 10%，最高 100%）")
 
 
 def entry_gate(doc: Any, st: Mapping, lc: Mapping, world_year: int, now: float,
@@ -1697,9 +1700,14 @@ def run_summary(st: Mapping, now: float) -> dict[str, Any]:
     run = st.get("run") or {}
     bag = bag_summary(st.get("bag") or {})
     started = float(run.get("started_at", 0) or st.get("entry_at", 0) or now)
+    now_seconds = float(now)
+    if started > 100_000_000_000:
+        started /= 1000
+    if now_seconds > 100_000_000_000:
+        now_seconds /= 1000
     return {
         "run_id": str(run.get("run_id", "")),
-        "minutes": max(0, int((now - started) / 60000)),
+        "minutes": max(0, int((now_seconds - started) / 60)),
         "item_count": bag["item_count"], "seed_count": bag["seed_count"],
         "seed_names": [str(s.get("名称") or s) for s in bag["seeds"]],
         "technique_count": bag["technique_count"],

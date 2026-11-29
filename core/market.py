@@ -40,6 +40,29 @@ LOAN_TERM_TICKS = 7 * 144              # 7 天 ÷ 10 分钟
 TIP_COST = 1_000
 AUDIT_COST = 5_000
 
+
+def parse_trade_target(target: str, side: str) -> tuple[str, int] | None:
+    """解析「名称*数量」和旧帮助中的「名称 数量」格式。"""
+    raw = str(target or "").strip()
+    if not raw or side not in ("buy", "sell"):
+        return None
+    name, separator, qty_text = raw.partition("*")
+    if not separator:
+        parts = raw.rsplit(maxsplit=1)
+        if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+            name, qty_text = parts
+        elif side == "sell" and len(parts) == 1:
+            return raw, -1
+        else:
+            return None
+    name = name.strip()
+    if not name:
+        return None
+    qty_text = qty_text.strip()
+    qty = int(qty_text) if qty_text.lstrip("-").isdigit() else 0
+    return (name, qty) if qty else None
+
+
 STOCKS = [
     {"id": "1", "name": "丹鼎阁", "sector": "丹药", "risk": "低", "limitBps": 500, "volatility": 65},
     {"id": "2", "name": "天工坊", "sector": "炼器", "risk": "低", "limitBps": 500, "volatility": 75},

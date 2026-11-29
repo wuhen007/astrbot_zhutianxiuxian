@@ -20,7 +20,7 @@ def advice(doc: PlayerDoc, era_name: str = "天命时代",
     lines: list[tuple[int, str]] = []
 
     # 硬门槛类
-    if ri >= 39 and int(ext.get("power", 0) or 0) < 2:
+    if ri >= 40 and int(ext.get("power", 0) or 0) < 2:
         lines.append((99, "🔴 你已至无妄真劫境——**先 #渡劫** 再 #登仙，否则修为白白溢出！"))
     if ri >= 25 and not ext.get("linggen"):
         lines.append((90, "🔴 灵根未开——#灵根 查看当前灵根。"))

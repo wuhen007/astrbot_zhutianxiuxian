@@ -183,6 +183,8 @@ def start_work(doc: PlayerDoc, minutes: int | None) -> tuple[bool, str, PlayerDo
     """降妖：时长按 15 分钟一档向下取整（原版 Dagong：15×48 档，未带时长默认 30 分钟）。"""
     if doc.state != "空闲":
         return False, f"道友正在「{doc.state}」中，无法分心降妖。", doc
+    if minutes is not None and int(minutes) < WORK_PERIOD:
+        return False, f"降妖最短时长为 {WORK_PERIOD} 分钟；请重新发送「#降妖 {WORK_PERIOD}分钟」或更长时长。", doc
 
     t = WORK_DEFAULT_MINUTES if minutes is None else max(1, int(minutes))
     for i in range(WORK_CYCLES, 0, -1):
@@ -292,7 +294,11 @@ def breakthrough(
                          player_breakthrough_potential_cost(doc, doc.realm_index + 1))
     available_potential = max(0, int(float(doc.ext.get("potential", 0) or 0)))
     if available_potential < need_potential:
-        return False, f"仙道潜力不足：本次突破需 {need_potential} 点（当前 {available_potential}）。", doc
+        return False, (
+            f"仙道潜力不足：本次突破需 {need_potential} 点（当前 {available_potential}）。\n"
+            "可服用潜力丹补充（#哪里有 潜力丹 查询来源，获得后用 #使用 潜力丹 1）；"
+            "每日任务与剧情支线也可获得仙道潜力。"
+        ), doc
     if doc.exp < req:
         era_note = f"（时代法则 ×{float(cost_factor):.1f}）" if abs(float(cost_factor) - 1.0) > 1e-9 else ""
         return False, (

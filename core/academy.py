@@ -30,7 +30,7 @@ RANKS: tuple[dict, ...] = (
     {"name": "内院弟子", "xg": 8, "realm": "神火境", "cost": 500, "salary": 500},
     {"name": "核心弟子", "xg": 9, "realm": "真一境", "cost": 2_000, "salary": 2_000},
     {"name": "长老亲传", "xg": 11, "realm": "天神境", "cost": 8_000, "salary": 5_000},
-    {"name": "书院首席", "xg": 12, "realm": "虚道境", "cost": 20_000, "salary": 12_000},
+    {"name": "书院首席", "xg": 11, "realm": "天神境", "cost": 20_000, "salary": 12_000},
 )
 
 BRANCH_EFFECTS: dict[str, dict] = {

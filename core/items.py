@@ -66,6 +66,12 @@ def daoxin_qty(doc, item: dict[str, Any], qty: int) -> tuple[int, str]:
     return need, note
 
 
+def bound_imperial_of(doc) -> set[str]:
+    ext = getattr(doc, "ext", {}) or {}
+    values = ext.get("imperial", ())
+    return {str(value) for value in values} if isinstance(values, (list, tuple, set)) else set()
+
+
 def locked_of(doc) -> set[str]:
     v = doc.ext.get("locked_items")
     return {str(x) for x in v} if isinstance(v, (list, tuple, set)) else set()
@@ -135,6 +141,9 @@ def sell(doc, item: dict[str, Any], qty: int) -> tuple[bool, str, Any]:
     """出售给系统：按出售价回收。"""
     from .custom_items import is_private_item
 
+    name = str(item.get("name") or "")
+    if name in bound_imperial_of(doc):
+        return False, f"「{name}」已认主绑定，不可出售或转让。", doc
     if is_private_item(item):
         return False, f"「{item.get('name') or '该装备'}」为绑定私有装备，不可出售。", doc
     if qty < 1:

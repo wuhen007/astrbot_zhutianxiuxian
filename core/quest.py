@@ -23,9 +23,13 @@ def date_key(ts: float | None = None) -> str:
 
 
 def requirements(level: int, realm: int) -> tuple[int, int, int]:
-    """返回 (需消耗灵石, 需获取灵石, 需秘境次数)。"""
-    base = max(0, int(level)) * 5 + max(0, int(realm)) * 2
-    return base * 20000, base * 20000, max(0, int(level)) + 1
+    """返回随任务等级和境界增长的新手可达目标及秘境次数。"""
+    level = max(1, int(level))
+    realm = max(0, int(realm))
+    legacy_target = (level * 5 + realm * 2) * 20_000
+    attainable_target = max(200, (level + realm) * 200)
+    stone_target = min(legacy_target, attainable_target)
+    return stone_target, stone_target, level + 1
 
 
 def step_reward(level: int, realm: int) -> int:

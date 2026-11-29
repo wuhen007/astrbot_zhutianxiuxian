@@ -7,8 +7,7 @@
   （库存，说明留待对应系统使用）；资源=灵石 150 万（1.5 亿 ÷1000）+圣药×3。
 - 一键出售：原版 `apps/User/UserSellAll.js` L1619——纳戒可售物品按图鉴出售价
   折算灵石，两步确认（清单 MD + 按钮）。
-  shortcut：原版跳过锁定/帝兵；端口库存无装备混存（equipment 独立表），排除
-  「不可交易/唯一」图鉴标记 + 关键道具白名单外全部出售。
+  关键道具白名单、锁定物品、认主帝兵与不可交易/唯一物品均由预览和执行层排除。
 
 rng 约定：无随机。
 """
@@ -107,12 +106,15 @@ KEEP_ITEMS = {"轮回命签", "命宫拓碑", "剑云海令牌", "天机符楼�
 def preview(doc: Any, inv: Mapping[str, int],
             item_lookup: Callable[[str], Mapping | None]) -> tuple[str, int, dict[str, int]]:
     """清点可售物品。返回 (清单文本, 总价, 可售表)。"""
+    from .items import bound_imperial_of
+
+    bound = bound_imperial_of(doc)
     rows: list[str] = []
     total = 0
     sellable: dict[str, int] = {}
     for name in sorted((inv or {}).keys()):
         qty = int((inv or {}).get(name, 0) or 0)
-        if qty <= 0 or name in KEEP_ITEMS:
+        if qty <= 0 or name in KEEP_ITEMS or name in bound:
             continue
         item = item_lookup(name) or {}
         if item.get("不可交易") or item.get("unique"):
@@ -134,16 +136,24 @@ def preview(doc: Any, inv: Mapping[str, int],
 def execute(doc: Any, inv: Mapping[str, int], sellable: Mapping[str, int],
             item_lookup: Callable[[str], Mapping | None]) -> tuple[str, int, dict[str, int]]:
     """执行出售（以确认时的可售表为准）。返回 (text, 灵石, 扣减表)。"""
+    from .items import bound_imperial_of
+
+    bound = bound_imperial_of(doc)
     total = 0
     delta: dict[str, int] = {}
     n = 0
     for name, qty in (sellable or {}).items():
+        item = item_lookup(name) or {}
+        if name in KEEP_ITEMS or name in bound or item.get("不可交易") or item.get("unique"):
+            continue
         cur = int((inv or {}).get(name, 0) or 0)
         if cur < qty:
             qty = cur
         if qty <= 0:
             continue
-        price = int((item_lookup(name) or {}).get("出售价", 0) or 0)
+        price = int(item.get("出售价", 0) or 0)
+        if price <= 0:
+            continue
         total += price * qty
         delta[name] = -qty
         n += qty
