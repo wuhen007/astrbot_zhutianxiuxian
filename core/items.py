@@ -98,6 +98,36 @@ def set_lock(doc, name: str, on: bool) -> tuple[bool, str]:
                   f"当前锁定 {len(cur)} 件。")
 
 
+# New flower-path tables intentionally use the port's scaled economy. Their legacy
+# duplicates keep upstream sale values, so resolve salvage by item identity rather
+# than selecting the largest duplicate price from the source tables.
+SELL_PRICE_OVERRIDES = {
+    "普通进化花粉": 50_000,
+    "灵性进化花粉": 200_000,
+    "神性进化花粉": 800_000,
+    "无暇进化花粉": 3_000_000,
+    "进化异果": 60_000,
+    "本源异果": 240_000,
+    "祖种异果": 900_000,
+    "净化花露": 120_000,
+    "本源圣药": 500_000,
+    "梦蝶仙酿": 440_000_000,
+}
+MAX_SQLITE_STONES = 2**63 - 1
+
+
+def sell_price_of(item: dict[str, Any] | None) -> int:
+    if not isinstance(item, dict):
+        return 0
+    name = str(item.get("name") or "")
+    raw = SELL_PRICE_OVERRIDES.get(name, item.get("出售价", 0))
+    try:
+        price = int(float(raw or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return price if 0 <= price <= MAX_SQLITE_STONES else 0
+
+
 def item_buy_price(item: dict[str, Any], markup: float) -> int:
     return max(0, math.ceil(float(item.get("出售价", 0)) * markup))
 
@@ -138,10 +168,12 @@ def buy(
 
 
 def sell(doc, item: dict[str, Any], qty: int) -> tuple[bool, str, Any]:
-    """出售给系统：按出售价回收。"""
+    """出售给系统：按统一回收价结算。"""
     from .custom_items import is_private_item
 
     name = str(item.get("name") or "")
+    if item.get("不可出售") or item.get("不可交易") or item.get("unique"):
+        return False, f"「{name}」标记为不可出售。", doc
     if name in bound_imperial_of(doc):
         return False, f"「{name}」已认主绑定，不可出售或转让。", doc
     if is_private_item(item):
@@ -153,9 +185,17 @@ def sell(doc, item: dict[str, Any], qty: int) -> tuple[bool, str, Any]:
         price_mult = multiplier(doc, "出售价格倍率")
     except (TypeError, ValueError):
         price_mult = 1.0
-    total = int(float(item.get("出售价", 0)) * qty * price_mult)
+    price = sell_price_of(item)
+    current_stones = int(getattr(doc, "stones", 0) or 0)
+    if price <= 0:
+        return False, f"「{item['name']}」无人收购（回收价为 0）。", doc
+    gross = price * qty * price_mult
+    if (not math.isfinite(gross)
+            or gross > MAX_SQLITE_STONES - max(0, current_stones)):
+        return False, "本次出售金额超过存档可安全记录上限，请联系服主核对物品价格。", doc
+    total = int(gross)
     if total <= 0:
-        return False, f"「{item['name']}」无人收购（出售价为 0）。", doc
+        return False, f"「{item['name']}」无人收购（回收价不足 1 灵石）。", doc
     d = doc.model_copy(deep=True)
     d.stones += total
     return True, f"【纳戒·出售】出售「{item['name']}」×{qty}，获得 {total} 灵石，当前 {d.stones}。", d

@@ -15,6 +15,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
+import astrbot.api.message_components as _qq_components
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools, register
 from .ui_kit import btn as _uk_btn, row as _uk_row, kb_result as _uk_kb, own as _uk_own, data_ok as _uk_data, encode_size_ok as _uk_size, available as _uk_avail
@@ -1095,6 +1096,14 @@ CMD_MOJIE = "#堕入魔界"
 # W33c：原版 replyOfficialMessage 玩法对齐——剑云海机缘/一键出售/再入仙途
 CMD_JYH_VISIT = "#造访剑云海"
 CMD_JYH_RULES = "#剑云海规则"
+CMD_JYH_CHOOSE = "#剑云海选择"
+CMD_SELL_CONFIRM = "#确认一键出售"
+CMD_SELL_CANCEL = "#取消一键出售"
+CMD_REBIRTH_CONFIRM = "#确认断绝此生"
+CMD_REBIRTH_CANCEL = "#取消再入仙途"
+CMD_SUBLIME_CONFIRM = "#确认极尽升华"
+CMD_SUBLIME_CANCEL = "#取消极尽升华"
+CMD_ENDLESS_META_CANCEL = "#取消重置万劫道碑"
 CMD_SELL_ALL = "#一键出售"
 CMD_REBIRTH = "#再入仙途"
 # W29 深度核查补漏 II：天机阁代币商店 + 轮回命签批量重抽
@@ -1446,6 +1455,167 @@ CMD_PET_DUEL = "#仙宠对战"
 CMD_PET_RANK = "#仙宠榜"
 CMD_PET_ADV = "#进阶仙宠"
 
+
+_QQ_BUTTON_COMMANDS = {
+    "bm.embed": CMD_BM_EMBED_ALL, "bm.sa": CMD_BM_SUMMON_A,
+    "bm.st": CMD_BM_SUMMON_T, "bm.sw": CMD_BM_SUMMON_W,
+    "dr.fight": CMD_DR_FIGHT, "dr.join": CMD_DR_JOIN,
+    "dt.mats": CMD_DT_MATS, "dt.my": CMD_DT_MY,
+    "dz.charge": CMD_DZ_CHARGE, "dz.prove": CMD_DZ_PROVE,
+    "endless.meta_no": CMD_ENDLESS_META_CANCEL,
+    "endless.meta_yes": CMD_ENDLESS_META_RESET_YES,
+    "faction.quit_no": CMD_FACTION_QUIT_CANCEL,
+    "faction.quit_yes": CMD_FACTION_QUIT_CONFIRM,
+    "fish.cast": CMD_FISH_CAST, "fl.evolve": CMD_FL_EVOLVE,
+    "fl.sense": CMD_FL_SENSE, "furn.oneclick": CMD_FURN_ONECLICK,
+    "furn.open": CMD_FURN_OPEN, "ip.rank": CMD_IP_RANK,
+    "ip.sortie": CMD_IP_SORTIE, "iw.put_all": CMD_IW_PUT_ALL,
+    "iw.upgrade": CMD_IW_UPGRADE, "jyh.c1": CMD_JYH_CHOOSE,
+    "jyh.c2": CMD_JYH_CHOOSE, "jyh.c3": CMD_JYH_CHOOSE,
+    "ls.rank": CMD_LS_RANK, "ls.tip": CMD_LS_TIP,
+    "mem.advance": CMD_MEM_ADV, "mem.sim": CMD_MEM_SIM,
+    "mg.adv": CMD_MG_ADV, "mg.keep": CMD_MG_KEEP,
+    "mg.purify": CMD_MG_PURIFY, "osw.nearest": CMD_OSW_NEAREST,
+    "osw.observe": CMD_OSW_OBSERVE, "ow.attempt": CMD_WD_ATTEMPT,
+    "ow.break": CMD_OW_BREAK, "pr.no": CMD_PR_JY_NO,
+    "pr.yes": CMD_PR_JY_YES, "pup.destroy": CMD_PUP_DESTROY,
+    "pup.keep": CMD_PUP_MY, "pup.repair": CMD_PUP_REPAIR,
+    "pup.summon": CMD_PUP_SUMMON, "rebirth.no": CMD_REBIRTH_CANCEL,
+    "rebirth.yes": CMD_REBIRTH_CONFIRM, "sc.addict": CMD_SC_ADDICT,
+    "sec.beast": CMD_SEC_BEAST, "sec.bless": CMD_SEC_BLESS,
+    "sell.no": CMD_SELL_CANCEL, "sell.yes": CMD_SELL_CONFIRM,
+    "sjm.sub": CMD_SM, "sp.chop": CMD_SP_CHOP,
+    "sp.trial": CMD_SP_TRIAL, "ss.big": CMD_SS_FIGHT_BIG,
+    "ss.small": CMD_SS_FIGHT_SMALL, "sublime.no": CMD_SUBLIME_CANCEL,
+    "sublime.yes": CMD_SUBLIME_CONFIRM, "sy.cultivate": CMD_SY_CULTIVATE,
+    "sy.seek": CMD_SY_SEEK, "tb.info": CMD_TR_INFO,
+    "tb.join": CMD_TB_JOIN, "tb.leave": CMD_TB_LEAVE,
+    "tb.start": CMD_TB_START, "tj.accept": CMD_TJ_ACCEPT,
+    "tj.reject": CMD_TJ_REJECT, "tj.slay": CMD_TJ_SLAY,
+    "tj.soul": CMD_TJ_SOUL, "tjfl.view": "#天机符楼",
+    "tjge.view": "#天机阁", "tr.start": CMD_TR_START,
+    "tssy.good": CMD_TSSY_GOOD, "tssy.holy": CMD_TSSY_HOLY,
+    "tr.create": CMD_TR_CREATE, "tr.join": CMD_TR_JOIN,
+    "rs.start": CMD_RS_START, "rs.choose": CMD_RS_CHOOSE,
+    "xb.board": CMD_XB_BOARD, "xb.open": CMD_XB_OPEN,
+    "xb.t1": CMD_XB_T1, "xb.t2": CMD_XB_T2, "xb.t4": CMD_XB_T4,
+    "xg.evac": CMD_XGM_CONFIRM, "xg.explore": CMD_XGM_EXPLORE,
+    "xg.mercy": CMD_XGN_MERCY, "xg.rules": CMD_XG_RULES,
+    "xg.show": CMD_XG_SHOW, "xg.slaughter": CMD_XGN_FISH,
+    "xg.status": CMD_XGM_STATUS, "xgd.cancel": CMD_XGD_CANCEL,
+    "xgd.confirm": CMD_XGD_CONFIRM, "xt.claim": CMD_XT_CLAIM,
+    "xt.help": CMD_XT_HELP, "ys.consolidate": CMD_YS_CONSOLIDATE,
+    "ys.enter": CMD_YS_ENTER, "wl.take": CMD_WL_TAKE,
+    "wl.reduce": CMD_WL_REDUCE,
+}
+
+
+def _qq_button_command(data) -> str | None:
+    """Return the text QQ should place in the user's input box for a game button."""
+    if not isinstance(data, dict):
+        return None
+    act = str(data.get("act") or "")
+    arg = str(data.get("a1") or "").strip()
+    if act == "page.cmd":
+        return arg if arg.startswith("#") else None
+    if act == "help.topic":
+        return f"{CMD_HELP} {arg}" if arg else CMD_HELP
+    if act == "endless.ckpt":
+        return f"{CMD_ENDLESS_CHECKPOINT} {arg}" if arg else CMD_ENDLESS_CHECKPOINT
+    if act == "mg.pick":
+        return f"{CMD_MG_CHOOSE}*{arg}" if arg else None
+    if act == "pl.go":
+        return f"{CMD_PLANE_TRAVEL} {arg}" if arg else CMD_PLANE_TRAVEL
+    if act == "hb.grab":
+        return f"{CMD_HB_GRAB} {arg}" if arg else CMD_HB_GRAB
+    if act in ("tb.join", "tr.join", "tr.create", "rs.start", "rs.choose",
+               "tj.accept", "tj.reject", "tj.soul", "tj.slay"):
+        command = _QQ_BUTTON_COMMANDS.get(act)
+        return f"{command} {arg}" if command and arg else command
+    if act in ("jyh.c1", "jyh.c2", "jyh.c3"):
+        return f"{CMD_JYH_CHOOSE} {act[-1]}"
+    if act == "rv.sub":
+        return f"#复活地球 {arg}" if arg else "#复活地球"
+    if act == "wb.water":
+        return f"#一键浇灌{arg}" if arg else None
+    if act == "xb.t3":
+        return f"{CMD_XB_T3} {arg}" if arg else CMD_XB_T3
+    if act == "xb.vow":
+        return f"{CMD_XB_VOW} {arg}" if arg else CMD_XB_VOW
+    if act == "tjge.buy":
+        return f"{CMD_TJGE_EXCHANGE} {arg}*1" if arg else None
+    if act == "tjge.wheel":
+        return f"{CMD_TJGE_WHEEL} {arg or '1'}"
+    command = _QQ_BUTTON_COMMANDS.get(act)
+    if command == CMD_JYH_CHOOSE:
+        return f"{command} {act[-1]}"
+    if command == CMD_PUP_DESTROY:
+        return f"{command} 确认"
+    if command == CMD_SM:
+        return f"{command} {arg}" if arg else command
+    return command
+
+
+def _install_qq_command_button_patch() -> bool:
+    """Render this plugin's QQ keyboard actions as fill-input command buttons."""
+    try:
+        from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
+            QQOfficialMessageEvent,
+        )
+    except Exception as exc:
+        logger.warning(f"QQ 指令填入按钮未安装：{exc}")
+        return False
+    marker = "_zhutian_command_button_patch"
+    if getattr(QQOfficialMessageEvent, marker, False):
+        return True
+    original = QQOfficialMessageEvent._parse_keyboard
+
+    def parse_keyboard(message_chain):
+        rows = [component for component in message_chain.chain
+                if isinstance(component, _qq_components.ActionRow) and component.buttons]
+        if not rows:
+            return original(message_chain)
+        buttons = [button for row in rows for button in row.buttons]
+        commands = [_qq_button_command(getattr(button.action, "data", None))
+                    if isinstance(button.action, _qq_components.Button.CallbackAction)
+                    else None for button in buttons]
+        if not commands or any(command is None for command in commands):
+            return original(message_chain)
+        if len(rows) > 5 or any(len(row.buttons) > 5 for row in rows):
+            return original(message_chain)
+        ids = [str(button.id) for button in buttons]
+        if any(not value for value in ids) or len(ids) != len(set(ids)):
+            return original(message_chain)
+        style = _qq_components.Button.Style
+        rows_payload = []
+        offset = 0
+        for row in rows:
+            row_buttons = []
+            for button in row.buttons:
+                command = commands[offset]
+                offset += 1
+                label = str(button.label or "")[:10]
+                if not label:
+                    return original(message_chain)
+                row_buttons.append({
+                    "id": str(button.id),
+                    "render_data": {"label": label, "visited_label": label,
+                                    "style": 1 if button.style == style.SUCCESS else 0},
+                    "action": {"type": 2, "permission": {"type": 2},
+                               "data": command, "enter": False,
+                               "unsupport_tips": f"请手动发送已填入的指令：{command}"},
+                })
+            rows_payload.append({"buttons": row_buttons})
+        return {"content": {"rows": rows_payload}}
+
+    try:
+        QQOfficialMessageEvent._parse_keyboard = staticmethod(parse_keyboard)
+        setattr(QQOfficialMessageEvent, marker, True)
+        return True
+    except Exception as exc:
+        logger.warning(f"QQ 指令填入按钮安装失败：{exc}")
+        return False
+
 # 参与全局物品索引的内容表（item/ 目录下）
 ITEM_TABLES = (
     "丹药列表", "道具列表", "材料列表", "草药列表", "装备列表", "功法列表",
@@ -1459,12 +1629,13 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.6",
+    "0.1.8",
     "",
 )
 class ZhutianPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
+        _install_qq_command_button_patch()
         self.config = config
         plugin_data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         legacy_data_dir = plugin_data_dir.parent / "zhutian"
@@ -1509,7 +1680,8 @@ class ZhutianPlugin(Star):
         self._adm_flags: dict = adm_mod.DIFFICULTIES[self._adm_difficulty]
         self._legacy_import_report: dict | None = None
 
-        # 物品索引：从指定类别表构建 名称→物品（同名以先出现者为准）
+        # 物品索引：同名物品的出售基价与普通查询保持首个定义一致；
+        # 新玩法的本地回收价由 core.items.sell_price_of 明确覆盖，不能按最高重复价结算。
         self.item_index: dict[str, dict] = {}
         self.sell_item_index: dict[str, dict] = {}
         dupes = 0
@@ -1520,9 +1692,7 @@ class ZhutianPlugin(Star):
             for e in table:
                 if not isinstance(e, dict) or not e.get("name") or "class" not in e:
                     continue
-                current = self.sell_item_index.get(e["name"])
-                if current is None or float(e.get("出售价", 0) or 0) > float(current.get("出售价", 0) or 0):
-                    self.sell_item_index[e["name"]] = e
+                self.sell_item_index.setdefault(e["name"], e)
                 if e["name"] in self.item_index:
                     dupes += 1
                     continue
@@ -1533,10 +1703,7 @@ class ZhutianPlugin(Star):
                 if (isinstance(item, dict) and item.get("name")
                         and "class" in item):
                     self.item_index.setdefault(item["name"], item)
-                    current = self.sell_item_index.get(item["name"])
-                    if (current is None or float(item.get("出售价", 0) or 0)
-                            > float(current.get("出售价", 0) or 0)):
-                        self.sell_item_index[item["name"]] = item
+                    self.sell_item_index.setdefault(item["name"], item)
         # W8-C4：锻炉材料九维专用索引（item_index 中"材料列表"可能先占同名条目）
         self._furn_mats = {
             e["name"]: e for e in (self.content.table("item/锻造材料") or [])
@@ -2241,7 +2408,7 @@ class ZhutianPlugin(Star):
     def _kb_next(self, event: AstrMessageEvent, title: str, row, plain: str):
         """按钮气泡带内容：标题 + 回退指令；无组件时回退纯文本（W34 排版修复）。"""
         fb = str(getattr(row, "fallback_text", "") or "")
-        text = f"{title}点击直达（或回复：{fb}）" if fb else title
+        text = f"{title}点击填入指令并发送（或直接发送：{fb}）" if fb else title
         res = self._kb(event, text, row)
         if res is not None and _uk_avail():
             res.use_markdown(True)
@@ -3431,40 +3598,221 @@ class ZhutianPlugin(Star):
         "扩展": "help2", "世界": "help",
     }
 
+    HELP_MENU_SECTIONS = {
+        "基础修炼": ("基础修炼", "每日任务"),
+        "灵修": ("灵根天资", "元神与精神宇宙", "花粉进化路", "岁云灵根", "证道与道伤"),
+        "秘境": ("历练寻宝", "裂界副本", "战斗秘境", "场域圣墟 · 花粉进化路", "彼岸世界", "无尽劫境"),
+        "职业": ("职业体系", "炼丹锻造", "锻炉 · 锻造深层"),
+        "装备战斗": ("物品装备", "本命帝兵", "本命法宝", "先天至宝", "战斗秘境"),
+        "社交宗门": ("师徒道侣", "交易社交", "势力", "宗门", "群运营"),
+        "诸天进阶": ("位面旅行", "时代与天地法则", "千年灾劫", "彼岸古文明", "位面天骄", "彼岸世界"),
+    }
+    HELP_TOPIC_LABELS = {
+        "场域圣墟 · 花粉进化路": "圣墟副本",
+        "时代与天地法则": "时代法则",
+        "至尊线": "至尊之路",
+        "元神与精神宇宙": "元神精神宇宙",
+        "时间线权柄 · 因果债": "时间线权柄",
+        "超维造物 · 超维之力": "超维之力",
+        "上苍之上 · 两处禁地": "上苍禁地",
+    }
+    HELP_MENU_ACTIONS = {
+        "基础修炼": (("踏入仙途", CMD_START), ("修仙状态", CMD_STATUS),
+                      ("每日签到", CMD_SIGN), ("每日任务", CMD_TASK_GET),
+                      ("查看任务", CMD_TASK_MY), ("闭关120分钟", f"{CMD_CLOSED} 120分钟"),
+                      ("降妖30分钟", f"{CMD_WORK} 30分钟"), ("练气突破", CMD_BREAK),
+                      ("炼体突破", CMD_BODY_BREAK)),
+        "灵修": (("我的灵根", CMD_LINGGEN_MY), ("我的命格", CMD_MINGGE),
+                 ("每日签到", CMD_SIGN)),
+        "炼体": (("我的炼体", CMD_BODY_MY), ("炼体突破", CMD_BODY_BREAK),
+                 ("幸运破体", CMD_BODY_BREAK_LUCK)),
+        "秘境": (("秘境列表", CMD_SECRET), ("秘境寻宝", CMD_SEARCH)),
+        "历练寻宝": (("秘境列表", CMD_SECRET), ("秘境寻宝", CMD_SEARCH)),
+        "职业": (("我的职业", CMD_JOB_MY),),
+        "职业体系": (("我的职业", CMD_JOB_MY),),
+        "装备战斗": (("我的装备", CMD_MY_EQUIP), ("我的纳戒", CMD_BAG)),
+        "物品装备": (("我的装备", CMD_MY_EQUIP), ("我的纳戒", CMD_BAG)),
+        "每日任务": (("接取任务", CMD_TASK_GET), ("查看任务", CMD_TASK_MY),
+                     ("领取奖励", CMD_TASK_CLAIM)),
+    }
+
+    def _help_rows(self, entries: list[tuple[str, str]], action: str = "help.topic",
+                   fallback_prefix: str = "#修仙帮助 ") -> list:
+        if not _uk_avail():
+            return []
+        rows = []
+        for offset in range(0, min(len(entries), 25), 5):
+            batch = entries[offset:offset + 5]
+            buttons = [_uk_btn(action, label, a1=target) for label, target in batch]
+            fallback = " / ".join(f"{fallback_prefix}{target}" for _, target in batch)
+            row = _uk_row(buttons, fallback=fallback)
+            if row:
+                rows.append(row)
+        return rows
+
+    def _help_result(self, event: AstrMessageEvent, text: str, rows: list,
+                     fallback: str = ""):
+        get_platform_name = getattr(event, "get_platform_name", None)
+        is_official_qq = bool(get_platform_name and get_platform_name() == "qq_official")
+        res = self._kb(event, text, *rows) if rows and is_official_qq else None
+        if res is not None:
+            return res
+        return event.plain_result(text + (f"\n\n{fallback}" if fallback else ""))
+
+    async def _help_progress(self, event: AstrMessageEvent) -> str:
+        raw = await self.db.get_player(event.get_sender_id())
+        if not raw:
+            return "尚未创建角色。建议先踏入仙途，再从每日签到、任务和双轨修炼开始。"
+        try:
+            doc = PlayerDoc(**raw)
+            era_state = await self._era_state()
+            era_name = str(era_state.get("name") or "天命时代")
+            extra = next((label for key, label in (("daolu", "秘境"),
+                                                    ("xian_gu", "仙古"),
+                                                    ("flower", "花粉"))
+                          if doc.ext.get(key)), "")
+            advice = as_mod.advice(doc, era_name, extra).splitlines()
+            body = [line for line in advice[1:] if line.strip() and not line.startswith("以本服回执")]
+            return (f"当前进度：练气第 {int(doc.realm_index) + 1} 境 · 炼体第 {int(doc.physique_index) + 1} 境\n"
+                    + "\n".join(body[:3]))
+        except Exception:
+            return "角色已建立。点击帮助分类查看玩法，或发送 #修仙助手 查看当前阶段建议。"
+
+    def _help_groups_text(self, groups: list[dict], title: str) -> str:
+        lines = [f"**{title}**"]
+        for group in groups:
+            lines.append(f"\n**{group.get('title', '')}**")
+            for command, desc in group.get("lines", []):
+                lines.append(f"`{command}` · {desc}")
+        return "\n".join(lines)
+
+    def _help_section_groups(self, key: str, groups: list[dict]) -> list[dict]:
+        by_title = {str(group.get("title") or ""): group for group in groups}
+        if key == "炼体":
+            result = []
+            for title in ("基础修炼", "灵根天资", "至尊线"):
+                group = by_title.get(title)
+                if not group:
+                    continue
+                lines = group.get("lines", [])
+                if title == "至尊线":
+                    selected = lines
+                else:
+                    terms = ("炼体", "肉身", "血气", "圣体", "霸体", "妖体", "至尊骨", "体质", "破体")
+                    selected = [(cmd, desc) for cmd, desc in lines
+                                if any(term in f"{cmd} {desc}" for term in terms)]
+                if selected:
+                    result.append({"title": "炼体成长" if title == "基础修炼" else title,
+                                   "lines": selected})
+            return result
+        if key in self.HELP_MENU_SECTIONS:
+            titles = self.HELP_MENU_SECTIONS[key]
+            return [by_title[title] for title in titles if title in by_title]
+        group = by_title.get(key)
+        return [group] if group else []
+
+    async def _help_home(self, event: AstrMessageEvent):
+        text = "**诸天修仙 · 游戏菜单**\n\n" + await self._help_progress(event)
+        rows = self._help_rows([("修仙帮助", "目录"), ("修仙职业", "职业")])
+        yield self._help_result(event, text, rows,
+                                "入口：#修仙帮助 目录 / #修仙帮助 职业")
+
+    async def _help_directory(self, event: AstrMessageEvent):
+        entries = [(label, topic) for label, topic in (
+            ("基础修炼", "基础修炼"), ("灵修", "灵修"), ("炼体", "炼体"),
+            ("秘境", "秘境"), ("职业", "职业"), ("装备战斗", "装备战斗"),
+            ("社交宗门", "社交宗门"), ("诸天进阶", "诸天进阶"),
+            ("更多目录", "更多目录"))]
+        text = "**修仙帮助 · 分类**\n\n" + await self._help_progress(event)
+        rows = self._help_rows(entries)
+        rows += self._help_rows([("返回首页", "首页")])
+        yield self._help_result(event, text, rows,
+                                "分类：" + " / ".join(f"#修仙帮助 {topic}" for _, topic in entries))
+
+    async def _help_topic(self, event: AstrMessageEvent, key: str):
+        groups = self._help_groups()
+        if key in self.HELP_MENU_SECTIONS and key not in ("基础修炼", "炼体"):
+            subt = [(self.HELP_TOPIC_LABELS.get(title, title), title)
+                    for title in self.HELP_MENU_SECTIONS[key]]
+            text = f"**修仙帮助 · {key}**\n\n选择一个篇章查看指令与玩法。"
+            rows = self._help_rows(subt)
+            rows += self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
+            yield self._help_result(event, text, rows,
+                                    "篇章：" + " / ".join(f"#修仙帮助 {title}" for title, _ in subt))
+            return
+
+        selected = self._help_section_groups(key, groups)
+        if selected:
+            text = self._help_groups_text(selected, f"修仙帮助 · {key}")
+            action_entries = list(self.HELP_MENU_ACTIONS.get(key, ()))
+            rows = self._help_rows(action_entries, action="page.cmd", fallback_prefix="")
+            rows += self._help_rows([("返回分类", "目录"), ("修仙职业", "职业"),
+                                     ("返回首页", "首页")])
+            commands = [cmd for group in selected for cmd, _ in group.get("lines", [])]
+            fallback = "可直接发送：" + " / ".join(commands[:12])
+            yield self._help_result(event, text, rows, fallback)
+            return
+
+        if key == "首页":
+            async for result in self._help_home(event):
+                yield result
+            return
+        if key == "目录":
+            async for result in self._help_directory(event):
+                yield result
+            return
+
+        if key == "更多目录":
+            entries = [(name, name) for name in self.HELP_CATALOGS]
+            text = "**修仙帮助 · 更多目录**\n\n选择原版帮助目录继续查看。"
+            rows = self._help_rows(entries)
+            rows += self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
+            yield self._help_result(event, text, rows,
+                                    "目录：" + " / ".join(f"#修仙帮助 {name}" for name, _ in entries))
+            return
+
+        fname = self.HELP_CATALOGS.get(key)
+        if not fname:
+            names = "、".join((*self.HELP_CATALOGS, *self.HELP_MENU_SECTIONS))
+            yield event.plain_result(f"查无帮助目录「{key}」。可用：{names}、更多目录")
+            return
+        source_groups = self.content.table("help/" + fname)
+        if not isinstance(source_groups, list) or not source_groups:
+            yield event.plain_result("该帮助目录为空。")
+            return
+        if self.render_on:
+            png = await render.render_panel(
+                "catalog", {"title": f"诸天修仙 · {key}帮助", "groups": source_groups},
+                self.panel_dir)
+            if png:
+                yield event.image_result(str(png))
+                nav = self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
+                if nav:
+                    yield self._help_result(event, "", nav, "#修仙帮助 目录 / #修仙帮助")
+                return
+        lines = [f"**{key}帮助**"]
+        for group in source_groups:
+            lines.append(f"\n**{group.get('group', '')}**")
+            for item in group.get("list", []):
+                lines.append(f"`{item.get('title', '')}` · {item.get('desc', '')}")
+        async for result in self._smart(event, "\n".join(lines), f"{key}帮助"):
+            yield result
+        nav = self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
+        if nav:
+            yield self._help_result(event, "", nav, "#修仙帮助 目录 / #修仙帮助")
+
     @filter.command(CMD_HELP, "修仙帮助")
     async def handle_help(self, event: AstrMessageEvent, catalog_name: str = ""):
         if not self._allowed(event):
             return
         key = (catalog_name or "").strip().lstrip("#")
-        if not key or key == "目录":
-            names = "、".join(self.HELP_CATALOGS)
-            yield event.plain_result(f"【修仙帮助目录】\n可用分类：{names}\n发送「{CMD_HELP} 分类名」查看对应指令。")
+        if not key:
+            async for result in self._help_home(event):
+                yield result
             return
-        if key:
-            fname = self.HELP_CATALOGS.get(key)
-            if not fname:
-                names = "、".join(self.HELP_CATALOGS)
-                yield event.plain_result(f"查无帮助目录「{key}」。可用：{names}")
-                return
-            groups = self.content.table("help/" + fname)
-            if not isinstance(groups, list) or not groups:
-                yield event.plain_result("该帮助目录为空。")
-                return
-            if self.render_on:
-                png = await render.render_panel(
-                    "catalog", {"title": f"诸天修仙 · {key}帮助", "groups": groups},
-                    self.panel_dir)
-                if png:
-                    yield event.image_result(str(png))
-                    return
-            lines = [f"【{key}帮助】"]
-            for g in groups:
-                lines.append(f"—— {g.get('group', '')} ——")
-                for it in g.get("list", []):
-                    lines.append(f"{it.get('title', '')}：{it.get('desc', '')}")
-            async for _r in self._smart(event, "\n".join(lines)):
-                yield _r
-            return
+        async for result in self._help_topic(event, key):
+            yield result
+
     @filter.command(CMD_UPDATE_NOTES, "查看最近的修仙更新内容")
     async def handle_update_notes(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -14460,7 +14808,7 @@ class ZhutianPlugin(Star):
         btns = getattr(self, "_endless_ckpt_btns", None)
         if btns and res.get("checkpoint"):
             r_ = _uk_row(btns[:5], fallback=f"{CMD_ENDLESS_CHECKPOINT} 1-3", timeout=3600)
-            res_ = self._kb(event, "【劫后问道·抉择】点击选择（或回复指令）：", r_)
+            res_ = self._kb(event, "【劫后问道·抉择】点击填入选项指令并发送：", r_)
             if res_:
                 yield res_
         self._endless_ckpt_btns = None
@@ -14843,6 +15191,7 @@ class ZhutianPlugin(Star):
         if res:
             yield res
 
+    @filter.command(CMD_ENDLESS_META_CANCEL, "取消重置万劫道碑")
     async def handle_endless_meta_no(self, event: AstrMessageEvent):
         """W34 审计补：保留道碑按钮（路由此前指向不存在的 handler，点击无反应）。"""
         yield event.plain_result("【道碑·保留】已保留万劫道碑，未做任何改动。")
@@ -26809,7 +27158,7 @@ class ZhutianPlugin(Star):
             row = _uk_row([_uk_btn("rs.choose", f"剧情选择 {i}", a1=i, uid=doc.uid,
                                    style="primary") for i in range(1, count + 1)],
                           fallback=f"{CMD_RS_CHOOSE} 1-{count}", timeout=1800)
-            res = self._kb(event, "【无尽轮回·抉择】点击选择（或回复指令）：", row)
+            res = self._kb(event, "【无尽轮回·抉择】点击填入选项指令并发送：", row)
             if res is not None and _uk_avail():
                 res.use_markdown(True)
             yield res if res is not None else event.plain_result("（回复指令完成抉择）")
@@ -26848,7 +27197,7 @@ class ZhutianPlugin(Star):
             row = _uk_row([_uk_btn("rs.choose", f"剧情选择 {i}", a1=i, uid=doc.uid,
                                    style="primary") for i in range(1, count + 1)],
                           fallback=f"{CMD_RS_CHOOSE} 1-{count}", timeout=1800)
-            res = self._kb(event, "【无尽轮回·下一幕】点击选择（或回复指令）：", row)
+            res = self._kb(event, "【无尽轮回·下一幕】点击填入选项指令并发送：", row)
             if res is not None and _uk_avail():
                 res.use_markdown(True)
             yield res if res is not None else event.plain_result("（回复指令完成抉择）")
@@ -29353,7 +29702,7 @@ class ZhutianPlugin(Star):
         # W34 铺开：无参下一步按钮（出炉 / 一键开炉）
         row = _uk_row([
             _uk_btn("furn.open", "🔥 出炉", uid=doc.uid, style="primary"),
-            _uk_btn("furn.oneclick", "⚡ 一键开炉（时光令）", uid=doc.uid),
+            _uk_btn("furn.oneclick", "⚡时光令开炉", uid=doc.uid),
         ], fallback=f"{CMD_FURN_OPEN} / {CMD_FURN_ONECLICK}", timeout=600)
         yield self._kb_next(event, "【锻炉·下一步】", row, f"下一步：{CMD_FURN_OPEN} / {CMD_FURN_ONECLICK}")
 
@@ -30795,7 +31144,7 @@ class ZhutianPlugin(Star):
                           _uk_btn("xg.slaughter", "🩸任凭鱼肉", uid=doc.uid,
                                   style="danger")],
                          fallback="#求饶 或 #任凭鱼肉（60 秒内）", timeout=65)
-            res = self._kb(event, "【生死抉择】点击选择（60 秒内）：", r_)
+            res = self._kb(event, "【生死抉择】点击填入选项指令并发送（60 秒内有效）：", r_)
             if res:
                 yield res
 
@@ -30843,7 +31192,7 @@ class ZhutianPlugin(Star):
                           _uk_btn("xg.slaughter", "🩸任凭鱼肉", uid=doc.uid,
                                   style="danger")],
                          fallback="#求饶 或 #任凭鱼肉（60 秒内）", timeout=65)
-            res = self._kb(event, "【生死抉择】点击选择（60 秒内）：", r_)
+            res = self._kb(event, "【生死抉择】点击填入选项指令并发送（60 秒内有效）：", r_)
             if res:
                 yield res
 
@@ -31025,7 +31374,7 @@ class ZhutianPlugin(Star):
         r_ = _uk_row([_uk_btn("xg.evac", "✅确认撤离", uid=doc.uid, style="success"),
                       _uk_btn("xg.status", "📊查看状态", uid=doc.uid)],
                      fallback="#确认撤离 或 #秘境状态", timeout=(_dur + 130))
-        res = self._kb(event, "**撤离读条中**（完毕后点击确认，也可再次发送指令）：", r_)
+        res = self._kb(event, "**撤离读条中**（完毕后点击填入确认指令并发送，也可直接发送指令）：", r_)
         if res:
             yield res
 
@@ -31549,7 +31898,7 @@ class ZhutianPlugin(Star):
             r_ = _uk_row([_uk_btn("xgd.confirm", "✅确认融合", uid=doc.uid, style="primary"),
                           _uk_btn("xgd.cancel", "取消", uid=doc.uid)],
                          fallback="#确认融合道种 或 #取消融合道种", timeout=60)
-            res = self._kb(event, "60 秒内点击确认（失败道种损毁）：", r_)
+            res = self._kb(event, "60 秒内点击填入确认指令并发送（失败道种损毁）：", r_)
             if res:
                 yield res
 
@@ -32201,7 +32550,7 @@ class ZhutianPlugin(Star):
         await self.db.save_player(doc.model_dump())
         r_ = _uk_row([_uk_btn("sublime.yes", "✅确认升华", uid=doc.uid, style="danger"),
                       _uk_btn("sublime.no", "取消", uid=doc.uid)],
-                     fallback="回复 1 确认 / 0 取消", timeout=60)
+                     fallback=f"{CMD_SUBLIME_CONFIRM} / {CMD_SUBLIME_CANCEL}", timeout=60)
         res = self._kb(event, "**极尽升华·终极一跃**\n\n"
                        "- 攻击、防御、生命值提升至巅峰（×4）\n"
                        "- 效果持续 10 分钟\n\n"
@@ -32209,6 +32558,7 @@ class ZhutianPlugin(Star):
         if res:
             yield res
 
+    @filter.command(CMD_SUBLIME_CONFIRM, "确认极尽升华（需先发起极尽升华）")
     async def handle_sublime_yes(self, event: AstrMessageEvent):
         """W33：极尽升华确认。"""
         if not self._allowed(event):
@@ -32217,15 +32567,20 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not (doc.ext or {}).get("sublime_pending"):
+            yield event.plain_result(f"请先发送 {CMD_SUBLIME} 发起确认。")
+            return
         st = xgm_mod.state_of(doc)
         gate = ab_mod.sublime_gate(doc)
         if gate:
             yield event.plain_result(gate)
             return
+        doc.ext.pop("sublime_pending", None)
         msg = ab_mod.sublime_apply(doc, st, time.time())
         await self._pe_save(doc, {})
         yield event.plain_result(msg)
 
+    @filter.command(CMD_SUBLIME_CANCEL, "取消极尽升华")
     async def handle_sublime_no(self, event: AstrMessageEvent):
         doc = await self._find_player(event)
         if doc:
@@ -32500,20 +32855,37 @@ class ZhutianPlugin(Star):
             return
         self._BTN_MSGS[id(event)] = cmd
         try:
-            inner = self._cmd_route(event, cmd)
-            if inner is not None:
-                async for r in inner:
-                    yield r
+            async for result in self._cmd_route(event, cmd):
+                yield result
         finally:
             self._BTN_MSGS.pop(id(event), None)
 
-    def _cmd_route(self, event: AstrMessageEvent, cmd: str):
-        """把按钮 command 路由到对应指令 handler（仅白名单指令）。"""
+    async def _cmd_route(self, event: AstrMessageEvent, cmd: str):
+        """把按钮 command 路由到固定白名单中的既有 handler。"""
         cmd = str(cmd or "").strip()
         table = {
+            CMD_START: ("handle_start", ""),
+            CMD_STATUS: ("handle_status", ""),
+            CMD_SIGN: ("handle_sign", ""),
+            f"{CMD_CLOSED} 120分钟": ("handle_closed", "120分钟"),
+            CMD_OPEN: ("handle_open", ""),
+            f"{CMD_WORK} 30分钟": ("handle_work", "30分钟"),
+            CMD_WORK_END: ("handle_work_end", ""),
+            CMD_BREAK: ("handle_break", ""),
+            CMD_BODY_BREAK: ("handle_body_break", ""),
+            CMD_BODY_BREAK_LUCK: ("handle_body_break_luck", ""),
+            CMD_BODY_MY: ("handle_body_my", ""),
+            CMD_LINGGEN_MY: ("handle_linggen_my", ""),
+            CMD_MINGGE: ("handle_mingge", ""),
+            CMD_TASK_GET: ("handle_task_get", ""),
             CMD_TASK_MY: ("handle_task_my", ""),
             CMD_TASK_SUBMIT: ("handle_task_submit", ""),
-            CMD_SIGN: ("handle_sign", ""),
+            CMD_TASK_CLAIM: ("handle_task_claim", ""),
+            CMD_JOB_MY: ("handle_job_my", ""),
+            CMD_BAG: ("handle_bag", ""),
+            CMD_MY_EQUIP: ("handle_my_equip", ""),
+            CMD_SECRET: ("handle_secret", ""),
+            CMD_SEARCH: ("handle_search", ""),
             CMD_TIANDAO: ("handle_tiandao", ""),
             CMD_DAOFA_GIFT: ("handle_daofa_gift", ""),
             CMD_FISH_SIGN: ("handle_fish_sign", ""),
@@ -32531,7 +32903,9 @@ class ZhutianPlugin(Star):
         if handler is None:
             yield event.plain_result("该按钮已失效，请直接发送指令。")
             return
-        return handler(event, arg) if arg else handler(event)
+        stream = handler(event, arg) if arg else handler(event)
+        async for result in stream:
+            yield result
 
     async def handle_sjm_sub(self, event: AstrMessageEvent, sub: str = ""):
         """W33-final：剑与魔法子页按钮（世界观/状态/地图）。W34-fix：回复走纯文本。"""
@@ -32609,6 +32983,7 @@ class ZhutianPlugin(Star):
             "pr.yes": ("handle_pr_jy_yes", ""),
             "pr.no": ("handle_pr_jy_no", ""),
             "page.cmd": ("handle_page_cmd", str(a1 or "")),
+            "help.topic": ("handle_help", str(a1 or "")),
             # W33-final：拒降处置 / 剑与魔法子页 / 劫后问道
             "tj.soul": ("handle_tj_soul", str(a1 or "")),
             "tj.slay": ("handle_tj_slay", str(a1 or "")),
@@ -32689,7 +33064,7 @@ class ZhutianPlugin(Star):
                        "tr.join", "page.cmd", "jyh.c1", "jyh.c2", "jyh.c3",
                        "tj.soul", "tj.slay", "sjm.sub", "endless.ckpt",
                        "rs.start", "rs.choose", "pl.go", "rv.sub", "tr.create",
-                       "tjge.buy", "tjge.wheel"):
+                       "tjge.buy", "tjge.wheel", "help.topic"):
                 async for r in handler(event, str(a1 or "")):
                     got = True
                     yield r
@@ -32739,6 +33114,7 @@ class ZhutianPlugin(Star):
     async def handle_jyh_rules(self, event: AstrMessageEvent):
         yield event.plain_result(faction.jyh_rules())
 
+    @filter.regex(r"^#剑云海选择\s*([1-3])$")
     async def handle_jyh_choose(self, event: AstrMessageEvent, choice: str = ""):
         if not self._allowed(event):
             return
@@ -32781,11 +33157,12 @@ class ZhutianPlugin(Star):
         # W33：原版 UserSellAll L1619 确认按钮
         r_ = _uk_row([_uk_btn("sell.yes", "✅确认出售", uid=doc.uid, style="danger"),
                       _uk_btn("sell.no", "❌取消", uid=doc.uid)],
-                     fallback="回复 1 确认 / 0 取消", timeout=120)
+                     fallback=f"{CMD_SELL_CONFIRM} / {CMD_SELL_CANCEL}", timeout=120)
         res = self._kb(event, "请确认出售：", r_)
         if res:
             yield res
 
+    @filter.command(CMD_SELL_CONFIRM, "确认一键出售（需先发起一键出售）")
     async def handle_sell_yes(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -32805,6 +33182,7 @@ class ZhutianPlugin(Star):
                 await self.db.remove_item(doc.uid, n, -q)
         yield event.plain_result(msg)
 
+    @filter.command(CMD_SELL_CANCEL, "取消一键出售")
     async def handle_sell_no(self, event: AstrMessageEvent):
         doc = await self._find_player(event)
         if doc:
@@ -32831,11 +33209,12 @@ class ZhutianPlugin(Star):
         # W33：原版 UserStart L81 确认按钮
         r_ = _uk_row([_uk_btn("rebirth.yes", "☠断绝此生", uid=doc.uid, style="danger"),
                       _uk_btn("rebirth.no", "🌸再继仙缘", uid=doc.uid, style="success")],
-                     fallback="断绝此生 / 再继仙缘", timeout=120)
+                     fallback=f"{CMD_REBIRTH_CONFIRM} / {CMD_REBIRTH_CANCEL}", timeout=120)
         res = self._kb(event, "请抉择（120 秒内）：", r_)
         if res:
             yield res
 
+    @filter.command(CMD_REBIRTH_CONFIRM, "确认断绝此生（需先发起再入仙途）")
     async def handle_rebirth_yes(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -32859,6 +33238,7 @@ class ZhutianPlugin(Star):
             f"【断绝此生·第 {count} 次】前尘尽散，新生已启——{old_name or '无名修士'} 重入凡尘。\n")
         yield event.plain_result("发送 #状态 开启新的仙途。（存档已重置）")
 
+    @filter.command(CMD_REBIRTH_CANCEL, "取消再入仙途")
     async def handle_rebirth_no(self, event: AstrMessageEvent):
         doc = await self._find_player(event)
         if doc:

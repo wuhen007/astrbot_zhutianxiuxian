@@ -1,10 +1,9 @@
 """MD 消息与按钮 UI 工厂（W30）——放插件根级而非 core/，因为需要 import
 astrbot 组件（core 层纯函数约定：不 import astrbot）。
 
-对应 AstrBot qq_official 适配器（源码已核对）：
-- `MessageEventResult.use_markdown(True)` → QQ msg_type=2 MarkdownPayload
-- `ActionRow(buttons, fallback_text, action_timeout)` → msg_type=4 内联键盘
-- 点击 → ButtonInteraction 事件 → 插件 `@filter.button_action()` 分发
+按钮由 AstrBot 组件统一构造，QQ 官方适配器将本插件按钮转换为填入输入框的指令按钮
+（`type=2`、`enter=false`）；其他支持回调的适配器继续通过 `@filter.button_action()` 分发。
+Markdown 消息仍通过 `MessageEventResult.use_markdown(True)` 发送，`ActionRow` 用于承载键盘。
 
 约束（适配器源码实测）：
 - 键盘最多 5 行 × 每行 5 按钮；按钮 id 同键盘内唯一；label 截断；回调 data ≤1024B
@@ -28,7 +27,7 @@ except Exception:  # pragma: no cover
     Button = ActionRow = Plain = None
     AVAILABLE = False
 
-LABEL_MAX = 16          # 保守截断（适配器还会再截一次）
+LABEL_MAX = 10          # QQ official keyboard label limit
 DATA_MAX = 1024         # 适配器硬限：回调 action data 字节数
 
 
@@ -75,8 +74,9 @@ def btn(act: str, label: str, a1: Any = None, a2: Any = None,
     if uid is not None:
         data["uid"] = str(uid)
     ident = f"{act}|{a1 if a1 is not None else ''}|{label}"[:64]
-    style_map = {"default": Button.Style.DEFAULT, "primary": Button.Style.PRIMARY,
-                 "success": Button.Style.SUCCESS, "danger": Button.Style.DANGER}
+    # QQ 官方键盘仅定义 0/1 两种样式；AstrBot 将 PRIMARY 映射为官方未定义的 style=3。
+    style_map = {"default": Button.Style.DEFAULT, "primary": Button.Style.SUCCESS,
+                 "success": Button.Style.SUCCESS, "danger": Button.Style.DEFAULT}
     return Button(id=ident, label=str(label)[:LABEL_MAX],
                   action=Button.CallbackAction(data=data),
                   style=style_map.get(style, Button.Style.DEFAULT))

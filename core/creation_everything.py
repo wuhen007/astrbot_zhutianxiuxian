@@ -45,8 +45,9 @@ def quote(authority_level: int, item: Mapping[str, Any] | None,
     """Return the original per-item bearing cost and action/debt duration."""
     if not isinstance(item, Mapping) or not isinstance(sale_item, Mapping):
         raise ValueError("物品数据不存在或没有可读取的出售价。")
-    if item.get("不可创造") or sale_item.get("不可创造"):
-        raise ValueError(f"「{item.get('name') or '该物品'}」属于不可创造之物。")
+    if (item.get("不可创造") or sale_item.get("不可创造")
+            or item.get("不可出售") or sale_item.get("不可出售")):
+        raise ValueError(f"「{item.get('name') or '该物品'}」属于不可造化之物。")
     if int(authority_level) < 21:
         raise ValueError("造化万物需仙帝境界，权柄至少 21。")
     count = int(amount)
@@ -58,7 +59,10 @@ def quote(authority_level: int, item: Mapping[str, Any] | None,
     if not rarity_value.is_finite():
         raise ValueError("物品稀有度必须是有限数字。")
     rarity = max(1, int(rarity_value.to_integral_value(rounding=ROUND_CEILING)))
-    sale_price = _decimal(sale_item.get("出售价"), "物品出售价")
+    from .items import sell_price_of
+    sale_price = _decimal(sell_price_of(dict(sale_item)), "物品回收价")
+    if sale_price <= 0:
+        raise ValueError(f"「{item.get('name') or '该物品'}」没有可用的造化估值。")
     rank = int(authority_level)
     if rank >= 23:
         cost_divisor, minutes_per_rarity = 0, 1

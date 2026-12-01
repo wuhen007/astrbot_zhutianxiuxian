@@ -10,6 +10,17 @@ from typing import Any
 from . import timed_action
 from .player import PlayerDoc
 
+SIGN_FULL_REWARD_DAYS = 30
+SIGN_POST_CAP_MARGINAL = 0.10
+
+
+def effective_sign_streak(days: int) -> float:
+    """Keep the first 30 consecutive days full; later days add 10% each."""
+    streak = max(1, int(days))
+    return float(min(streak, SIGN_FULL_REWARD_DAYS)
+                 + max(0, streak - SIGN_FULL_REWARD_DAYS) * SIGN_POST_CAP_MARGINAL)
+
+
 def _date_key(ts: float) -> str:
     """上海时区日期键（对齐原版 shijianc 按 Y/M/D 判定自然日）。"""
     return time.strftime("%Y-%m-%d", time.gmtime(ts + 8 * 3600))
@@ -26,8 +37,9 @@ def sign_in(
     """每日签到（对齐原版 daily_gift：自然日判定 + 连续签到递增压值）。
 
     原版公式（level_id×Physique_id 双轨 → 本插件以 (境界id)² 对标）：
-    - 修为 = 连续天数 × 1000 × 境界id²；血气 = 同修为
-    - 灵石 = 连续天数 × 300 × 境界id（原版另有源石，此处并入灵石）
+    - 修为 = 有效连签天数 × 1000 × 境界id²；血气 = 同修为
+    - 灵石 = 有效连签天数 × 300 × 境界id（原版另有源石，此处并入灵石）
+    - 连续前 30 天全额；之后每增加一天只增加 10% 的奖励基数。
     - 秘境之匙由 handler 按奖励发放（原版 ticket=1/天）
     reward_min/reward_max/rng 为旧签名兼容参数，已不参与计算。
     """
@@ -41,15 +53,18 @@ def sign_in(
     d = doc.model_copy(deep=True)
     streak = int(d.ext.get("sign_streak", 0) or 0) + 1 if last == yesterday else 1
     realm = max(0, d.realm_index) + 1
-    xiuwei = streak * 1000 * realm * realm
-    stones = max(1, int(streak * 300 * realm * max(0.1, float(reward_mult or 1.0))))
+    reward_streak = effective_sign_streak(streak)
+    xiuwei = int(reward_streak * 1000 * realm * realm)
+    stones = max(1, int(reward_streak * 300 * realm * max(0.1, float(reward_mult or 1.0))))
     d.ext["sign_streak"] = streak
     d.ext["last_sign_date"] = today
     d.exp += xiuwei
     d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + xiuwei
     d.stones += stones
+    cap_note = (f"，奖励按有效连签 {reward_streak:g} 天计"
+                if reward_streak < streak else "")
     return True, (
-        f"签到成功（连续 {streak} 天）！修为 +{xiuwei}，血气 +{xiuwei}，灵石 +{stones}，"
+        f"签到成功（连续 {streak} 天{cap_note}）！修为 +{xiuwei}，血气 +{xiuwei}，灵石 +{stones}，"
         f"当前家底 {d.stones} 灵石。"
     ), d
 

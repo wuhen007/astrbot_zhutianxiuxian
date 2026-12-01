@@ -106,7 +106,7 @@ KEEP_ITEMS = {"轮回命签", "命宫拓碑", "剑云海令牌", "天机符楼�
 def preview(doc: Any, inv: Mapping[str, int],
             item_lookup: Callable[[str], Mapping | None]) -> tuple[str, int, dict[str, int]]:
     """清点可售物品。返回 (清单文本, 总价, 可售表)。"""
-    from .items import bound_imperial_of
+    from .items import MAX_SQLITE_STONES, bound_imperial_of, sell_price_of
 
     bound = bound_imperial_of(doc)
     rows: list[str] = []
@@ -117,13 +117,15 @@ def preview(doc: Any, inv: Mapping[str, int],
         if qty <= 0 or name in KEEP_ITEMS or name in bound:
             continue
         item = item_lookup(name) or {}
-        if item.get("不可交易") or item.get("unique"):
+        if item.get("不可交易") or item.get("不可出售") or item.get("unique"):
             continue
-        price = int(item.get("出售价", 0) or 0)
+        price = sell_price_of(item)
         if price <= 0:
             continue
         sellable[name] = qty
         sub = price * qty
+        if sub > MAX_SQLITE_STONES - max(0, int(getattr(doc, "stones", 0) or 0)) - total:
+            continue
         total += sub
         rows.append(f"· {name} × {qty} = {sub:,} 灵石")
     text = "\n".join(rows[:12]) or "（无可售物品）"
@@ -136,7 +138,7 @@ def preview(doc: Any, inv: Mapping[str, int],
 def execute(doc: Any, inv: Mapping[str, int], sellable: Mapping[str, int],
             item_lookup: Callable[[str], Mapping | None]) -> tuple[str, int, dict[str, int]]:
     """执行出售（以确认时的可售表为准）。返回 (text, 灵石, 扣减表)。"""
-    from .items import bound_imperial_of
+    from .items import MAX_SQLITE_STONES, bound_imperial_of, sell_price_of
 
     bound = bound_imperial_of(doc)
     total = 0
@@ -144,17 +146,21 @@ def execute(doc: Any, inv: Mapping[str, int], sellable: Mapping[str, int],
     n = 0
     for name, qty in (sellable or {}).items():
         item = item_lookup(name) or {}
-        if name in KEEP_ITEMS or name in bound or item.get("不可交易") or item.get("unique"):
+        if (name in KEEP_ITEMS or name in bound or item.get("不可交易")
+                or item.get("不可出售") or item.get("unique")):
             continue
         cur = int((inv or {}).get(name, 0) or 0)
         if cur < qty:
             qty = cur
         if qty <= 0:
             continue
-        price = int(item.get("出售价", 0) or 0)
+        price = sell_price_of(item)
         if price <= 0:
             continue
-        total += price * qty
+        sub = price * qty
+        if sub > MAX_SQLITE_STONES - max(0, int(getattr(doc, "stones", 0) or 0)) - total:
+            continue
+        total += sub
         delta[name] = -qty
         n += qty
     doc.stones = int(getattr(doc, "stones", 0) or 0) + total
