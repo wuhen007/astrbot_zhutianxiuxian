@@ -1,9 +1,28 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+
+{% block title %}仙宠{% endblock %}
+
+{% block panelclass %}BG-pet{% endblock %}
+
 {% block body %}
-<div class="row"><span class="k">仙宠</span><span class="v gold">{{ pet_name }}（{{ grade }}）</span></div>
-<div class="row"><span class="k">等级</span><span class="v">{{ level }} / {{ cap }}</span></div>
-<div class="row"><span class="k">战绩</span><span class="v">{{ wins }} 胜</span></div>
-{% if talent %}<div class="row"><span class="k">天赋</span><span class="v warn">{{ talent }}</span></div>{% endif %}
-<div class="row"><span class="k">主人加成</span><span class="v cyan">三维 +{{ bonus_pct }}%</span></div>
-{% if desc %}<div class="section"><div class="head">图鉴</div><div style="font-size:12.5px;color:#8a97ab;line-height:1.6">{{ desc }}</div></div>{% endif %}
+<div class="S1">
+  <div class="side">
+    {{ ui.avatar(pet_name or "?") }}
+    <div class="nm">{{ pet_name }}</div>
+    <div class="sb">{{ grade }} 品</div>
+    <div class="rl"><div class="k">等级</div><div class="v">{{ level }} / {{ cap }}</div></div>
+    <div class="rl j"><div class="k">战绩</div><div class="v">{{ wins }} 胜</div></div>
+    <div class="pw"><div class="k">主人加成</div><div class="v">+{{ bonus_pct }}%</div></div>
+  </div>
+
+  <div class="main mid">
+    {{ ui.head("天 赋") }}
+    {{ ui.txt(talent) }}
+    {% if desc %}
+      {{ ui.head("图 鉴") }}
+      {{ ui.txt(desc, "dim") }}
+    {% endif %}
+  </div>
+</div>
 {% endblock %}

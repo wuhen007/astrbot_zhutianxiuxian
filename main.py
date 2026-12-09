@@ -3659,25 +3659,6 @@ class ZhutianPlugin(Star):
             return res
         return event.plain_result(text + (f"\n\n{fallback}" if fallback else ""))
 
-    async def _help_progress(self, event: AstrMessageEvent) -> str:
-        raw = await self.db.get_player(event.get_sender_id())
-        if not raw:
-            return "尚未创建角色。建议先踏入仙途，再从每日签到、任务和双轨修炼开始。"
-        try:
-            doc = PlayerDoc(**raw)
-            era_state = await self._era_state()
-            era_name = str(era_state.get("name") or "天命时代")
-            extra = next((label for key, label in (("daolu", "秘境"),
-                                                    ("xian_gu", "仙古"),
-                                                    ("flower", "花粉"))
-                          if doc.ext.get(key)), "")
-            advice = as_mod.advice(doc, era_name, extra).splitlines()
-            body = [line for line in advice[1:] if line.strip() and not line.startswith("以本服回执")]
-            return (f"当前进度：练气第 {int(doc.realm_index) + 1} 境 · 炼体第 {int(doc.physique_index) + 1} 境\n"
-                    + "\n".join(body[:3]))
-        except Exception:
-            return "角色已建立。点击帮助分类查看玩法，或发送 #修仙助手 查看当前阶段建议。"
-
     def _help_groups_text(self, groups: list[dict], title: str) -> str:
         lines = [f"**{title}**"]
         for group in groups:
@@ -3685,6 +3666,33 @@ class ZhutianPlugin(Star):
             for command, desc in group.get("lines", []):
                 lines.append(f"`{command}` · {desc}")
         return "\n".join(lines)
+
+    @staticmethod
+    def _help_catalog_pages(groups: list[dict], max_chars: int = 3500) -> list[list[dict]]:
+        pages: list[list[dict]] = []
+        current: list[dict] = []
+        page_chars = 0
+        current_group = None
+        for group in groups:
+            title = str(group.get("group", ""))
+            if current_group is not None and current_group.get("group") != title:
+                current_group = None
+            for item in group.get("list", []):
+                item_chars = len(str(item.get("title", ""))) + len(str(item.get("desc", ""))) + 8
+                group_chars = len(title) + 5 if current_group is None else 0
+                if current and page_chars + group_chars + item_chars > max_chars:
+                    pages.append(current)
+                    current, page_chars, current_group = [], 0, None
+                    group_chars = len(title) + 5
+                if current_group is None:
+                    current_group = {**group, "list": []}
+                    current.append(current_group)
+                    page_chars += group_chars
+                current_group["list"].append(item)
+                page_chars += item_chars
+        if current:
+            pages.append(current)
+        return pages
 
     def _help_section_groups(self, key: str, groups: list[dict]) -> list[dict]:
         by_title = {str(group.get("title") or ""): group for group in groups}
@@ -3712,26 +3720,52 @@ class ZhutianPlugin(Star):
         return [group] if group else []
 
     async def _help_home(self, event: AstrMessageEvent):
-        text = "**诸天修仙 · 游戏菜单**\n\n" + await self._help_progress(event)
-        rows = self._help_rows([("修仙帮助", "目录"), ("修仙职业", "职业")])
-        yield self._help_result(event, text, rows,
-                                "入口：#修仙帮助 目录 / #修仙帮助 职业")
-
-    async def _help_directory(self, event: AstrMessageEvent):
-        entries = [(label, topic) for label, topic in (
-            ("基础修炼", "基础修炼"), ("灵修", "灵修"), ("炼体", "炼体"),
-            ("秘境", "秘境"), ("职业", "职业"), ("装备战斗", "装备战斗"),
-            ("社交宗门", "社交宗门"), ("诸天进阶", "诸天进阶"),
-            ("更多目录", "更多目录"))]
-        text = "**修仙帮助 · 分类**\n\n" + await self._help_progress(event)
+        groups = self.content.table("help/help")
+        pages = self._help_catalog_pages(groups)
+        entries = [(f"{topic}帮助", f"{topic}帮助")
+                   for topic in self.HELP_CATALOGS]
         rows = self._help_rows(entries)
-        rows += self._help_rows([("返回首页", "首页")])
-        yield self._help_result(event, text, rows,
-                                "分类：" + " / ".join(f"#修仙帮助 {topic}" for _, topic in entries))
+        fallback = "其他帮助：" + " / ".join(
+            f"{CMD_HELP} {target}" for _label, target in entries)
+        for index, page in enumerate(pages):
+            title = f"诸天修仙 · 全部玩法 {index + 1}/{len(pages)}"
+            lines = [f"**{title}**"]
+            for group in page:
+                lines.append(f"\n**{group.get('group', '')}**")
+                for item in group.get("list", []):
+                    lines.append(f"`{item.get('title', '')}` · {item.get('desc', '')}")
+            text = "\n".join(lines)
+            if self.render_on:
+                png = await render.render_panel(
+                    "catalog", {"title": title, "groups": page}, self.panel_dir)
+                if png:
+                    yield event.image_result(str(png))
+                    continue
+            yield event.plain_result(text)
+        if rows:
+            yield self._help_result(event, "其他帮助入口（点击按钮后发送）：", rows, fallback)
+        elif fallback:
+            yield event.plain_result(fallback)
+
+    def _help_catalog_buttons(self, current: str) -> list[tuple[str, str]]:
+        return [("修仙帮助", "全部玩法"), *[
+            (f"{topic}帮助", f"{topic}帮助")
+            for topic in self.HELP_CATALOGS
+            if topic != current
+        ]]
 
     async def _help_topic(self, event: AstrMessageEvent, key: str):
+        key = (key or "").strip()
+        if key in {"首页", "目录", "更多目录", "全部玩法"}:
+            async for result in self._help_home(event):
+                yield result
+            return
+        catalog_alias = key.endswith("帮助") and key[:-2] in self.HELP_CATALOGS
+        if catalog_alias:
+            key = key[:-2]
         groups = self._help_groups()
-        if key in self.HELP_MENU_SECTIONS and key not in ("基础修炼", "炼体"):
+        if (not catalog_alias and key in self.HELP_MENU_SECTIONS
+                and key not in ("基础修炼", "炼体")):
             subt = [(self.HELP_TOPIC_LABELS.get(title, title), title)
                     for title in self.HELP_MENU_SECTIONS[key]]
             text = f"**修仙帮助 · {key}**\n\n选择一个篇章查看指令与玩法。"
@@ -3741,7 +3775,7 @@ class ZhutianPlugin(Star):
                                     "篇章：" + " / ".join(f"#修仙帮助 {title}" for title, _ in subt))
             return
 
-        selected = self._help_section_groups(key, groups)
+        selected = [] if catalog_alias else self._help_section_groups(key, groups)
         if selected:
             text = self._help_groups_text(selected, f"修仙帮助 · {key}")
             action_entries = list(self.HELP_MENU_ACTIONS.get(key, ()))
@@ -3753,28 +3787,10 @@ class ZhutianPlugin(Star):
             yield self._help_result(event, text, rows, fallback)
             return
 
-        if key == "首页":
-            async for result in self._help_home(event):
-                yield result
-            return
-        if key == "目录":
-            async for result in self._help_directory(event):
-                yield result
-            return
-
-        if key == "更多目录":
-            entries = [(name, name) for name in self.HELP_CATALOGS]
-            text = "**修仙帮助 · 更多目录**\n\n选择原版帮助目录继续查看。"
-            rows = self._help_rows(entries)
-            rows += self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
-            yield self._help_result(event, text, rows,
-                                    "目录：" + " / ".join(f"#修仙帮助 {name}" for name, _ in entries))
-            return
-
         fname = self.HELP_CATALOGS.get(key)
         if not fname:
             names = "、".join((*self.HELP_CATALOGS, *self.HELP_MENU_SECTIONS))
-            yield event.plain_result(f"查无帮助目录「{key}」。可用：{names}、更多目录")
+            yield event.plain_result(f"查无帮助目录「{key}」。可用：{names}")
             return
         source_groups = self.content.table("help/" + fname)
         if not isinstance(source_groups, list) or not source_groups:
@@ -3786,9 +3802,12 @@ class ZhutianPlugin(Star):
                 self.panel_dir)
             if png:
                 yield event.image_result(str(png))
-                nav = self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
+                entries = self._help_catalog_buttons(key)
+                nav = self._help_rows(entries)
                 if nav:
-                    yield self._help_result(event, "", nav, "#修仙帮助 目录 / #修仙帮助")
+                    fallback = "其他帮助：" + " / ".join(
+                        f"{CMD_HELP} {target}" for _label, target in entries)
+                    yield self._help_result(event, "", nav, fallback)
                 return
         lines = [f"**{key}帮助**"]
         for group in source_groups:
@@ -3797,9 +3816,12 @@ class ZhutianPlugin(Star):
                 lines.append(f"`{item.get('title', '')}` · {item.get('desc', '')}")
         async for result in self._smart(event, "\n".join(lines), f"{key}帮助"):
             yield result
-        nav = self._help_rows([("返回分类", "目录"), ("返回首页", "首页")])
+        entries = self._help_catalog_buttons(key)
+        nav = self._help_rows(entries)
         if nav:
-            yield self._help_result(event, "", nav, "#修仙帮助 目录 / #修仙帮助")
+            fallback = "其他帮助：" + " / ".join(
+                f"{CMD_HELP} {target}" for _label, target in entries)
+            yield self._help_result(event, "", nav, fallback)
 
     @filter.command(CMD_HELP, "修仙帮助")
     async def handle_help(self, event: AstrMessageEvent, catalog_name: str = ""):

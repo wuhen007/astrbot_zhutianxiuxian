@@ -1,0 +1,529 @@
+/* 面板设计令牌与组件样式 —— 模板一律引用这里的类，不得自带 <style> */
+
+#panel {
+  /* 底色 */
+  --ink-1: #0b0f16;
+  --ink-2: #131a25;
+  --fill: rgba(255, 255, 255, .045);
+  --fill-deep: rgba(0, 0, 0, .28);
+
+  /* 描边 */
+  --line-gold: rgba(212, 175, 55, .28);
+  --line-gold-strong: rgba(212, 175, 55, .5);
+  --line-card: rgba(122, 138, 160, .17);
+
+  /* 强调色 */
+  --gold-4: #f0d78c;
+  --gold-5: #d4af37;
+  --jade: #6fd3c7;
+  --jade-soft: #9adfd6;
+  --ember: #e8a87c;
+  --crimson: #e8734a;
+
+  /* 文字四级 */
+  --text-hi: #eef3f9;
+  --text: #d8dee6;
+  --text-dim: #7a8aa0;
+  --text-faint: #5a6879;
+
+  /* 间距档位 */
+  --s1: 4px;
+  --s2: 6px;
+  --s3: 8px;
+  --s4: 12px;
+  --s5: 16px;
+  --s6: 20px;
+
+  /* 圆角档位 */
+  --r-panel: 14px;
+  --r-box: 10px;
+  --r-chip: 8px;
+
+  width: 520px;
+  padding: var(--s6) 22px;
+  border-radius: var(--r-panel);
+  background: linear-gradient(160deg, var(--ink-1), var(--ink-2));
+  border: 1px solid var(--line-gold);
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, .14), 0 10px 30px rgba(0, 0, 0, .5);
+  color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
+               "WenQuanYi Micro Hei", sans-serif;
+}
+
+#panel * { box-sizing: border-box; }
+#panel i { font-style: normal; }
+
+/* ───── 标题栏 ───── */
+.T {
+  display: flex; justify-content: space-between; align-items: baseline;
+  margin-bottom: var(--s5); padding-bottom: var(--s3);
+  border-bottom: 1px solid var(--line-gold);
+  font-size: 17px; font-weight: 700; letter-spacing: 2px; color: var(--gold-4);
+}
+.T .s { font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--text-dim); }
+
+.FT { margin-top: var(--s4); text-align: center; font-size: 11px; color: var(--text-faint); }
+
+/* ───── 小节标题 / 分组标题 ───── */
+.H { margin: var(--s5) 0 var(--s3); font-size: 11.5px; letter-spacing: 3px; color: var(--text-dim); }
+.H:first-child { margin-top: 0; }
+
+.GH { display: flex; align-items: center; gap: var(--s3); margin: var(--s5) 0 var(--s3); }
+.GH > i { width: 3px; height: 13px; border-radius: 2px; background: var(--q, var(--gold-5)); flex: none; }
+.GH .t { font-size: 12px; font-weight: 700; letter-spacing: 2px; color: var(--q, var(--gold-4)); }
+.GH .c { margin-left: auto; font-size: 10.5px; color: var(--text-dim); }
+
+/* ───── 头像 ───── */
+.AV {
+  width: 64px; height: 64px; border-radius: 50%; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 26px; font-weight: 800; color: var(--gold-4);
+  border: 2px solid var(--gold-5); background: var(--fill-deep);
+}
+
+/* ───── 数值卡 ───── */
+.C {
+  min-width: 0; padding: var(--s3) 10px;
+  background: var(--fill); border: 1px solid var(--line-card); border-radius: var(--r-box);
+}
+.C .k { font-size: 10px; color: var(--text-dim); }
+.C .v {
+  margin-top: 2px; font-size: 14px; font-weight: 700; color: var(--text-hi);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.C .v.g { color: var(--gold-4); }
+.C .v.j { color: var(--jade-soft); }
+.C .v.w { color: var(--ember); }
+
+/* ───── 进度条 ───── */
+.BAR { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.BAR > i { display: block; height: 100%; background: linear-gradient(90deg, var(--gold-4), var(--gold-5)); }
+.BAR.j > i { background: linear-gradient(90deg, var(--jade), #4aa8d8); }
+.BAR.r > i { background: linear-gradient(90deg, var(--crimson), #d4452f); }
+
+.METER { display: flex; justify-content: space-between; margin-bottom: var(--s2); font-size: 11.5px; }
+.METER .k { color: var(--text-dim); }
+.METER .v { font-weight: 600; color: var(--text-hi); font-variant-numeric: tabular-nums; }
+.METER .v.j { color: var(--jade-soft); }
+
+/* ───── 行式列表 ───── */
+.LR {
+  display: flex; align-items: center; gap: var(--s3);
+  margin-bottom: var(--s2); padding: var(--s3) 10px;
+  background: var(--fill); border: 1px solid var(--line-card); border-radius: var(--r-box);
+}
+.LR .sl { min-width: 30px; flex: none; font-size: 10px; color: var(--text-dim); }
+.LR .n {
+  min-width: 0; font-size: 13px; font-weight: 700; color: var(--text-hi);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.LR .n b { color: var(--gold-4); font-weight: 800; }
+.LR .m { margin-left: auto; flex: none; font-size: 11px; color: var(--jade-soft); }
+.LR .m.w { color: var(--ember); }
+.LR .m.g { color: var(--gold-4); }
+.LR.on { background: rgba(212, 175, 55, .07); border-color: rgba(212, 175, 55, .45); }
+.LR.on .sl { color: var(--gold-4); }
+.LR.on .m { color: var(--gold-4); }
+.LR + .NOTE { margin: -3px 0 var(--s3) 38px; font-size: 11px; color: var(--text-dim); }
+
+/* ───── 物品网格 ───── */
+.IT { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); }
+.IT .it {
+  position: relative; min-width: 0; padding: var(--s2) 7px 7px;
+  background: var(--fill); border: 1px solid var(--line-card);
+  border-left: 2px solid var(--q, var(--text-dim)); border-radius: var(--r-chip);
+}
+.IT .it .n {
+  padding-right: 22px; font-size: 12px; font-weight: 700; line-height: 1.35;
+  color: var(--q, var(--text-hi));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.IT .it .s {
+  margin-top: 2px; font-size: 9.5px; line-height: 1.4; color: var(--text-dim);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.IT .it .q {
+  position: absolute; top: 5px; right: 6px;
+  font-size: 11px; font-weight: 800; color: var(--text-hi);
+  font-variant-numeric: tabular-nums;
+}
+.IT .it .n.full { padding-right: 0; }
+.IT .it .p {
+  margin-top: 5px; text-align: right; line-height: 1.4;
+  font-size: 11px; font-weight: 800; color: var(--gold-4);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 帮助、配方与锻造材料需要完整显示命令参数和材料清单。 */
+.IT.long-content { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.IT.long-content .it .n {
+  padding-right: 0; white-space: normal; overflow: visible; overflow-wrap: anywhere;
+}
+.IT.long-content .it .s {
+  display: block; overflow: visible; -webkit-line-clamp: unset; overflow-wrap: anywhere;
+}
+
+/* ───── 横幅 ───── */
+.BN {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s4);
+  padding: 11px 14px;
+  background: linear-gradient(100deg, rgba(212, 175, 55, .22), rgba(212, 175, 55, .04));
+  border: 1px solid var(--line-gold); border-left: 4px solid var(--gold-5);
+  border-radius: var(--r-box);
+}
+.BN .a { min-width: 0; }
+.BN .a .t1 { font-size: 16px; font-weight: 800; color: var(--text-hi); }
+.BN .a .t2 { margin-top: 2px; font-size: 11.5px; color: var(--text-dim); }
+.BN .b { flex: none; text-align: right; }
+.BN .b .k { font-size: 10px; letter-spacing: 2px; color: var(--text-dim); }
+.BN .b .v {
+  font-size: 26px; font-weight: 800; line-height: 1.15; color: var(--gold-4);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ───── 提示条 / 标签 ───── */
+.HINT {
+  margin-top: var(--s5); padding: 7px 11px;
+  font-size: 11.5px; color: var(--jade-soft);
+  background: rgba(111, 211, 199, .08); border: 1px solid rgba(111, 211, 199, .26);
+  border-radius: var(--r-chip);
+}
+.CHIPS { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
+.CHIP {
+  padding: 3px 9px; border-radius: 7px; font-size: 11px;
+  color: var(--gold-4); background: rgba(212, 175, 55, .1);
+  border: 1px solid rgba(212, 175, 55, .3);
+}
+.CHIP.j { color: var(--jade-soft); background: rgba(111, 211, 199, .08); border-color: rgba(111, 211, 199, .3); }
+
+/* ───── 数据表格 ───── */
+.TBL { width: 100%; border-collapse: collapse; font-size: 13px; }
+.TBL td { padding: var(--s2) 4px; border-bottom: 1px dashed var(--line-card); }
+.TBL td.l { color: var(--text); }
+.TBL td.r { text-align: right; font-weight: 700; color: var(--text-hi); font-variant-numeric: tabular-nums; }
+.TBL tr.top td { color: var(--gold-4); }
+.TBL .sub { font-size: 11px; color: var(--text-dim); }
+
+.EMPTY { padding: var(--s3) 0; font-size: 12px; color: var(--text-faint); }
+
+/* ═════ 骨架 1 · 角色页 ═════ */
+.S1 { display: flex; gap: var(--s4); }
+.S1 .side {
+  width: 172px; flex: none; padding: var(--s5) var(--s4); text-align: center;
+  display: flex; flex-direction: column; justify-content: center;
+  background: var(--fill); border: 1px solid var(--line-gold); border-radius: var(--r-box);
+}
+.S1 .side .AV { align-self: center; }
+.S1 .side .nm {
+  margin-top: var(--s3); font-size: 15.5px; font-weight: 800; color: var(--text-hi);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.S1 .side .sb { margin-top: 2px; font-size: 10.5px; color: var(--text-dim); }
+.S1 .side .rl { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line-gold); }
+.S1 .side .rl .k { font-size: 10px; letter-spacing: 2px; color: var(--text-dim); }
+.S1 .side .rl .v { margin-top: 2px; font-size: 14px; font-weight: 800; color: var(--gold-4); }
+.S1 .side .rl.j .v { color: var(--jade-soft); }
+.S1 .side .pw { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-gold); }
+.S1 .side .pw .k { font-size: 10px; letter-spacing: 3px; color: var(--text-dim); }
+.S1 .side .pw .v {
+  font-size: 22px; font-weight: 800; line-height: 1.2; color: var(--gold-4);
+  font-variant-numeric: tabular-nums;
+}
+.S1 .main { flex: 1; min-width: 0; }
+.S1 .main.mid { display: flex; flex-direction: column; justify-content: center; }
+.S1 .main.mid > :first-child { margin-top: 0; }
+.S1 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2) var(--s3); }
+
+/* ═════ 骨架 2 · 横幅列表页 ═════ */
+.S2 .BN { margin-bottom: 0; }
+
+/* ═════ 骨架 3 · 对抗页 ═════ */
+.S3 .VS { display: flex; align-items: stretch; gap: 10px; }
+.S3 .VS .sd {
+  flex: 1; min-width: 0; padding: 10px; text-align: center;
+  background: var(--fill); border: 1px solid var(--line-card); border-radius: var(--r-box);
+}
+.S3 .VS .sd .n {
+  font-size: 15px; font-weight: 800; color: var(--text-hi);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.S3 .VS .sd .s { display: flex; justify-content: center; gap: var(--s3); margin-top: var(--s2); font-size: 10.5px; color: var(--text-dim); }
+.S3 .VS .sd .s b { font-weight: 700; color: var(--text-hi); font-variant-numeric: tabular-nums; }
+.S3 .VS .sd.win { background: rgba(212, 175, 55, .07); border-color: var(--line-gold-strong); }
+.S3 .VS .sd.win .n { color: var(--gold-4); }
+.S3 .VS .mk { flex: none; align-self: center; font-size: 15px; font-weight: 800; color: var(--ember); }
+.S3 .LOG {
+  margin-top: var(--s4); padding: 10px var(--s4);
+  background: var(--fill-deep); border: 1px solid var(--line-card); border-radius: var(--r-box);
+}
+.S3 .LOG div { font-size: 12px; line-height: 1.75; color: #aab6c5; }
+.S3 .LOG div.hit { color: var(--gold-4); }
+.S3 .RES { margin-top: var(--s4); text-align: center; font-size: 16px; font-weight: 800; letter-spacing: 2px; color: var(--gold-4); }
+
+/* ═════ 骨架 4 · 进度任务页 ═════ */
+.S4 .BN + .BAR { margin-top: var(--s3); }
+.S4 .H + .LR, .S4 .NOTE + .BAR { margin-top: 0; }
+.S4 .BAR { margin-bottom: var(--s4); }
+
+/* ───── 文本块 ───── */
+.TXT { font-size: 12px; line-height: 1.7; color: var(--text); }
+.TXT.dim { color: var(--text-dim); }
+.TXT b { color: var(--gold-4); }
+
+/* ───── 序号卡片 ───── */
+.NODE {
+  position: relative; margin-bottom: var(--s2); padding: 9px 11px;
+  background: var(--fill); border: 1px solid var(--line-card); border-radius: var(--r-box);
+}
+.NODE .no {
+  position: absolute; left: 9px; top: 9px; width: 18px; height: 18px; border-radius: 5px;
+  background: rgba(212, 175, 55, .15); color: var(--gold-4);
+  font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+}
+.NODE .n { margin-left: 26px; font-size: 13.5px; font-weight: 700; color: var(--text-hi); }
+.NODE .n small { margin-left: var(--s3); font-size: 10.5px; font-weight: 400; color: var(--jade-soft); }
+.NODE .d { margin: 3px 0 0 26px; font-size: 11px; line-height: 1.55; color: var(--text-dim); }
+.NODE.sel { background: rgba(212, 175, 55, .07); border-color: var(--line-gold-strong); }
+.NODE.sel .n { color: var(--gold-4); }
+
+.TBL td.d { font-size: 12px; color: var(--text-dim); }
+.TBL td.c { font-weight: 600; color: var(--gold-4); }
+
+/* ═════ 骨架 5 · 画布页 ═════ */
+.S5 .MAP {
+  position: relative; width: 100%; aspect-ratio: 1 / 1; margin: var(--s3) 0 10px; overflow: hidden;
+  background: radial-gradient(circle at 30% 18%, #1b2432, #0c1118 72%);
+  border: 1px solid var(--line-gold); border-radius: var(--r-box);
+}
+.S5 .MAP .grid {
+  position: absolute; inset: 0;
+  background-image: linear-gradient(rgba(122, 138, 160, .08) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(122, 138, 160, .08) 1px, transparent 1px);
+  background-size: 10% 10%;
+}
+.S5 .MAP .rg {
+  position: absolute; overflow: hidden; border: 1px dashed rgba(212, 175, 55, .36);
+  border-radius: 4px; background: rgba(212, 175, 55, .03);
+}
+.S5 .MAP .rg .lb {
+  position: absolute; top: 1px; left: 3px; font-size: 9px; letter-spacing: .4px;
+  color: #c9b273; white-space: nowrap;
+}
+.S5 .MAP .rg .lb.deep { top: auto; left: auto; bottom: 1px; right: 3px; font-size: 8.5px; color: #9c8a5c; }
+.S5 .MAP .st {
+  position: absolute; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(111, 211, 199, .3); border-radius: 4px; background: rgba(111, 211, 199, .075);
+}
+.S5 .MAP .st .lb {
+  padding: 0; font-size: 8px; line-height: 1.06; text-align: center;
+  color: var(--jade-soft); word-break: break-all;
+}
+.S5 .MAP .st.unk { border-color: rgba(122, 138, 160, .2); background: rgba(122, 138, 160, .045); }
+.S5 .MAP .st.unk .lb { color: #4f5d73; }
+.S5 .MAP .dot {
+  position: absolute; z-index: 6; width: 8px; height: 8px; border-radius: 50%;
+  background: #ff6b5e; box-shadow: 0 0 0 3px rgba(255, 107, 94, .22), 0 0 10px rgba(255, 107, 94, .75);
+  transform: translate(-50%, -50%);
+}
+.S5 .LEGEND { display: flex; gap: var(--s4); margin-bottom: var(--s3); font-size: 10.5px; color: var(--text-faint); }
+.S5 .LEGEND i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; vertical-align: middle; }
+.S5 .HERE {
+  margin-bottom: var(--s3); padding: 7px 9px; font-size: 11.5px; line-height: 1.6;
+  color: var(--text-dim); background: var(--fill-deep); border-radius: var(--r-chip);
+}
+.S5 .HERE b { font-weight: 600; color: var(--gold-4); }
+.S5 .XY { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 11px; }
+.S5 .XY div { display: flex; justify-content: space-between; color: #a9b6c6; }
+.S5 .XY .xy { color: var(--jade); font-family: Consolas, monospace; font-size: 10.5px; }
+.S5 .XY .unk, .S5 .XY .unk .xy { color: var(--text-faint); }
+
+.S5 .GAL { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.S5 .GAL .pc {
+  overflow: hidden; background: var(--fill-deep);
+  border: 1px solid var(--line-card); border-radius: var(--r-box);
+}
+.S5 .GAL .pic { position: relative; height: 168px; background: #0b1017; }
+.S5 .GAL .pic img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center top; }
+.S5 .GAL .pc.locked .pic img { filter: grayscale(1) brightness(.55) blur(.6px); }
+.S5 .GAL .noimg {
+  display: flex; align-items: center; justify-content: center; height: 100%;
+  font-size: 40px; font-weight: 700; color: #2c3849;
+}
+.S5 .GAL .veil {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 12.5px; letter-spacing: 4px; color: var(--text-dim); background: rgba(8, 12, 18, .32);
+}
+.S5 .GAL .veil.solid { background: #0b1017; }
+.S5 .GAL .rel {
+  position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 6px;
+  font-size: 10.5px; color: var(--gold-4);
+  background: rgba(212, 175, 55, .18); border: 1px solid rgba(212, 175, 55, .4);
+}
+.S5 .GAL .bd { padding: 8px 10px 10px; }
+.S5 .GAL .nm { font-size: 14px; font-weight: 700; letter-spacing: 1px; color: var(--gold-4); }
+.S5 .GAL .id {
+  margin-top: 2px; font-size: 11px; color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.S5 .GAL .fv { margin-top: 5px; font-size: 11px; color: var(--jade); }
+.S5 .GAL .ht {
+  margin-top: 5px; font-size: 10.5px; color: var(--text-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ═════ 骨架 6 · 文本页 ═════ */
+.S6 .TL { font-size: 13px; line-height: 1.85; color: #c3cdd9; word-break: break-all; }
+.S6 .TL.h { padding: var(--s1) 0 2px; font-weight: 700; letter-spacing: 1px; color: var(--gold-4); }
+.S6 .TG { height: var(--s2); }
+
+/* ═════ 面板背景 ═════
+   每个面板一个 #panel.BG-<name>：主题渐变 + 光晕 + 一层低透明度 SVG 纹样。
+   纹样只做氛围，不参与信息层级，透明度一律压在 .16 以内。 */
+#panel[class*="BG-"] { background-repeat: no-repeat; background-position: right top; }
+
+/* 修仙状态 · 灵气同心环 */
+#panel.BG-status {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='320' viewBox='0 0 320 320'><g fill='none' stroke='%236fd3c7' stroke-opacity='.16'><circle cx='160' cy='160' r='150'/><circle cx='160' cy='160' r='118' stroke-dasharray='6 10'/><circle cx='160' cy='160' r='84'/><circle cx='160' cy='160' r='46' stroke-dasharray='2 8'/></g><g fill='%23d4af37' fill-opacity='.24'><circle cx='160' cy='10' r='3'/><circle cx='310' cy='160' r='3'/><circle cx='160' cy='310' r='3'/><circle cx='10' cy='160' r='3'/></g></svg>"),
+    radial-gradient(120% 80% at 88% 0%, rgba(111, 211, 199, .14), transparent 62%),
+    linear-gradient(160deg, #0b1016, #121b27);
+  background-position: right -70px top -90px, right top, center;
+}
+
+/* 纳戒 · 六角储物格（平铺） */
+#panel.BG-bag {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='52' viewBox='0 0 60 52'><path d='M15 0H45L60 26L45 52H15L0 26Z' fill='none' stroke='%23d4af37' stroke-opacity='.07'/></svg>"),
+    radial-gradient(120% 80% at 12% 0%, rgba(212, 175, 55, .15), transparent 60%),
+    linear-gradient(160deg, #110e08, #1c170d);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-position: left top, left top, center;
+}
+
+/* 对抗 · 刀光 */
+#panel.BG-battle {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='520' height='360' viewBox='0 0 520 360'><g fill='none' stroke-linecap='round'><path d='M-20 300C120 220 260 120 540 -20' stroke='%23e8734a' stroke-opacity='.14' stroke-width='1.5'/><path d='M-20 340C140 260 300 170 540 40' stroke='%23e8734a' stroke-opacity='.07'/><path d='M60 380C200 300 360 220 560 110' stroke='%23f0d78c' stroke-opacity='.06' stroke-width='.8'/><path d='M120 -20C220 80 300 180 420 380' stroke='%23e8734a' stroke-opacity='.05'/></g></svg>"),
+    radial-gradient(120% 80% at 50% 0%, rgba(232, 115, 74, .16), transparent 62%),
+    linear-gradient(160deg, #150b0b, #231110);
+  background-position: right top, center top, center;
+}
+
+/* 每日修行任务 · 日晷 */
+#panel.BG-quest {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='280' height='280' viewBox='0 0 280 280'><g fill='none' stroke='%23f0d78c' stroke-opacity='.14'><circle cx='140' cy='140' r='128'/><circle cx='140' cy='140' r='104' stroke-opacity='.08'/></g><g stroke='%23f0d78c' stroke-opacity='.14'><path d='M140 12V40M140 240V268M12 140H40M240 140H268'/><path d='M49 49L69 69M211 211L231 231M231 49L211 69M69 211L49 231' stroke-opacity='.09'/><path d='M140 140V44' stroke-opacity='.16'/></g></svg>"),
+    radial-gradient(120% 80% at 92% 100%, rgba(240, 215, 140, .13), transparent 60%),
+    linear-gradient(160deg, #12100a, #1d190f);
+  background-position: right -50px bottom -60px, right bottom, center;
+}
+
+/* 仙宠 · 灵爪 */
+#panel.BG-pet {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260' viewBox='0 0 260 260'><g fill='%236fd3c7' fill-opacity='.065'><ellipse cx='130' cy='172' rx='52' ry='44'/><ellipse cx='62' cy='98' rx='18' ry='24'/><ellipse cx='104' cy='66' rx='18' ry='26'/><ellipse cx='156' cy='66' rx='18' ry='26'/><ellipse cx='198' cy='98' rx='18' ry='24'/></g></svg>"),
+    radial-gradient(120% 80% at 8% 100%, rgba(111, 211, 199, .15), transparent 60%),
+    linear-gradient(160deg, #0a1210, #12201a);
+  background-position: right -40px bottom -50px, right bottom, center;
+}
+
+/* 世界 Boss · 血月 */
+#panel.BG-boss {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300' viewBox='0 0 300 300'><circle cx='150' cy='150' r='110' fill='%23e85a4a' fill-opacity='.07'/><circle cx='150' cy='150' r='110' fill='none' stroke='%23e85a4a' stroke-opacity='.16'/><path d='M150 40L168 96L140 132L176 178L150 260' fill='none' stroke='%23e85a4a' stroke-opacity='.14' stroke-width='1.5'/><path d='M150 40L132 88L158 130L126 176L150 260' fill='none' stroke='%23e85a4a' stroke-opacity='.08'/></svg>"),
+    radial-gradient(120% 80% at 90% 0%, rgba(232, 90, 74, .18), transparent 60%),
+    linear-gradient(160deg, #160808, #250e0d);
+  background-position: right -60px top -70px, right top, center;
+}
+
+/* 团本讨伐 · 龙鳞（平铺） */
+#panel.BG-raid {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24' viewBox='0 0 48 24'><path d='M0 0A24 24 0 0 0 48 0' fill='none' stroke='%23c98fd4' stroke-opacity='.08'/><path d='M-24 12A24 24 0 0 0 24 12M24 12A24 24 0 0 0 72 12' fill='none' stroke='%23c98fd4' stroke-opacity='.08'/></svg>"),
+    radial-gradient(120% 80% at 50% 0%, rgba(201, 143, 212, .14), transparent 60%),
+    linear-gradient(160deg, #140a12, #23121d);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-position: left top, center top, center;
+}
+
+/* 无尽劫境 · 星轨与劫雷 */
+#panel.BG-endless {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='360' height='360' viewBox='0 0 360 360'><g fill='none' stroke='%239b8cff' stroke-opacity='.14'><circle cx='180' cy='180' r='168' stroke-dasharray='3 9'/><circle cx='180' cy='180' r='132'/><circle cx='180' cy='180' r='92' stroke-dasharray='18 10'/></g><path d='M210 20L150 130H200L140 250' fill='none' stroke='%23c9b8ff' stroke-opacity='.18' stroke-width='1.6' stroke-linejoin='round'/><g fill='%23c9b8ff' fill-opacity='.22'><circle cx='180' cy='48' r='2.5'/><circle cx='48' cy='180' r='2.5'/><circle cx='272' cy='180' r='2.5'/></g></svg>"),
+    radial-gradient(120% 80% at 88% 0%, rgba(155, 140, 255, .16), transparent 60%),
+    linear-gradient(160deg, #0d0a16, #18122a);
+  background-position: right -80px top -90px, right top, center;
+}
+
+/* 坊市 · 货架格栅（平铺） */
+#panel.BG-shop {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='52' height='52' viewBox='0 0 52 52'><path d='M0 0H52M0 26H52' stroke='%23e8a87c' stroke-opacity='.07'/><path d='M26 0V52' stroke='%23e8a87c' stroke-opacity='.05'/></svg>"),
+    radial-gradient(120% 80% at 50% 0%, rgba(232, 168, 124, .15), transparent 60%),
+    linear-gradient(160deg, #141009, #20190d);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-position: left top, center top, center;
+}
+
+/* 诸天排行 · 阶梯回纹（平铺） */
+#panel.BG-rank {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'><path d='M0 44V22H22V0' fill='none' stroke='%23f0d78c' stroke-opacity='.06'/></svg>"),
+    radial-gradient(120% 80% at 50% 0%, rgba(240, 215, 140, .14), transparent 60%),
+    linear-gradient(160deg, #100e0a, #1b170f);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-position: left top, center top, center;
+}
+
+/* 秘境名录 · 石门与迷雾 */
+#panel.BG-secret {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='520' height='260' viewBox='0 0 520 260'><g fill='none' stroke='%237aa0d8' stroke-opacity='.13'><path d='M200 260V90A60 60 0 0 1 320 90V260'/><path d='M222 260V96A38 38 0 0 1 298 96V260' stroke-opacity='.08'/><path d='M260 58V250' stroke-opacity='.07'/></g><g fill='%237aa0d8' fill-opacity='.05'><ellipse cx='90' cy='180' rx='120' ry='26'/><ellipse cx='440' cy='150' rx='130' ry='30'/><ellipse cx='260' cy='230' rx='180' ry='22'/></g></svg>"),
+    radial-gradient(120% 80% at 50% 0%, rgba(122, 160, 216, .16), transparent 60%),
+    linear-gradient(160deg, #090d14, #111a27);
+  background-position: right top, center top, center;
+}
+
+/* 锻造图纸 · 炉火 */
+#panel.BG-forge {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='520' height='240' viewBox='0 0 520 240'><g fill='%23e8a87c' fill-opacity='.11'><circle cx='70' cy='200' r='2.5'/><circle cx='130' cy='150' r='2'/><circle cx='190' cy='210' r='3'/><circle cx='250' cy='120' r='2'/><circle cx='310' cy='180' r='2.5'/><circle cx='370' cy='140' r='2'/><circle cx='430' cy='205' r='3'/><circle cx='470' cy='110' r='2'/><circle cx='100' cy='90' r='1.8'/><circle cx='290' cy='70' r='1.8'/><circle cx='410' cy='60' r='1.8'/></g><path d='M0 240Q60 170 110 240Q160 150 210 240Q260 180 310 240Q360 160 410 240Q460 190 520 240' fill='none' stroke='%23e8734a' stroke-opacity='.10'/></svg>"),
+    radial-gradient(120% 80% at 50% 100%, rgba(232, 115, 74, .16), transparent 60%),
+    linear-gradient(160deg, #160c07, #25140a);
+  background-position: right bottom, center bottom, center;
+}
+
+/* 修炼帮助 / 指令总览 · 竹简 */
+#panel.BG-catalog, #panel.BG-help {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='400' viewBox='0 0 300 400'><g fill='none' stroke='%236fd3c7' stroke-opacity='.07'><path d='M60 0V400M100 0V400M140 0V400M180 0V400M220 0V400M260 0V400'/><path d='M40 60H280M40 340H280' stroke-opacity='.10'/></g></svg>"),
+    radial-gradient(120% 80% at 100% 50%, rgba(111, 211, 199, .12), transparent 60%),
+    linear-gradient(160deg, #0b0f0f, #131b1b);
+  background-position: right center, right center, center;
+}
+
+/* 位面地图 · 星野与经纬（平铺） */
+#panel.BG-plane {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='180' viewBox='0 0 260 180'><g fill='%2399b8ff' fill-opacity='.15'><circle cx='30' cy='40' r='1.5'/><circle cx='110' cy='20' r='1'/><circle cx='190' cy='60' r='1.8'/><circle cx='70' cy='120' r='1.2'/><circle cx='150' cy='100' r='1'/><circle cx='230' cy='140' r='1.5'/><circle cx='20' cy='160' r='1'/><circle cx='120' cy='165' r='1.4'/></g><g fill='none' stroke='%236fd3c7' stroke-opacity='.05'><path d='M0 90H260M130 0V180'/></g></svg>"),
+    radial-gradient(120% 80% at 20% 0%, rgba(153, 184, 255, .13), transparent 60%),
+    linear-gradient(160deg, #070b14, #0e1627);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-position: left top, left top, center;
+}
+
+/* 剧情人物图鉴 · 云气（平铺） */
+#panel.BG-story {
+  background-image:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='80' viewBox='0 0 160 80'><g fill='none' stroke='%236fd3c7' stroke-opacity='.06'><path d='M0 30Q20 18 40 30T80 30T120 30T160 30'/><path d='M0 62Q20 50 40 62T80 62T120 62T160 62'/></g></svg>"),
+    radial-gradient(120% 80% at 50% 0%, rgba(111, 211, 199, .12), transparent 60%),
+    linear-gradient(160deg, #0a0d0f, #151b1d);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-position: left top, center top, center;
+}
+
+/* 智能排版文本 · 素底 */
+#panel.BG-text {
+  background-image: linear-gradient(160deg, #0b0f16, #131a25);
+}

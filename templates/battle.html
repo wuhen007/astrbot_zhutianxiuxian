@@ -1,13 +1,19 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+
+{% block title %}{{ title or "对战" }}{% endblock %}
+
+{% block panelclass %}BG-battle{% endblock %}
+
 {% block body %}
-<div class="vs">
-  <div class="side"><div class="sname">{{ side_a.name }}</div><div class="sattr">攻 {{ side_a.atk }} · 防 {{ side_a.defense }} · 血 {{ side_a.hp }}</div></div>
-  <div class="vsmark">VS</div>
-  <div class="side"><div class="sname">{{ side_b.name }}</div><div class="sattr">攻 {{ side_b.atk }} · 防 {{ side_b.defense }} · 血 {{ side_b.hp }}</div></div>
+{% set na = side_a.name|default("") %}
+{% set nb = side_b.name|default("") %}
+{% set a_win = na and (na ~ " 胜") in result %}
+{% set b_win = nb and (nb ~ " 胜") in result %}
+<div class="S3">
+  {{ ui.versus(side_a, side_b, a_win, b_win) }}
+  {{ ui.log(log) }}
+  <div class="RES">{{ result }}</div>
+  {% if extras %}{{ ui.chips(extras) }}{% endif %}
 </div>
-<div class="logbox">
-  {% for l in log %}<div class="logline">{{ l }}</div>{% endfor %}
-</div>
-<div class="result">{{ result }}</div>
-{% for e in extras %}<div class="chip">{{ e }}</div>{% endfor %}
 {% endblock %}

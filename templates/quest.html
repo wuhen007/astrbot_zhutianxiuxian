@@ -1,39 +1,28 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+
+{% block title %}{{ title or "每日任务" }}{% endblock %}
+
+{% block panelclass %}BG-quest{% endblock %}
+
 {% block body %}
-<style>
-  .qmeta { display: flex; justify-content: space-between; font-size: 12.5px; color: #8a97ab; margin-bottom: 4px; }
-  .qmeta b { color: #f0d78c; }
-  .qcard { margin-top: 12px; border: 1px solid rgba(122, 138, 160, .18); border-radius: 10px;
-           padding: 10px 12px; background: rgba(0, 0, 0, .18); }
-  .qcard.done { border-color: rgba(212, 175, 55, .45); background: rgba(212, 175, 55, .06); }
-  .qhead { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
-  .qname { font-size: 14.5px; font-weight: 700; color: #e8edf4; }
-  .qname .tag { margin-left: 8px; font-weight: 400; }
-  .qstate { font-size: 12px; color: #e8a87c; }
-  .qstate.ok { color: #f0d78c; }
-  .qprog { font-size: 12px; color: #7a8aa0; margin: 2px 0 6px; text-align: right; }
-  .qstatebar { height: 7px; border-radius: 4px; background: #232b38; overflow: hidden; }
-  .qstatebar > div { height: 100%; border-radius: 4px;
-    background: linear-gradient(90deg, #6fd3c7, #4aa8d8); }
-  .qcard.done .qstatebar > div { background: linear-gradient(90deg, #f0d78c, #d4af37); }
-  .qfinal { margin-top: 14px; font-size: 12.5px; color: #9adfd6;
-            border-top: 1px dashed rgba(122, 138, 160, .2); padding-top: 8px; line-height: 1.7; }
-  .qfinal b { color: #f0d78c; }
-</style>
-<div class="qmeta"><span>任务等级 <b>{{ level }}</b> 级</span><span>任务经验 {{ exp }} / {{ exp_need }}</span></div>
-<div class="bar"><div style="width: {{ exp_pct }}%"></div></div>
-{% for t in tasks %}
-<div class="qcard{% if t.done %} done{% endif %}">
-  <div class="qhead">
-    <span class="qname">任务{{ t.no }} · {{ t.name }}<span class="tag">{{ t.desc }}</span></span>
-    <span class="qstate{% if t.done %} ok{% endif %}">{{ t.status }}</span>
-  </div>
-  <div class="qprog">{{ t.prog }} / {{ t.need }}</div>
-  <div class="qstatebar"><div style="width: {{ t.pct }}%"></div></div>
-</div>
-{% endfor %}
-<div class="qfinal">
-  {% if state %}<b>状态：</b>{{ state }}<br>{% endif %}
-  <b>终极奖励</b>：修为 ×{{ final.amount }} · 血气 ×{{ final.amount }} · 灵石 ×{{ final.amount }} · 秘境之匙 ×{{ final.key_n }}
+{% set done_n = tasks|selectattr("done")|list|length %}
+<div class="S4">
+  {{ ui.banner("任务等级 " ~ level ~ " 级", "任务经验 " ~ exp ~ " / " ~ exp_need, "完成", done_n ~ " / " ~ tasks|length) }}
+  {{ ui.bar(exp_pct) }}
+
+  {{ ui.head("今 日 事 项") }}
+  {% for t in tasks %}
+    {{ ui.line(t.status, "任务" ~ t.no ~ " · " ~ t.name, t.prog ~ " / " ~ t.need,
+               "g" if t.done else "w", t.done, "", t.desc) }}
+    {{ ui.bar(t.pct, "" if t.done else "j") }}
+  {% endfor %}
+
+  {{ ui.head("终 极 奖 励") }}
+  {{ ui.kv("修为 · 血气 · 灵石", "各 ×" ~ final.amount) }}
+  {{ ui.kv("秘境之匙", "×" ~ final.key_n) }}
+  {% if final.task_exp %}{{ ui.kv("任务经验", "×" ~ final.task_exp) }}{% endif %}
+
+  {% if state %}{{ ui.hint(state) }}{% endif %}
 </div>
 {% endblock %}

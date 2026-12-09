@@ -1,23 +1,27 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+
+{% block title %}{{ title or "纳戒" }}{% endblock %}
+
+{% block panelclass %}BG-bag{% endblock %}
+
 {% block body %}
-<div class="row"><span class="k">纳戒</span><span class="v">{{ kinds }} 种物品{% if total %} · 共 {{ total }} 件{% endif %}</span></div>
-{% if groups %}
-  {% for g in groups %}
-  <div class="section">
-    <div class="head" style="color: {{ g.color }}">{{ g.label }}</div>
-    <div class="grid">
-      {% for it in g.cells %}
-      <div class="cell">
-        <div class="iname" style="color: {{ g.color }}">{{ it.name }}</div>
-        <div class="imeta">{{ it.cls }}{% if it.typ %} · {{ it.typ }}{% endif %}</div>
-        <div class="iqty">×{{ it.qty }}</div>
+<div class="S2">
+  {{ ui.banner("随身储物", kinds ~ " 种 · 共 " ~ total ~ " 件", "总件数", total) }}
+
+  {% if groups %}
+    {% for g in groups %}
+      {{ ui.group_head(g.label, g.cells|length ~ " 种", g.color) }}
+      <div class="IT">
+        {% for it in g.cells %}
+          {{ ui.item(it.name, it.cls ~ (" · " ~ it.typ if it.typ else ""), it.qty, g.color) }}
+        {% endfor %}
       </div>
-      {% endfor %}
-    </div>
-  </div>
-  {% endfor %}
-{% else %}
-  <div class="empty">纳戒空空如也。坊市在等你：#商店</div>
-{% endif %}
-<div class="section"><div class="chip plain">使用：#使用 物品名 · 装备：#装备 物品名</div></div>
+    {% endfor %}
+  {% else %}
+    <div class="EMPTY">纳戒空空如也。坊市在等你：#商店</div>
+  {% endif %}
+
+  {{ ui.hint("使用：#使用 物品名　装备：#装备 物品名") }}
+</div>
 {% endblock %}

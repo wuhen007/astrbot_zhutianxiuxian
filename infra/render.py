@@ -2,12 +2,14 @@
 
 - async API + 常驻浏览器实例（lazy 启动，进程内复用）
 - 任何渲染失败返回 None，调用方必须回退纯文本（官方平台图片链路不稳）
-- 输出 PNG 固定文件名（覆盖写），不堆积临时文件
+- 输出 PNG 带随机后缀，避免并发渲染互相覆盖；同名前缀的旧图超过 10 分钟自动清理
 """
 
 from __future__ import annotations
 
 import base64
+import time
+import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
 ASSET_DIR = Path(__file__).parent.parent / "assets"
+
+STALE_SECONDS = 600.0
 
 _env: Environment | None = None
 _pw = None
@@ -59,19 +63,40 @@ async def _get_browser():
 
 async def render_png(html: str, out_path: Path, width: int = 520) -> Path | None:
     """截图 #panel 元素。失败返回 None（调用方回退纯文本）。"""
+    page = None
     try:
         browser = await _get_browser()
-        page = await browser.new_page(viewport={"width": width, "height": 200})
+        page = await browser.new_page(
+            viewport={"width": width, "height": 200},
+            device_scale_factor=2,
+        )
         await page.set_content(html, wait_until="load")
         el = await page.query_selector("#panel")
         if el is None:
-            await page.close()
             return None
         await el.screenshot(path=str(out_path))
-        await page.close()
         return out_path if out_path.exists() else None
     except Exception:
         return None
+    finally:
+        if page is not None:
+            try:
+                await page.close()
+            except Exception:
+                pass
+
+
+def _prune(out_dir: Path, name: str, keep: Path) -> None:
+    """清掉同名前缀的陈旧图片，避免随机文件名堆积。"""
+    now = time.time()
+    for old in out_dir.glob(f"{name}-*.png"):
+        if old == keep:
+            continue
+        try:
+            if now - old.stat().st_mtime > STALE_SECONDS:
+                old.unlink()
+        except OSError:
+            pass
 
 
 async def render_panel(name: str, data: dict[str, Any], out_dir: Path) -> Path | None:
@@ -82,8 +107,11 @@ async def render_panel(name: str, data: dict[str, Any], out_dir: Path) -> Path |
     except Exception:
         return None
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{name}.png"
-    return await render_png(html, out)
+    out = out_dir / f"{name}-{uuid.uuid4().hex[:12]}.png"
+    png = await render_png(html, out)
+    if png is not None:
+        _prune(out_dir, name, png)
+    return png
 
 
 async def shutdown() -> None:

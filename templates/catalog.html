@@ -1,22 +1,20 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+
+{% block title %}{{ title or "帮助目录" }}{% endblock %}
+
+{% block panelclass %}BG-catalog{% endblock %}
+
 {% block body %}
-<style>
-  .cgroup { margin-top: 6px; }
-  .chead { font-size: 13px; color: #f0d78c; letter-spacing: 2px; margin: 10px 0 4px;
-           border-left: 3px solid rgba(212, 175, 55, .6); padding-left: 8px; }
-  .citem { padding: 4.5px 2px 4.5px 11px; border-bottom: 1px dashed rgba(122, 138, 160, .12); }
-  .ct { color: #e8edf4; font-size: 12.5px; font-weight: 600; }
-  .cd { color: #8a97ab; font-size: 11.5px; margin-top: 1px; }
-</style>
-{% for g in groups %}
-<div class="cgroup">
-  <div class="chead">{{ g.group }}</div>
-  {% for it in g.list %}
-  <div class="citem">
-    <div class="ct">{{ it.title }}</div>
-    {% if it.desc %}<div class="cd">{{ it.desc }}</div>{% endif %}
-  </div>
+<div class="S2">
+  {{ ui.banner("指令目录", groups|length ~ " 个分类", "分类", groups|length) }}
+  {% for g in groups %}
+    {{ ui.group_head(g.group, g.list|length ~ " 条") }}
+    <div class="IT long-content">
+      {% for it in g.list %}
+        {{ ui.cell(it.title, it.desc) }}
+      {% endfor %}
+    </div>
   {% endfor %}
 </div>
-{% endfor %}
 {% endblock %}

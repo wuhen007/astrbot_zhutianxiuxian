@@ -1,0 +1,121 @@
+{# 面板组件宏 —— 模板通过 {% import "components.html" as ui %} 调用。
+   约定：宏不接受 HTML 片段，所有文本参数都会被自动转义。 #}
+
+{% macro avatar(name) %}
+<div class="AV">{{ name[:1] }}</div>
+{% endmacro %}
+
+
+{% macro head(text) %}
+<div class="H">{{ text }}</div>
+{% endmacro %}
+
+
+{% macro group_head(label, count, color='') %}
+<div class="GH"{% if color %} style="--q: {{ color }}"{% endif %}>
+  <i></i><span class="t">{{ label }}</span>{% if count %}<span class="c">{{ count }}</span>{% endif %}
+</div>
+{% endmacro %}
+
+
+{% macro card(k, v, tone='') %}
+<div class="C"><div class="k">{{ k }}</div><div class="v {{ tone }}">{{ v }}</div></div>
+{% endmacro %}
+
+
+{% macro kv(k, v, tone='') %}
+<div class="METER"><span class="k">{{ k }}</span><span class="v {{ tone }}">{{ v }}</span></div>
+{% endmacro %}
+
+
+{% macro bar(pct, tone='') %}
+<div class="BAR {{ tone }}"><i style="width: {{ pct }}%"></i></div>
+{% endmacro %}
+
+
+{% macro item(name, sub, qty, color='') %}
+<div class="it"{% if color %} style="--q: {{ color }}"{% endif %}>
+  <div class="n">{{ name }}</div>
+  {% if sub %}<div class="s">{{ sub }}</div>{% endif %}
+  <div class="q">×{{ qty }}</div>
+</div>
+{% endmacro %}
+
+
+{% macro cell(name, sub='', foot='', badge='', color='') %}
+<div class="it"{% if color %} style="--q: {{ color }}"{% endif %}>
+  {% if badge %}<div class="q">{{ badge }}</div>{% endif %}
+  <div class="n{% if not badge %} full{% endif %}">{{ name }}</div>
+  {% if sub %}<div class="s">{{ sub }}</div>{% endif %}
+  {% if foot %}<div class="p">{{ foot }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+
+{% macro line(slot, name, meta, tone='', on=false, badge='', note='') %}
+<div class="LR{% if on %} on{% endif %}">
+  {% if slot %}<span class="sl">{{ slot }}</span>{% endif %}
+  <span class="n">{{ name }}{% if badge %} <b>{{ badge }}</b>{% endif %}</span>
+  {% if meta %}<span class="m {{ tone }}">{{ meta }}</span>{% endif %}
+</div>
+{% if note %}<div class="NOTE">{{ note }}</div>{% endif %}
+{% endmacro %}
+
+
+{% macro banner(title, subtitle, k='', v='') %}
+<div class="BN">
+  <div class="a">
+    <div class="t1">{{ title }}</div>
+    {% if subtitle %}<div class="t2">{{ subtitle }}</div>{% endif %}
+  </div>
+  {% if k %}<div class="b"><div class="k">{{ k }}</div><div class="v">{{ v }}</div></div>{% endif %}
+</div>
+{% endmacro %}
+
+
+{% macro versus(a, b, a_win=false, b_win=false) %}
+<div class="VS">
+  <div class="sd{% if a_win %} win{% endif %}">
+    <div class="n">{{ a.name }}</div>
+    <div class="s"><span>攻 <b>{{ a.atk }}</b></span><span>防 <b>{{ a.defense }}</b></span><span>血 <b>{{ a.hp }}</b></span></div>
+  </div>
+  <div class="mk">VS</div>
+  <div class="sd{% if b_win %} win{% endif %}">
+    <div class="n">{{ b.name }}</div>
+    <div class="s"><span>攻 <b>{{ b.atk }}</b></span><span>防 <b>{{ b.defense }}</b></span><span>血 <b>{{ b.hp }}</b></span></div>
+  </div>
+</div>
+{% endmacro %}
+
+
+{% macro log(lines, hit_key='暴击') %}
+<div class="LOG">
+  {% for l in lines %}<div{% if hit_key and hit_key in l %} class="hit"{% endif %}>{{ l }}</div>{% endfor %}
+</div>
+{% endmacro %}
+
+
+{% macro hint(text) %}
+<div class="HINT">{{ text }}</div>
+{% endmacro %}
+
+
+{% macro txt(text, tone='') %}
+<div class="TXT {{ tone }}">{{ text }}</div>
+{% endmacro %}
+
+
+{% macro node(no, name, tag, desc, sel=false) %}
+<div class="NODE{% if sel %} sel{% endif %}">
+  <div class="no">{{ no }}</div>
+  <div class="n">{{ name }}{% if tag %}<small>{{ tag }}</small>{% endif %}</div>
+  {% if desc %}<div class="d">{{ desc }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+
+{% macro chips(items, tone='') %}
+<div class="CHIPS">
+  {% for t in items %}<span class="CHIP {{ tone }}">{{ t }}</span>{% endfor %}
+</div>
+{% endmacro %}
