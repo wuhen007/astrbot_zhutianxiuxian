@@ -299,6 +299,8 @@ def state_of(doc: Any) -> dict:
     st.setdefault("clue", 0)
     st.setdefault("jar_claimed", False)
     st.setdefault("runs", 0)
+    st.setdefault("actor_hp", 0)
+    st.setdefault("actor_hp_max", 0)
     ext["shengxu"] = st
     return st
 
@@ -656,6 +658,8 @@ def settle(doc: Any, st: dict, now: float, rng: Any,
         cleared = st.setdefault("cleared", {})
         cleared[dun["name"]] = int(cleared.get(dun["name"]) or 0) + 1
         st["runs"] = int(st.get("runs") or 0) + 1
+        st["actor_hp"] = max(0, int(player_hp or 0))
+        st["actor_hp_max"] = max(1, int(getattr(dun, "hp_max", 0) or 0))
         lines.append(f"第 {i + 1} 次：【胜利】{dun['medium']}×{dun['amount']}｜"
                      f"进化积淀 +{dun['accum']}｜石罐线索 +1｜"
                      f"修为+{5_000_000 * lv:,}｜血气+{5_000_000 * lv:,}｜"

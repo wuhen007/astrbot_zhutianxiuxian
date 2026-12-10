@@ -118,46 +118,201 @@ def original_monster(place: str, rng: random.Random, content: Any,
     return rng.choice(eligible) if eligible else None
 
 
-def original_drop(row: Mapping, rng: random.Random,
-                  rates: tuple[float, float, float] = DEFAULT_LOOT_RATES) -> dict[str, Any] | None:
-    """按 SecretPlaceTask 三次判定抽原版三个档位，保留空抽救命丹回落。"""
-    def passed(probability: float) -> bool:
-        return rng.random() < min(1.0, max(0.0, float(probability)))
+def _suiyun_madoka(doc: Any) -> bool:
+    if doc is None:
+        return False
+    from . import suiyun
+    return bool(suiyun.effects(doc).get("madoka"))
 
-    one, two, three = rates
-    if not passed(one):
-        t1, t2 = 0.5 + rng.random() * 0.5, 0.5 + rng.random() * 0.5
-        return {"name": "起死回生丹", "class": "丹药", "quantity": 1,
-                "tier": "none", "t1": t1, "t2": t2}
-    tier = "one"
-    if passed(two):
+
+def original_drop(row: Mapping, rng: random.Random,
+                  rates: tuple[float, float, float] = DEFAULT_LOOT_RATES,
+                  *, doc: Any = None, item_lookup=None) -> dict[str, Any] | None:
+    """Roll the source tier and its in-branch item multipliers, consuming JYH once."""
+    ext = getattr(doc, "ext", {}) if doc is not None else {}
+    ext = ext if isinstance(ext, dict) else {}
+    legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+    root = ext.get("linggen") if isinstance(ext.get("linggen"), Mapping) else legacy.get("灵根", {})
+    root = root if isinstance(root, Mapping) else {}
+    root_type = str(root.get("type") or root.get("类型") or "")
+    place = str(row.get("name") or "")
+    one, two, three = (float(value) for value in rates)
+    fortune_raw = ext.get("dungeon_fortune")
+    if isinstance(fortune_raw, Mapping):
+        fortune = dict(fortune_raw)
+    else:
+        fortune = {
+            "remaining": max(0, int(legacy.get("出金次数", 0) or 0)),
+            "rate": max(0.0, float(legacy.get("出金率", 0) or 0)),
+            "last_rate": max(0.0, float(legacy.get("出金", 0) or 0)),
+        }
+    old_remaining = max(0, int(fortune.get("remaining", 0) or 0))
+    remaining = old_remaining
+
+    # Source consumes an adventure potion before drawing or applying thresholds.
+    if remaining and place != "诸神黄昏·旧神界":
+        remaining -= 1
+        fortune["remaining"] = remaining
+        if remaining:
+            one = two = 1.0
+            three += max(0.0, float(fortune.get("rate", 0) or 0)) / 100.0
+        else:
+            three += max(0.0, float(fortune.get("last_rate", 0) or 0)) / 100.0
+            fortune["rate"] = 0.0
+        _persist_dungeon_fortune(ext, fortune, fortune_raw, remaining, legacy)
+
+    # Source draws all three values before applying Magic Girl / fortune rates.
+    roll_one, roll_two, roll_three = rng.random(), rng.random(), rng.random()
+    if root_type == "魔法少女":
+        roll_one = max(.1, roll_one - .15)
+        three += .5
+    if root_type == "圆环之理" or _suiyun_madoka(doc):
+        two += .5
+    if roll_one > min(1.0, max(0.0, one)):
+        return _revival_drop(rng)
+    if roll_two > min(1.0, max(0.0, two)):
+        tier = "one"
+    elif roll_three > min(1.0, max(0.0, three)):
         tier = "two"
-        if passed(three):
-            tier = "three"
-    items = [item for item in (row.get(tier) or []) if isinstance(item, Mapping)]
-    if not items:
-        return {"name": "起死回生丹", "class": "丹药", "quantity": 1,
-                "tier": "none", "t1": 0.5 + rng.random() * 0.5,
-                "t2": 0.5 + rng.random() * 0.5}
-    item = rng.choice(items)
+    else:
+        tier = "three"
+
+    pool = [entry for entry in (row.get(tier) or ()) if isinstance(entry, Mapping)]
+    if not pool:
+        return _revival_drop(rng)
+    item = rng.choice(pool)
     name = str(item.get("name") or "")
     if not name:
         return None
     t1, t2 = ((2 + rng.random(), 2 + rng.random()) if tier == "three" else
               (1 + rng.random(), 1 + rng.random()) if tier == "two" else
-              (0.5 + rng.random() * 0.5, 0.5 + rng.random() * 0.5))
+              (.5 + rng.random() * .5, .5 + rng.random() * .5))
     quantity = 1
-    if tier == "two" and name in ("太极之阳", "太极之阴"):
-        quantity = 5
-    elif tier == "two" and str(row.get("name") or "") == "须弥":
-        quantity = 80
-    elif tier == "one" and str(row.get("name") or "") == "须弥":
-        quantity = 5
-    elif tier == "one" and name in ("太极之阳", "太极之阴"):
-        quantity = 5
+    jyh_consumed = False
+    if tier == "three":
+        if root_type == "神慧者":
+            quantity *= 10
+        jyh_consumed = _consume_dungeon_jyh(doc)
+        if jyh_consumed:
+            quantity *= 5
+        if ext.get("天地气运") and rng.random() < .5:
+            quantity *= 2
+    elif tier == "two":
+        jyh_consumed = _consume_dungeon_jyh(doc)
+        if jyh_consumed:
+            quantity *= 5
+        if place == "须弥":
+            quantity *= 80
+        if root_type == "神慧者":
+            quantity *= 10
+        if ext.get("天地气运") and rng.random() < .5:
+            quantity *= 2
+        if name in {"太极之阳", "太极之阴"}:
+            quantity = 5
+    else:
+        if place == "诸神黄昏·旧神界":
+            quantity = {"洗根水": 130, "冰心丹": 80, "大力丸": 80,
+                        "七彩墨树": 5}.get(name, 1)
+        if place in {"诸天", "真魔殿"}:
+            quantity = 10 if name in {"圣品福源丹", "圣品仙缘丹"} else 1
+        if name in {"太极之阳", "太极之阴"}:
+            quantity = 5
+        if place == "须弥":
+            quantity *= 5
+        jyh_consumed = _consume_dungeon_jyh(doc)
+        if jyh_consumed:
+            quantity *= 5
+        if ext.get("天地气运") and rng.random() < .5:
+            quantity *= 2
+        if root_type == "神慧者":
+            quantity *= 10
     return {"name": name, "class": str(item.get("class") or "道具"),
-            "quantity": quantity, "tier": tier, "t1": t1, "t2": t2}
+            "quantity": quantity, "tier": tier, "t1": t1, "t2": t2,
+            "tier_jyh_consumed": jyh_consumed}
 
+
+def _revival_drop(rng: Any) -> dict[str, Any]:
+    return {"name": "起死回生丹", "class": "丹药", "quantity": 1,
+            "tier": "none", "t1": .5 + rng.random() * .5,
+            "t2": .5 + rng.random() * .5,
+            "tier_jyh_consumed": False}
+
+
+def _consume_dungeon_jyh(doc: Any) -> bool:
+    ext = getattr(doc, "ext", {}) if doc is not None else None
+    if not isinstance(ext, dict):
+        return False
+    from . import faction
+    multiplier, _remaining = faction.consume_jyh_dungeon_reward(doc)
+    return int(multiplier or 1) > 1
+
+
+def _persist_dungeon_fortune(ext: dict[str, Any], fortune: Mapping[str, Any],
+                             old_fortune: Any, remaining: int,
+                             legacy: Mapping[str, Any]) -> None:
+    original_remaining = max(0, int(old_fortune.get("remaining", 0) or 0)) \
+        if isinstance(old_fortune, Mapping) else max(0, int(legacy.get("出金次数", 0) or 0))
+    if original_remaining != int(remaining):
+        ext["dungeon_fortune"] = {**dict(fortune), "remaining": int(remaining)}
+
+
+def apply_original_dungeon_post_location_modifiers(
+    doc: Any,
+    loot: Mapping[str, Any] | None,
+    row: Mapping[str, Any],
+    rng: Any,
+    *,
+    item_lookup=None,
+) -> dict[str, Any] | None:
+    """Apply source generic luck and Magical Girl flat additions after place events."""
+    if not isinstance(loot, Mapping):
+        return None
+    out = dict(loot)
+    tier = str(out.get("tier") or "none")
+    place = str(row.get("name") or "")
+    ext = getattr(doc, "ext", {}) if doc is not None else {}
+    ext = ext if isinstance(ext, dict) else {}
+    legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+    root = ext.get("linggen") if isinstance(ext.get("linggen"), Mapping) else legacy.get("灵根", {})
+    root = root if isinstance(root, Mapping) else {}
+    root_type = str(root.get("type") or root.get("类型") or "")
+    luck_buff = _dungeon_lucky(ext)
+    if tier != "none" and out.get("name") and place != "诸神黄昏·旧神界":
+        from . import pet
+        luck = pet.luck_chance(doc)
+        if luck_buff:
+            luck += max(0.0, float(luck_buff.get("bonus", 0) or 0))
+        from . import suiyun
+        luck += float(suiyun.effects(doc).get("luck", 0) or 0)
+        if rng.random() < min(1.0, max(0.0, luck)):
+            out["quantity"] = int(out.get("quantity", 1) or 1) * 2
+    if root_type == "魔卡少女":
+        out["quantity"] = int(out.get("quantity", 1) or 1) + 1
+    elif root_type == "魔卡少女·觉醒":
+        out["quantity"] = int(out.get("quantity", 1) or 1) + 2
+    elif root_type == "魔卡少女·完全":
+        out["quantity"] = int(out.get("quantity", 1) or 1) + 3
+    _consume_dungeon_lucky(doc, place)
+    return out
+
+
+def _dungeon_lucky(ext: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    buffs = ext.get("buffs") if isinstance(ext.get("buffs"), Mapping) else {}
+    lucky = buffs.get("lucky") if isinstance(buffs, Mapping) else None
+    return lucky if isinstance(lucky, Mapping) and int(lucky.get("times", 0) or 0) > 0 else None
+
+
+def _consume_dungeon_lucky(doc: Any, place: str) -> None:
+    if place == "诸神黄昏·旧神界" or doc is None:
+        return
+    ext = getattr(doc, "ext", {}) or {}
+    buffs = ext.get("buffs") if isinstance(ext.get("buffs"), dict) else {}
+    lucky = buffs.get("lucky") if isinstance(buffs.get("lucky"), dict) else None
+    if not isinstance(lucky, dict) or int(lucky.get("times", 0) or 0) <= 0:
+        return
+    lucky["times"] = max(0, int(lucky.get("times", 0) or 0) - 1)
+    if not lucky["times"]:
+        buffs.pop("lucky", None)
 
 def original_win_rewards(realm_id: int, physique_id: int, rng: random.Random | None = None,
                          loot: Mapping | None = None) -> dict[str, int]:
@@ -253,6 +408,123 @@ def session_settlement_id(uid: str, raw: Mapping[str, Any], created_at: float = 
     stable = {key: raw.get(key) for key in ("place", "floor", "stones", "items", "sect_name", "dungeon")}
     seed = f"{uid}|{created_at}|{json.dumps(stable, ensure_ascii=False, sort_keys=True)}"
     return "legacy:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+
+def original_dungeon_bonus_state(doc: Any, now: float, innate_state: Mapping[str, Any] | None = None
+                                 ) -> dict[str, Any]:
+    """Resolve original dungeon reward and discovery multipliers from local port state."""
+    from . import plane as plane_mod, xtzb
+
+    ext = getattr(doc, "ext", {}) or {}
+    fortune = ext.get("red_dust_fortune")
+    if not isinstance(fortune, Mapping):
+        legacy = ext.get("legacy_source")
+        fortune = legacy.get("红尘仙缘签") if isinstance(legacy, Mapping) else None
+    fortune_type = str(fortune.get("type") or "") if isinstance(fortune, Mapping) else ""
+    expires = float(fortune.get("expiresAt", fortune.get("expires_at", 0)) or 0) if isinstance(fortune, Mapping) else 0.0
+    if expires > 1_000_000_000_000:
+        expires /= 1000
+    active = expires > float(now)
+    innate_state = innate_state if isinstance(innate_state, Mapping) else {}
+    decree = innate_state.get("decree") if isinstance(innate_state.get("decree"), Mapping) else {}
+    decree_expires = float(decree.get("expiresAt", decree.get("expires", 0)) or 0)
+    if decree_expires > 1_000_000_000_000:
+        decree_expires /= 1000
+    plane_state = ext.get("plane") if isinstance(ext.get("plane"), Mapping) else {}
+    legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+    current = plane_mod.current(plane_state) if plane_state else str(legacy.get("power_place") or "凡间")
+    player_plane = plane_mod.original_name(current)
+    decree_bonus = (decree.get("type") == "历练"
+                    and str(decree.get("plane") or "") == player_plane
+                    and decree_expires > now)
+    xt_state = xtzb.state_of(doc, now)
+    flags = xt_state.get("flags") if isinstance(xt_state.get("flags"), Mapping) else {}
+    pangu = flags.get("盘古开天待用")
+    pangu_ready = bool(pangu)
+    fortune_multiplier = 2 if active and fortune_type == "adventure" else 1
+    innate_multiplier = (2 if decree_bonus else 1) * (2 if pangu_ready else 1)
+    return {
+        "resource_multiplier": fortune_multiplier * innate_multiplier,
+        "fortune_multiplier": fortune_multiplier,
+        "seeking_multiplier": 2 if active and fortune_type == "seeking" else 1,
+        "event_multiplier": 5 if active and fortune_type == "seeking" else 1,
+        "loot_multiplier": innate_multiplier,
+        "suiyun_multiplier": 1,
+        "memory_multiplier": 1,
+        "consume_pangu": bool(pangu_ready),
+    }
+
+
+def original_dungeon_loot_multiplier(doc: Any, now: float,
+                                     innate_state: Mapping[str, Any] | None = None,
+                                     *, has_item_drop: bool = True,
+                                     consume_jyh: bool = True,
+                                     tier_jyh_consumed: bool = False) -> dict[str, Any]:
+    """Resolve original resource/item multipliers and optionally consume JYH.
+
+    The source multiplies XP/blood by Red-Dust, innate authorities and Suiyun.
+    Memory and Jianyunhai affect items only. A no-tier fallback medicine does
+    not spend Jianyunhai or receive item multipliers.
+    """
+    base = original_dungeon_bonus_state(doc, now, innate_state)
+    from . import memory, suiyun, faction
+    if has_item_drop and tier_jyh_consumed:
+        ward = (getattr(doc, "ext", {}) or {}).get("剑云海庇护")
+        jyh_left = max(0, int(ward.get("副本奖励", 0) or 0)) if isinstance(ward, Mapping) else 0
+        jyh_multiplier = 1
+    elif has_item_drop and consume_jyh:
+        jyh_multiplier, jyh_left = faction.consume_jyh_dungeon_reward(doc)
+    elif has_item_drop:
+        ward = (getattr(doc, "ext", {}) or {}).get("剑云海庇护")
+        jyh_left = max(0, int(ward.get("副本奖励", 0) or 0)) if isinstance(ward, Mapping) else 0
+        jyh_multiplier = 1
+    else:
+        ward = (getattr(doc, "ext", {}) or {}).get("剑云海庇护")
+        jyh_left = max(0, int(ward.get("副本奖励", 0) or 0)) if isinstance(ward, Mapping) else 0
+        jyh_multiplier = 1
+    fortune_mult = max(1, int(base.get("fortune_multiplier", 1) or 1))
+    innate_mult = max(1, int(base.get("loot_multiplier", 1) or 1))
+    suiyun_mult = max(1, int(suiyun.loot_mult(doc)))
+    memory_mult = max(1, int(memory.effects(doc).get("item_mult", 1) or 1))
+    base["resource_multiplier"] = fortune_mult * innate_mult * suiyun_mult
+    base["suiyun_multiplier"] = suiyun_mult
+    base["memory_multiplier"] = memory_mult
+    base["source_item_multiplier"] = (int(base["fortune_multiplier"])
+                                      * int(base["loot_multiplier"])
+                                      * int(base["suiyun_multiplier"]))
+    base["item_multiplier"] = ((int(base["source_item_multiplier"])
+                                * max(1, int(jyh_multiplier)))
+                               if has_item_drop else 1)
+    base["jyh_multiplier"] = int(jyh_multiplier)
+    base["jyh_remaining"] = int(jyh_left)
+    if has_item_drop:
+        base["item_multiplier"] *= int(base["memory_multiplier"])
+    return base
+
+
+def apply_original_dungeon_item_multiplier(items: Mapping[str, int], multiplier: int,
+                                          memory_effects: Mapping[str, Any] | None = None,
+                                          jyh_multiplier: int = 1
+                                          ) -> dict[str, int]:
+    """Apply the source multipliers to item quantities after one winning clear."""
+    total = max(1, int(multiplier or 1))
+    effects = memory_effects if isinstance(memory_effects, Mapping) else {}
+    total *= max(1, int(effects.get("item_mult", 1) or 1))
+    total *= max(1, int(jyh_multiplier or 1))
+    return {str(name): max(0, int(qty or 0)) * total
+            for name, qty in (items or {}).items() if int(qty or 0) > 0}
+
+
+def apply_original_dungeon_resource_multiplier(doc: Any, base_exp: int, base_xueqi: int,
+                                               multiplier: int) -> tuple[int, int]:
+    extra_mult = max(0, int(multiplier or 1) - 1)
+    exp_gain = max(0, int(base_exp or 0)) * extra_mult
+    xueqi_gain = max(0, int(base_xueqi or 0)) * extra_mult
+    doc.exp = max(0, int(getattr(doc, "exp", 0) or 0) + exp_gain)
+    ext = doc.ext if isinstance(getattr(doc, "ext", None), dict) else {}
+    ext["xueqi"] = max(0, int(ext.get("xueqi", 0) or 0) + xueqi_gain)
+    doc.ext = ext
+    return exp_gain, xueqi_gain
 
 def combat_name(daohao: Any, uid: Any, nickname: Any = "") -> str:
     """显示道号优先，其次当前平台昵称；永不把 UID 当成角色名。"""

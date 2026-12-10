@@ -184,6 +184,14 @@ def boss_hp(avg_atk: int, sample_count: int) -> int:
     return max(1, int(int(avg_atk) * HP_ATK_MULT * people * HP_PEOPLE_MULT))
 
 
+def four_rune_average_attack(attacks: Sequence[int]) -> float:
+    """原版四符事件：取境界达标样本均攻（超过 15 人排除最高者）。"""
+    values = [int(value) for value in attacks]
+    if len(values) > 15:
+        values.remove(max(values))
+    return sum(values) / len(values) if values else 0.0
+
+
 # ------------------------------------------------------------------ 团本辅助
 
 def _team(w: Mapping, bid: Any) -> dict[str, Any] | None:
@@ -280,6 +288,25 @@ def create_boss(w: dict[str, Any], uid: str, name: str, avg_atk: int,
     return True, (f"【团本·开团】若陀龙王 {bid} 号苏醒，共享血条 {hp:,}，已定下 5 件掉落{tail}。\n"
                   f"发 #加入讨伐若陀龙王{bid} 入团，#讨伐若陀龙王 出手，"
                   f"击杀后 #若陀龙王奖励 竞价分配。")
+
+
+def create_four_rune_boss(w: dict[str, Any], uid: str, name: str, avg_atk: float,
+                          sample_count: int, ts: float, pool: Sequence[Mapping],
+                          rng: random.Random) -> tuple[bool, str]:
+    """Create the source Anniversary four-rune boss event as an ordinary solo-capable raid."""
+    bid = int(w.get("next_id") or 1)
+    w["next_id"] = bid + 1
+    hp = boss_hp(avg_atk, sample_count)
+    team = {
+        "id": bid, "members": [str(uid)], "names": {str(uid): str(name or "无名")},
+        "hp": hp, "hp_max": hp, "alive": True, "loot": draw_loot(pool, rng),
+        "record": {}, "killer": "", "created_at": float(ts), "settled": False,
+        "source": "anniversary_four_rune",
+    }
+    w["bosses"][str(bid)] = team
+    w["enabled"] = True
+    note(w, f"{name or uid[:8]} 以龙腾虎跃四符唤醒 {bid} 号若陀龙王", ts)
+    return True, f"千年封印破开，若陀龙王 {bid} 号再现！共享血条 {hp:,}，开战即定五件掉落。"
 
 
 def close_all(w: dict[str, Any], ts: float) -> str:

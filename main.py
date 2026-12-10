@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import contextvars
 import functools
+import hashlib
 import json
 import math
 import random
 import re
 import secrets
 import time
-from contextlib import AsyncExitStack
+import uuid
+
+from collections.abc import Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -19,10 +24,13 @@ import astrbot.api.message_components as _qq_components
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools, register
 from .ui_kit import btn as _uk_btn, row as _uk_row, kb_result as _uk_kb, own as _uk_own, data_ok as _uk_data, encode_size_ok as _uk_size, available as _uk_avail
+from .core import dispatch as dispatch_mod
 
 from .core.player import PlayerDoc, create_player, next_realm_entry, realm_entry
 from .core import night_quiet as night_quiet_mod
-from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dungeon, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
+from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dungeon, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, gongfa_teaching as gft_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_destruction as pd_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
+from .core import dungeon_location_events, river_team
+
 from .infra import render
 from .infra.content import ContentStore
 from .infra.db import DataBase
@@ -40,6 +48,8 @@ from .core import timed_action as timed_action_mod
 from .core import stone_king as stone_king_mod
 from .core import source_duel as source_duel_mod
 from .core import plane_encounters as plane_enc_mod
+from .core import dark_revolt_schedule as dark_schedule_mod
+from .core import forbidden_event as fe_mod
 
 PLUGIN_DIR = Path(__file__).parent
 PLUGIN_NAME = "astrbot_zhutianxiuxian"
@@ -54,6 +64,27 @@ def _serialized_calamity_command(fn):
     return wrapped
 
 
+_TDB_NOW: contextvars.ContextVar[float | None] = contextvars.ContextVar("tdb_now", default=None)
+
+
+def _event_operation_id(event: AstrMessageEvent, namespace: str) -> str:
+    """Use a platform message ID when available to deduplicate redelivery."""
+    message = getattr(event, 'message_obj', None)
+    message_id = getattr(message, 'message_id', None) or getattr(message, 'id', None)
+    if not message_id:
+        try:
+            message_id = event.get_extra('message_id')
+        except Exception:
+            message_id = None
+    return f'{namespace}:{message_id or uuid.uuid4().hex}'
+
+async def _release_action_reservation_quietly(db: DataBase, key: str, token: str) -> None:
+    """Best-effort owner-token cleanup that never masks the active failure/cancellation."""
+    try:
+        await db.release_action_reservation(key, token)
+    except BaseException as cleanup_exc:
+        logger.warning(f'[zhutian] action reservation cleanup failed ({key}): {cleanup_exc}')
+
 def _serialized_player_command(fn):
     @functools.wraps(fn)
     async def wrapped(self, event, *args, **kwargs):
@@ -62,6 +93,85 @@ def _serialized_player_command(fn):
             async for result in fn(self, event, *args, **kwargs):
                 yield result
     return wrapped
+
+
+_BOSS_LOCKED_UIDS = contextvars.ContextVar("zhutian_boss_locked_uids", default=frozenset())
+
+
+class _BossLockSetChanged(Exception):
+    pass
+
+
+def _serialized_world_boss_command(fn):
+    @functools.wraps(fn)
+    async def wrapped(self, event, *args, **kwargs):
+        uid = str(event.get_sender_id())
+        while True:
+            async with self._world_boss_lock:
+                observed = await self.db.get_boss()
+                observed_round = int((observed or {}).get("round", 0) or 0)
+                observed_uids = set(await self.db.boss_ledger(observed_round)) if observed_round else set()
+            locked_uids = observed_uids | {uid}
+            async with self._pl_locks_for(*locked_uids):
+                token = _BOSS_LOCKED_UIDS.set(frozenset(locked_uids))
+                try:
+                    try:
+                        async for result in fn(self, event, *args, **kwargs):
+                            yield result
+                        return
+                    except _BossLockSetChanged:
+                        continue
+                finally:
+                    _BOSS_LOCKED_UIDS.reset(token)
+    return wrapped
+
+
+def _serialized_tiandibang_command(force_settle: bool = False):
+    """Lock all possible weekly recipients before the board lock, then recheck."""
+    def decorate(fn):
+        @functools.wraps(fn)
+        async def wrapped(self, event, *args, **kwargs):
+            actor_uid = str(event.get_sender_id())
+            while True:
+                now = time.time()
+                async with self.db.calamity_lock:
+                    cal = await self.db.get_calamity()
+                    expected = tdb_mod.settlement_plan(
+                        cal, now, force=force_settle)
+                uids = [actor_uid]
+                if expected:
+                    uids.extend(row[0] for row in expected[1])
+                async with self._pl_locks_for(*uids):
+                    async with self.db.calamity_lock:
+                        now = time.time()
+                        cal = await self.db.get_calamity()
+                        current = tdb_mod.settlement_plan(
+                            cal, now, force=force_settle)
+                        if current != expected:
+                            continue
+                        token = _TDB_NOW.set(now)
+                        try:
+                            async for result in fn(self, event, *args, **kwargs):
+                                yield result
+                            return
+                        finally:
+                            _TDB_NOW.reset(token)
+        return wrapped
+    return decorate
+
+
+class _TDBMissingTicket(Exception):
+    pass
+
+
+@asynccontextmanager
+async def _db_transaction_if_needed(db: DataBase):
+    """Join the current task's transaction or create a new transaction boundary."""
+    if db._db_owner is asyncio.current_task():
+        yield
+    else:
+        async with db.transaction():
+            yield
 
 
 
@@ -120,6 +230,14 @@ CMD_REVIVE_GO = "#复活发动"
 CMD_REVIVE_SELECT = "#复活选择"
 CMD_RIVER = "#遨游时间长河"
 CMD_RIVER_INFO = "#时间长河"
+CMD_HUNT = '#狩猎'
+
+CMD_HUNT_END = '#结束狩猎'
+
+CMD_SOURCE = '#寻源'
+
+CMD_SOURCE_END = '#结束寻源'
+
 CMD_FASHAN_CREATE = "#凝聚无上法身"
 CMD_FASHAN_STATUS = "#法身状态"
 CMD_FASHAN_TRAVEL = "#法身穿梭"
@@ -191,12 +309,16 @@ CMD_DUEL_QUIT = "#认输"
 CMD_BOSS = "#查看世界boss"
 CMD_BOSS_ALIAS = "#世界boss"
 CMD_BOSS_FIGHT = "#讨伐boss"
+CMD_BOSS_START = "#开启妖王"
+CMD_BOSS_STOP = "#关闭妖王"
+CMD_BOSS_RANK = "#妖王贡献榜"
 CMD_HEAL = "#疗伤"
 CMD_SECRET = "#秘境"
 CMD_ENTER = "#降临秘境"
 CMD_SEARCH = "#秘境寻宝"
 CMD_FLEE = "#逃离"
-# 寻宝地点（原版 5 个类目 + 前往）
+# 寻宝地点（原版 5 个类目 + 全部总览 + 前往）
+CMD_HUNT_ALL = "#寻宝"
 CMD_HUNT_MINE = "#寻宝挖矿"
 CMD_HUNT_LOG = "#寻宝砍树"
 CMD_HUNT_FARM = "#寻宝种植"
@@ -568,9 +690,10 @@ CMD_SEC_TRAIN = "#培养宗门弟子"
 CMD_SEC_ASSIGN = "#任命宗门弟子"
 CMD_SEC_OPERATE = "#宗门运营"
 CMD_SEC_CONTRIB = "#我的贡献"
-# W8-F8 天地榜（原版 #比试 / #天地榜 与本移植已有指令撞名，故改名）
+# W8-F8 天地榜：恢复原版 #比试；保留此前改名的命令作兼容别名。
 CMD_TDB_JOIN = "#报名比赛"
-CMD_TDB_PK = "#天地榜比试"
+CMD_TDB_PK = "#比试"
+CMD_TDB_PK_ALIAS = "#天地榜比试"
 CMD_TDB_BOARD = "#天地榜积分"
 CMD_TDB_SYNC = "#更新属性"
 CMD_TDB_SHOP = "#天地堂"
@@ -601,15 +724,23 @@ CMD_ENDLESS_START = "#开启无尽劫境"
 CMD_ENDLESS_MAP = "#劫途星图"
 CMD_ENDLESS_ROUTE = "#星图定途"
 CMD_ENDLESS_NEXT = "#无尽下一关"
+CMD_ENDLESS_NEXT_ALIASES = {"#无尽下一层", "#无尽挑战"}
 CMD_ENDLESS_PICK = "#无尽选择"
 CMD_ENDLESS_CHECKPOINT = "#劫后抉择"
+CMD_ENDLESS_CHECKPOINT_ALIASES = {"#劫后选择"}
 CMD_ENDLESS_BUILD = "#无尽构筑"
 CMD_ENDLESS_QUIT = "#无尽撤离"
+CMD_ENDLESS_QUIT_ALIASES = {"#退出无尽劫境"}
 CMD_ENDLESS_TIER = "#无尽难度"
+CMD_ENDLESS_TIER_ALIASES = {"#劫境难度"}
 CMD_ENDLESS_CELESTIAL = "#今日天象"
+CMD_ENDLESS_CELESTIAL_ALIASES = {"#无尽天象"}
 CMD_ENDLESS_RANK = "#无尽排名"
 CMD_ENDLESS_SHOP = "#无尽商店"
 CMD_ENDLESS_BUY = "#无尽购买"
+CMD_ENDLESS_FUSION = "#万象归一"
+CMD_ENDLESS_VOUCHER = "#使用他化自在体验卡"
+CMD_ENDLESS_VOUCHER_ITEM = "他化自在体验卡"
 CMD_ENDLESS_MERCHANT = "#劫境商人"
 CMD_ENDLESS_MERCHANT_BUY = "#劫境购买"
 CMD_ENDLESS_TITLES = "#称号"
@@ -620,6 +751,10 @@ CMD_ENDLESS_META = "#万劫道碑"
 CMD_ENDLESS_META_UP = "#参悟道碑"
 CMD_ENDLESS_META_RESET = "#重置万劫道碑"
 CMD_ENDLESS_META_RESET_YES = "#确认重置万劫道碑"
+CMD_ENDLESS_PUZZLE = "#装配厉鬼拼图"
+CMD_ENDLESS_PUZZLE_OFF = "#卸下厉鬼拼图"
+CMD_ENDLESS_PUZZLE_SWAP = "#更换厉鬼拼图"
+CMD_ENDLESS_PUZZLE_SLOT = "#拓展拼图槽"
 CMD_ENDLESS_TREASURE = "#无尽至宝"
 CMD_ENDLESS_TREASURE_UP = "#升级无尽至宝"
 CMD_ENDLESS_TREASURE_EQUIP = "#装备无尽至宝"
@@ -627,6 +762,9 @@ CMD_ENDLESS_TREASURE_UNEQUIP = "#卸下无尽至宝"
 CMD_ENDLESS_TREASURE_SLOT = "#拓展无尽至宝槽"
 CMD_ENDLESS_REROLL = "#重置无尽能力"
 CMD_ENDLESS_SWEEP = "#扫荡无尽劫境"
+CMD_ENDLESS_SWEEP_ALIASES = {"#使用无尽扫荡券"}
+CMD_ENDLESS_RECIPE = "#参悟无尽秘钥配方"
+CMD_ENDLESS_KEY_ITEM = "无尽秘钥配方"
 CMD_ADDICT = "#沉迷秘境"
 CMD_ADDICT_CLAIM = "#沉迷收获"
 CMD_ADDICT_CLEAR = "#清除沉迷记录"
@@ -988,6 +1126,8 @@ CMD_AC_PANEL = "#活动面板"
 CMD_RS_START = "#开启无尽轮回"
 CMD_RS_CHOOSE = "#轮回选择"
 CMD_RS_QUIT = "#退出无尽轮回"
+CMD_RS_QUIT_CONFIRM = "#确认退出无尽轮回"
+CMD_RS_QUIT_CANCEL = "#取消退出无尽轮回"
 CMD_RS_ENH = "#轮回强化"
 CMD_RS_EXCH = "#轮回兑换"
 CMD_RS_TASK = "#轮回任务"
@@ -995,6 +1135,7 @@ CMD_RS_SQUAD = "#轮回小队"
 CMD_RS_ATTR = "#轮回属性"
 CMD_RS_MON = "#轮回怪物"
 CMD_RS_FILE = "#轮回档案"
+CMD_RS_GENE_LOCK = "#基因锁"
 # W17-F1：位面大事件（战功商店 / 游商）
 CMD_PE_SHOP = "#战功商店"
 CMD_PE_BUY = "#战功兑换"
@@ -1046,6 +1187,9 @@ CMD_SEC_UPROOT = "#拔苗助长"
 CMD_ASST = "#修仙助手"
 CMD_BG_LIST = "#悬赏目标"
 CMD_BG_KILL = "#刺杀目标"
+CMD_PLAYER_BG_LIST = "#玩家悬赏榜"
+CMD_BG_POST = "#悬赏"
+CMD_BG_HUNT = "#讨伐目标"
 CMD_BG_RUMOR = "#江湖传闻"
 CMD_STYLE_TOGGLE = "#切换练气排版"
 # W25：仙古秘境（网格引擎）
@@ -1092,7 +1236,20 @@ CMD_BATCH_USE = "#一键服用"
 CMD_BATCH_HEAL = "#一键回血"
 CMD_SUBLIME = "#极尽升华"
 CMD_EMP_TITLE = "#自封帝号"
+CMD_EXP_RECOVER = "#追回彼岸行囊"
+CMD_EXP_RESCUE = "#救援彼岸修士"
+CMD_OSW_ENTER = "#进入彼岸世界"
+CMD_OS_OVERLORD_FIGHT = "#讨伐彼岸魔主"
+CMD_OS_OVERLORD_KILL = "#斩灭彼岸魔主"
+CMD_OS_OVERLORD_REFINE = "#炼化彼岸魔主"
+CMD_OS_PURGE = "#抗击禁宝司"
+CMD_OS_THREAT = "#彼岸威胁"
+CMD_OS_THREAT_ALIAS = "#彼岸灾厄"
+CMD_OS_THREAT_CLAIM = "#领取彼岸战果"
+CMD_OS_THREAT_KILL = "#讨伐彼岸灾厄"
+CMD_OS_THREAT_KILL_ALIAS = "#迎战彼岸威胁"
 CMD_MOJIE = "#堕入魔界"
+CMD_MOJIE_CLAIM = "#魔界归来"
 # W33c：原版 replyOfficialMessage 玩法对齐——剑云海机缘/一键出售/再入仙途
 CMD_JYH_VISIT = "#造访剑云海"
 CMD_JYH_RULES = "#剑云海规则"
@@ -1232,6 +1389,10 @@ CMD_XT_DONGHUANG = "#东皇镇世"
 CMD_XT_CUT_TIME = "#截断岁月"
 CMD_XT_DECREE = "#人皇敕令"
 CMD_XT_BORROW = "#借人皇气运修炼"
+CMD_XUTIAN_TREASURY = "#虚天宝库"
+CMD_XUTIAN_OPEN = "#开启虚天宝库"
+CMD_XUTIAN_INHERIT = "#参悟虚天之主传承"
+CMD_SYNTH_ITEM = "#合成"
 CMD_XT_REINC = "#执掌轮回"
 CMD_XT_TAIJI = "#切换太极"
 CMD_XT_REVERSE = "#阴阳逆转"
@@ -1312,6 +1473,14 @@ CMD_DARK_CLOSE = "#关闭黑暗动乱"
 CMD_DARK_STATUS = "#禁区至尊状态"
 CMD_DARK_FIGHT = "#平定黑暗动乱"
 CMD_DARK_RANK = "#黑暗动乱帝战贡献榜"
+CMD_DARK_RESCUE = "#救场黑暗动乱"
+CMD_DARK_CORPSE = "#驾驭大成圣体尸骸"
+CMD_FORBID_CLEANSING = "#违禁品清算"
+CMD_FORBID_FIGHT = "#迎战违禁品清算"
+CMD_FORBID_DAO = "#大道至宝惊鸿"
+CMD_FORBID_SEEK = "#追寻大道至宝"
+CMD_FORBID_OPEN_CLEANSING = "#开启违禁品清算"
+CMD_FORBID_OPEN_DAO = "#开启大道至宝惊鸿"
 CMD_OFFER = "#供奉神石"
 CMD_CANWU = "#参悟神石"
 CMD_STONE = "#敲开闪闪发光的石头"
@@ -1329,6 +1498,8 @@ CMD_MARRY = "#结为道侣"
 CMD_MARRY_YES = "我愿意"
 CMD_MARRY_NO = "我拒绝"
 CMD_DIVORCE = "#断绝姻缘"
+CMD_DIVORCE_YES = "我同意"
+CMD_DIVORCE_NO = "#拒绝离缘"
 CMD_QINMI = "#查询亲密度"
 CMD_GIVE_STONES = "#补发灵石"
 CMD_GROUP_GRANT = "#创建发放单"
@@ -1438,8 +1609,9 @@ CMD_SECT_SECRET = "#宗门秘境"
 CMD_FORGE_RECIPES = "#锻造图纸"
 CMD_FORGE = "#锻造"
 CMD_FORGE_LV = "#锻造等级"
-CMD_BISHI = "#比试"
-CMD_DUEL_RANK = "#比试榜"
+CMD_BISHI = "#友谊比试"
+CMD_DUEL_RANK = "#友谊比试榜"
+CMD_DUEL_RANK_ALIAS = "#比试榜"
 CMD_GEM_SET = "#镶嵌"
 CMD_GEM_UNSET = "#拆除"
 CMD_GONGFA_LEARN = "#学习"
@@ -1464,6 +1636,7 @@ _QQ_BUTTON_COMMANDS = {
     "dz.charge": CMD_DZ_CHARGE, "dz.prove": CMD_DZ_PROVE,
     "endless.meta_no": CMD_ENDLESS_META_CANCEL,
     "endless.meta_yes": CMD_ENDLESS_META_RESET_YES,
+    "ac.zhenwo": "#奏响往世乐土之章 1",
     "faction.quit_no": CMD_FACTION_QUIT_CANCEL,
     "faction.quit_yes": CMD_FACTION_QUIT_CONFIRM,
     "fish.cast": CMD_FISH_CAST, "fl.evolve": CMD_FL_EVOLVE,
@@ -1497,6 +1670,7 @@ _QQ_BUTTON_COMMANDS = {
     "tssy.good": CMD_TSSY_GOOD, "tssy.holy": CMD_TSSY_HOLY,
     "tr.create": CMD_TR_CREATE, "tr.join": CMD_TR_JOIN,
     "rs.start": CMD_RS_START, "rs.choose": CMD_RS_CHOOSE,
+    "rs.quit_yes": CMD_RS_QUIT_CONFIRM, "rs.quit_no": CMD_RS_QUIT_CANCEL,
     "xb.board": CMD_XB_BOARD, "xb.open": CMD_XB_OPEN,
     "xb.t1": CMD_XB_T1, "xb.t2": CMD_XB_T2, "xb.t4": CMD_XB_T4,
     "xg.evac": CMD_XGM_CONFIRM, "xg.explore": CMD_XGM_EXPLORE,
@@ -1528,7 +1702,7 @@ def _qq_button_command(data) -> str | None:
         return f"{CMD_PLANE_TRAVEL} {arg}" if arg else CMD_PLANE_TRAVEL
     if act == "hb.grab":
         return f"{CMD_HB_GRAB} {arg}" if arg else CMD_HB_GRAB
-    if act in ("tb.join", "tr.join", "tr.create", "rs.start", "rs.choose",
+    if act in ("tb.join", "tr.join", "tr.create", "rs.start", "rs.choose", "ac.zhenwo",
                "tj.accept", "tj.reject", "tj.soul", "tj.slay"):
         command = _QQ_BUTTON_COMMANDS.get(act)
         return f"{command} {arg}" if command and arg else command
@@ -1624,12 +1798,11 @@ ITEM_TABLES = (
     "仙宠列表", "仙宠口粮列表", "精神宇宙掉落", "花粉", "异果", "本命材料", "至宝信物",
 )
 
-
 @register(
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.8",
+    "0.1.11",
     "",
 )
 class ZhutianPlugin(Star):
@@ -1637,15 +1810,18 @@ class ZhutianPlugin(Star):
         super().__init__(context)
         _install_qq_command_button_patch()
         self.config = config
+        self._xutian_treasury_lock = asyncio.Lock()
+        self._xt_world_lock = asyncio.Lock()
+        self._world_boss_lock = asyncio.Lock()
+        self._boss_spawn_last_try = 0.0
         plugin_data_dir = StarTools.get_data_dir(PLUGIN_NAME)
-        legacy_data_dir = plugin_data_dir.parent / "zhutian"
-        migrate_legacy_data = ((legacy_data_dir / "zhutian.db").is_file()
-                               and not (plugin_data_dir / "zhutian.db").exists())
+        legacy_data_dir = plugin_data_dir.parent / 'zhutian'
+        migrate_legacy_data = (legacy_data_dir / 'zhutian.db').is_file() and (not (plugin_data_dir / 'zhutian.db').exists())
         plugin_data_dir = prepare_plugin_data_dir(plugin_data_dir, legacy_data_dir)
         if migrate_legacy_data:
-            logger.info("[zhutian] 已将旧 zhutian 数据复制到插件专属数据目录")
-        self.db = DataBase(plugin_data_dir / "zhutian.db")
-        self._last_cmd_ts: dict[str, float] = {}   # 同人指令去抖：防连发时整档互相覆盖（双倍签到/丢奖励）
+            logger.info('[zhutian] 已将旧 zhutian 数据复制到插件专属数据目录')
+        self.db = DataBase(plugin_data_dir / 'zhutian.db')
+        self._last_cmd_ts: dict[str, float] = {}
         self._last_cmd_ts_pruned_at = 0.0
         self._player_locks = PlayerLockPool()
         self._break_king_revives: dict[str, dict] = {}
@@ -1653,158 +1829,249 @@ class ZhutianPlugin(Star):
         self._mijing_guardian_tasks: dict[str, asyncio.Task] = {}
         self._profile_name_lock = asyncio.Lock()
         self._stone_king_lock = asyncio.Lock()
-        self.panel_dir = plugin_data_dir / "panels"
-        self.render_on = bool(config.get("RENDER_ENABLE", True))
-        # shortcut: 数据表暂从插件目录读取（随代码分发），表多体积大后改放 StarTools 数据目录
-        self.content = ContentStore(PLUGIN_DIR / "data")
-        logger.info(f"[zhutian] 内容表 {len(self.content.tables)} 张已加载")
-        # W8-B2b：精神位面（9 处 / 28 层）灌进元神模块
-        loaded = ysh_mod.load_places(self.content.table("jingshen/精神宇宙") or [])
-        logger.info(f"[zhutian] 精神位面 {loaded} 处已载入")
-        # W8-B5 / B3：记忆命途、花粉路注册为第三轨（只进门槛与天堑）
+        self._other_shore_lock = asyncio.Lock()
+        self.panel_dir = plugin_data_dir / 'panels'
+        self.render_on = bool(config.get('RENDER_ENABLE', True))
+        self.content = ContentStore(PLUGIN_DIR / 'data')
+        self._dynamic_gongfa: dict[str, dict] = {}
+        self._dynamic_battle_skills: dict[str, dict] = {}
+        self._dynamic_battle_skill_rows: list[dict] = []
+        logger.info(f'[zhutian] 内容表 {len(self.content.tables)} 张已加载')
+        self.dark_revolt_item_pool = self.content.table('item/黑暗动乱帝战奖励')
+        loaded = ysh_mod.load_places(self.content.table('jingshen/精神宇宙') or [])
+        logger.info(f'[zhutian] 精神位面 {loaded} 处已载入')
         try:
             from .core import authority as _auth
             _auth.register_track(mem_mod.equivalent_level)
             _auth.register_track(flower_mod.equivalent_level)
         except Exception:
             pass
-        self.whitelist_groups = [
-            str(g) for g in (config.get("ACCESS_CONTROL", {}).get("WHITELIST_GROUPS") or [])
-        ]
+        self.whitelist_groups = [str(g) for g in config.get('ACCESS_CONTROL', {}).get('WHITELIST_GROUPS') or []]
         self._registered_groups: set[tuple[str, str]] = set()
         self._qq_group_push_cache: dict[tuple[str, str], tuple[float, bool | None]] = {}
-        # W8-F1：超管世界状态缓存（难度 / 修仙管理员 / 公告群 / 管理日志），
-        # 启动时从 calamity_state["admin"] 灌入；只有 #选择难度 一类的指令会改写它。
         self._adm_state: dict = adm_mod.state_of({})
         self._adm_difficulty: str = adm_mod.DEFAULT_DIFFICULTY
         self._adm_flags: dict = adm_mod.DIFFICULTIES[self._adm_difficulty]
         self._legacy_import_report: dict | None = None
-
-        # 物品索引：同名物品的出售基价与普通查询保持首个定义一致；
-        # 新玩法的本地回收价由 core.items.sell_price_of 明确覆盖，不能按最高重复价结算。
         self.item_index: dict[str, dict] = {}
         self.sell_item_index: dict[str, dict] = {}
         dupes = 0
         for t in ITEM_TABLES:
-            table = self.content.table("item/" + t)
+            table = self.content.table('item/' + t)
             if not isinstance(table, list):
                 continue
             for e in table:
-                if not isinstance(e, dict) or not e.get("name") or "class" not in e:
+                if not isinstance(e, dict) or not e.get('name') or 'class' not in e:
                     continue
-                self.sell_item_index.setdefault(e["name"], e)
-                if e["name"] in self.item_index:
+                self.sell_item_index.setdefault(e['name'], e)
+                if e['name'] in self.item_index:
                     dupes += 1
                     continue
-                self.item_index[e["name"]] = e
-        limited_pills = self.content.table("Timelimit/限定丹药")
+                self.item_index[e['name']] = e
+        limited_pills = self.content.table('Timelimit/限定丹药')
         if isinstance(limited_pills, list):
             for item in limited_pills:
-                if (isinstance(item, dict) and item.get("name")
-                        and "class" in item):
-                    self.item_index.setdefault(item["name"], item)
-                    self.sell_item_index.setdefault(item["name"], item)
-        # W8-C4：锻炉材料九维专用索引（item_index 中"材料列表"可能先占同名条目）
-        self._furn_mats = {
-            e["name"]: e for e in (self.content.table("item/锻造材料") or [])
-            if isinstance(e, dict) and e.get("name")
-        }
-        # W8-D2：星阁官方拍品表（43 外场 / 36 内场），专用索引不进 item_index
-        self._xg_pools = {
-            "official": [e for e in (self.content.table("item/星阁拍卖行列表") or [])
-                         if isinstance(e, dict) and e.get("name")],
-            "inner": [e for e in (self.content.table("item/星阁内场拍卖行") or [])
-                      if isinstance(e, dict) and e.get("name")],
-        }
-        shop_table = self.content.table("item/商店/商品列表")
-        self.shop_stock = [
-            e for e in (shop_table if isinstance(shop_table, list) else [])
-            if isinstance(e, dict) and e.get("name")
-        ]
-        self.shop_item_index = {e["name"]: e for e in self.shop_stock}
-        logger.info(f"[zhutian] 物品索引 {len(self.item_index)} 条（去重 {dupes}），坊市货架 {len(self.shop_stock)} 件")
-
-        # 仙宠图鉴按 id 索引（进阶形态 = id+1，对齐原版）
-        self.pet_by_id = {
-            int(e["id"]): e for e in self.item_index.values()
-            if e.get("class") == "仙宠" and str(e.get("id") or "").isdigit()
-        }
-
-        # 秘境掉落池：材料/草药/丹药（稀有度门槛在掉落时过滤）
-        self.drop_pool = [
-            e for e in self.item_index.values()
-            if e.get("class") in ("材料", "草药", "丹药")
-        ]
-
-        # 灵根（天资）表：原版 139 条，天资洗炼类丹药重摇用
-        self.linggen_table = [
-            e for e in (self.content.table("item/灵根列表") or [])
-            if isinstance(e, dict) and e.get("name")
-        ]
-
-        # 职业经验表（occupation/experience.json 38 档）与职业名单
-        self.occ_exp_table = [
-            e for e in (self.content.table("occupation/experience") or [])
-            if isinstance(e, dict) and e.get("id") is not None
-        ]
-        self.job_names = [
-            str(e.get("name")) for e in (self.content.table("occupation/职业列表") or [])
-            if isinstance(e, dict) and e.get("name")
-        ]
-
-        # 炼丹配方：原版 21 条；产物双轨判定（对齐原版 zhizuo_dan）
-        # direct = 产物原丹有效果（修为/血量/血气/天资洗炼）→ 直接产出
-        # quality = 凡品/极品/仙品 三档分档丹在索引（原版品质分档）→ 掷品质
-        self.recipes = [
-            r for r in (self.content.table("occupation/炼丹配方") or [])
-            if isinstance(r, dict) and r.get("name")
-        ]
+                if isinstance(item, dict) and item.get('name') and ('class' in item):
+                    self.item_index.setdefault(item['name'], item)
+                    self.sell_item_index.setdefault(item['name'], item)
+        self._furn_mats = {e['name']: e for e in self.content.table('item/锻造材料') or [] if isinstance(e, dict) and e.get('name')}
+        self._xg_pools = {'official': [e for e in self.content.table('item/星阁拍卖行列表') or [] if isinstance(e, dict) and e.get('name')], 'inner': [e for e in self.content.table('item/星阁内场拍卖行') or [] if isinstance(e, dict) and e.get('name')]}
+        shop_table = self.content.table('item/商店/商品列表')
+        self.shop_stock = [e for e in (shop_table if isinstance(shop_table, list) else []) if isinstance(e, dict) and e.get('name')]
+        self.shop_item_index = {e['name']: e for e in self.shop_stock}
+        logger.info(f'[zhutian] 物品索引 {len(self.item_index)} 条（去重 {dupes}），坊市货架 {len(self.shop_stock)} 件')
+        self.pet_by_id = {int(e['id']): e for e in self.item_index.values() if e.get('class') == '仙宠' and str(e.get('id') or '').isdigit()}
+        self.drop_pool = [e for e in self.item_index.values() if e.get('class') in ('材料', '草药', '丹药')]
+        self.linggen_table = [e for e in self.content.table('item/灵根列表') or [] if isinstance(e, dict) and e.get('name')]
+        self.occ_exp_table = [e for e in self.content.table('occupation/experience') or [] if isinstance(e, dict) and e.get('id') is not None]
+        self.job_names = [str(e.get('name')) for e in self.content.table('occupation/职业列表') or [] if isinstance(e, dict) and e.get('name')]
+        self.recipes = [r for r in self.content.table('occupation/炼丹配方') or [] if isinstance(r, dict) and r.get('name')]
         self.craft_mode: dict[str, str] = {}
         for r in self.recipes:
-            name = r["name"]
+            name = r['name']
             p = self.item_index.get(name)
-            if p and (
-                p.get("exp")
-                or float(p.get("HPp") or 0) > 0
-                or float(p.get("HP") or 0) > 1
-                or float(p.get("xueqi") or 0) > 0
-                or float(p.get("linggen") or 0) > 0
-                or float(p.get("potential") or 0) > 0
-                or float(p.get("heart") or 0) > 0
-                or p.get("type") == "天资洗炼"
-            ):
-                self.craft_mode[name] = "direct"
-            elif all(f"{q}{name}" in self.item_index for q in ("凡品", "极品", "仙品")):
-                self.craft_mode[name] = "quality"
-        self.craftable = [r for r in self.recipes if r["name"] in self.craft_mode]
-        logger.info(f"[zhutian] 炼丹配方 {len(self.recipes)} 条，开放 {len(self.craftable)} 条")
+            if p and (p.get('exp') or float(p.get('HPp') or 0) > 0 or float(p.get('HP') or 0) > 1 or (float(p.get('xueqi') or 0) > 0) or (float(p.get('linggen') or 0) > 0) or (float(p.get('potential') or 0) > 0) or (float(p.get('heart') or 0) > 0) or (p.get('type') == '天资洗炼')):
+                self.craft_mode[name] = 'direct'
+            elif all((f'{q}{name}' in self.item_index for q in ('凡品', '极品', '仙品'))):
+                self.craft_mode[name] = 'quality'
+        self.craftable = [r for r in self.recipes if r['name'] in self.craft_mode]
+        logger.info(f'[zhutian] 炼丹配方 {len(self.recipes)} 条，开放 {len(self.craftable)} 条')
+        self.forge_recipes = [r for r in self.content.table('occupation/装备图纸') or [] if isinstance(r, dict) and r.get('name') and (r['name'] in self.item_index)]
+        logger.info(f'[zhutian] 锻造图纸 {len(self.forge_recipes)} 条开放（原版 7 条）')
 
-        # 锻造图纸：原版 7 条，仅开放产物在索引的
-        self.forge_recipes = [
-            r for r in (self.content.table("occupation/装备图纸") or [])
-            if isinstance(r, dict) and r.get("name") and r["name"] in self.item_index
-        ]
-        logger.info(f"[zhutian] 锻造图纸 {len(self.forge_recipes)} 条开放（原版 7 条）")
+    async def _recover_other_shore_state(self) -> None:
+        from .core import other_shore_expedition as expedition_mod
+        async with self._other_shore_lock:
+            legacy_rows = await self.db.all_players()
+            legacy_uids = sorted({str(row.get('uid')) for row in legacy_rows if row.get('uid')})
+            async with AsyncExitStack() as locks:
+                for uid in legacy_uids:
+                    await locks.enter_async_context(self._pl_lock(uid))
+                async with self.db.transaction():
+                    world = await self._osw_ensure()
+                    legacy_rows = await self.db.all_players()
+                    expedition_mod.migrate_legacy_runs(world, legacy_rows, time.time())
+                    migrated = expedition_mod.migrate_legacy_camps(world, legacy_rows)
+                    for row in migrated:
+                        await self.db.save_player(row)
+                    restored_runs = expedition_mod.sync_run_projection_for_all(world, legacy_rows, time.time())
+                    for restored in restored_runs:
+                        await self.db.save_player(restored)
+                    await self.db.save_other_shore(world)
 
     async def initialize(self) -> None:
         await self.db.connect()
+        await self._recover_other_shore_state()
         try:
-            self._adm_state = adm_mod.state_of(await self.db.get_calamity())
+            await self._migrate_original_innate_treasure_state()
+        except Exception as exc:
+            logger.warning(f'[zhutian] 原版先天至宝状态迁移失败，保留现有归属并继续启动：{exc}')
+        try:
+            await self._migrate_original_dao_treasure_state()
+        except Exception as exc:
+            logger.warning(f'[zhutian] 原版文明大道至宝状态迁移失败，保留现有状态并继续启动：{exc}')
+        try:
+            from .core import gongfa_teaching as _gt
+            async with self.db.calamity_lock:
+                calamity_state = await self.db.get_calamity()
+                self._dynamic_gongfa = _gt.dynamic_gongfa_index(calamity_state)
+                from .core import ownway as _ow
+                self._dynamic_battle_skills = _ow.dynamic_battle_skill_index(calamity_state)
+                self._dynamic_battle_skill_rows = _ow.dynamic_battle_skill_rows(calamity_state)
+            self._adm_state = adm_mod.state_of(calamity_state)
             self._adm_difficulty = adm_mod.difficulty_of(self._adm_state)
             self._adm_flags = adm_mod.flags_of(self._adm_state)
-            logger.info(f"[zhutian] 诸天难度 {self._adm_difficulty}｜"
-                        f"修仙管理员 {len(self._adm_state['masters'])} 人")
-        except Exception as exc:      # 世界状态读失败不能挡住插件启动
-            logger.warning(f"[zhutian] 超管世界状态载入失败：{exc}")
+            logger.info(f"[zhutian] 诸天难度 {self._adm_difficulty}｜修仙管理员 {len(self._adm_state['masters'])} 人")
+        except Exception as exc:
+            logger.warning(f'[zhutian] 超管世界状态载入失败：{exc}')
         self._reminder_task = asyncio.create_task(self._daily_reminder_loop())
         self._lingjie_task = asyncio.create_task(self._lingjie_loop())
         self._era_push_task = asyncio.create_task(self._era_push_loop())
         self._xiangu_npc_task = asyncio.create_task(self._xiangu_npc_loop())
         self._xg_auction_task = asyncio.create_task(self._xg_auction_loop())
+        self._dark_revolt_schedule_task = asyncio.create_task(self._dark_revolt_schedule_loop())
+        self._occupation_settle_task = asyncio.create_task(self._occupation_settle_loop())
+        self._time_river_task = asyncio.create_task(self._time_river_loop())
+        self._world_action_task = asyncio.create_task(self._world_action_loop())
+        self._mojie_task = asyncio.create_task(self._mojie_tick_loop())
+        self._world_boss_task = asyncio.create_task(self._world_boss_loop())
+        await self._recover_world_action_deadlines()
+        self._other_shore_task = asyncio.create_task(self._other_shore_loop())
         await self._recover_mijing_guardian_attempts()
-        self._last_era_push_key = ""      # 上次广播过的时代身份键（epoch:index）
-        self._last_era_push_total = -1    # 上次广播进度时的世界总年数
-        logger.info("[zhutian] M0 插件已加载。")
+        self._last_era_push_key = ''
+        self._last_era_push_total = -1
+        logger.info('[zhutian] M0 插件已加载。')
+
+    async def _migrate_original_innate_treasure_state(self) -> None:
+        """One-time merge of the maintained Yunzai shared treasure JSON into SQLite."""
+        candidates = [
+            StarTools.get_data_dir(PLUGIN_NAME) / "innate_treasure_state.json",
+            StarTools.get_data_dir(PLUGIN_NAME).parent / "zhutian" / "innate_treasure_state.json",
+            PLUGIN_DIR / "resources" / "data" / "innate_treasure_state.json",
+            PLUGIN_DIR / "data" / "innate_treasure_state.json",
+        ]
+        configured = str(self.config.get("LEGACY_IMPORT_DIR", "") or "").strip()
+        if configured:
+            legacy_root = Path(configured).expanduser()
+            candidates.extend((legacy_root / "innate_treasure_state.json",
+                               legacy_root / "data" / "innate_treasure_state.json"))
+        seen: set[str] = set()
+        available: list[Path] = []
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            key = str(resolved)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not resolved.is_file():
+                continue
+            available.append(resolved)
+        if available and await legacy_mod.migrate_innate_treasure_states(
+                self.db, available, world_lock=self._xt_world_lock):
+            logger.info(f"[zhutian] 已合并 {len(available)} 个原版全服至宝状态来源")
+
+    async def _migrate_original_dao_treasure_state(self) -> None:
+        # Some earlier builds recorded the import as complete but only wrote the
+        # compatibility snapshot. Upgrade that state once even if the source file
+        # has since been removed; live gameplay reads the canonical daotreasure world.
+        async with self._xt_world_lock:
+            async with self.db.calamity_lock:
+                async with self.db.transaction(immediate=True):
+                    state = await self.db.get_calamity()
+                    markers = state.get("legacy_dao_treasure_state_migrations")
+                    markers = markers if isinstance(markers, dict) else {}
+                    if markers.get("completed"):
+                        if not markers.get("runtime_sync"):
+                            snapshot = state.get("dao_treasure_state")
+                            snapshot = snapshot if isinstance(snapshot, dict) else {}
+                            current = dt_mod.world_of(state)
+                            merged = legacy_mod.merge_dao_treasure_world(current, snapshot)
+                            dt_mod.set_world(state, merged)
+                            markers["runtime_sync"] = {
+                                "completed": True, "migrated_at": time.time(),
+                            }
+                            state["legacy_dao_treasure_state_migrations"] = markers
+                            await self.db.save_calamity(state)
+                        return
+        candidates = [
+            StarTools.get_data_dir(PLUGIN_NAME) / "dao_treasure_state.json",
+            StarTools.get_data_dir(PLUGIN_NAME).parent / "zhutian" / "dao_treasure_state.json",
+            PLUGIN_DIR / "resources" / "data" / "dao_treasure_state.json",
+            PLUGIN_DIR / "data" / "dao_treasure_state.json",
+        ]
+        configured = str(self.config.get("LEGACY_IMPORT_DIR", "") or "").strip()
+        if configured:
+            root = Path(configured).expanduser()
+            candidates.extend((root / "dao_treasure_state.json",
+                               root / "resources" / "data" / "dao_treasure_state.json",
+                               root / "data" / "dao_treasure_state.json"))
+        seen: set[str] = set()
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if str(resolved) in seen:
+                continue
+            seen.add(str(resolved))
+            if not resolved.is_file():
+                continue
+            payload = resolved.read_bytes()
+            digest = hashlib.sha256(payload).hexdigest()
+            raw = json.loads(payload.decode("utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("dao_treasure_state.json 根值不是对象")
+            imported = legacy_mod.normalize_dao_treasure_state(raw)
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        state = await self.db.get_calamity()
+                        markers = state.get("legacy_dao_treasure_state_migrations")
+                        markers = markers if isinstance(markers, dict) else {}
+                        if markers.get("completed"):
+                            return
+                        current = dt_mod.world_of(state)
+                        snapshot = state.get("dao_treasure_state")
+                        snapshot = snapshot if isinstance(snapshot, dict) else {}
+                        # Keep older imported runtime data if present, while live
+                        # canonical state remains authoritative over both sources.
+                        merged = legacy_mod.merge_dao_treasure_world(current, snapshot)
+                        merged = legacy_mod.merge_dao_treasure_world(merged, imported)
+                        dt_mod.set_world(state, merged)
+                        state["dao_treasure_state"] = legacy_mod.merge_dao_treasure_world(
+                            snapshot, imported)
+                        markers["completed"] = {"source": str(resolved), "sha256": digest,
+                                                 "migrated_at": time.time(), "source_type": "startup"}
+                        markers["runtime_sync"] = {
+                            "completed": True, "migrated_at": time.time(),
+                        }
+                        state["legacy_dao_treasure_state_migrations"] = markers
+                        await self.db.save_calamity(state)
+            logger.info(f"[zhutian] 已合并原版大道至宝状态：{resolved}")
+            return
 
     async def _recover_mijing_guardian_attempts(self) -> None:
         from .core import mijing_guardian as guardian_mod
@@ -1881,21 +2148,47 @@ class ZhutianPlugin(Star):
                     self._schedule_mijing_guardian_settlement(uid, attempt_id, time.time() + 5.0)
 
     async def terminate(self) -> None:
-        task = getattr(self, "_reminder_task", None)
+        task = getattr(self, '_reminder_task', None)
         if task:
             task.cancel()
-        task = getattr(self, "_lingjie_task", None)
+        task = getattr(self, '_lingjie_task', None)
         if task:
             task.cancel()
-        task = getattr(self, "_era_push_task", None)
+        task = getattr(self, '_era_push_task', None)
         if task:
             task.cancel()
-        task = getattr(self, "_xiangu_npc_task", None)
+        task = getattr(self, '_xiangu_npc_task', None)
         if task:
             task.cancel()
-        task = getattr(self, "_xg_auction_task", None)
+        task = getattr(self, '_xg_auction_task', None)
         if task:
             task.cancel()
+        task = getattr(self, '_dark_revolt_schedule_task', None)
+        if task:
+            task.cancel()
+        task = getattr(self, '_occupation_settle_task', None)
+        if task:
+            task.cancel()
+        task = getattr(self, '_time_river_task', None)
+        if task:
+            task.cancel()
+            await task
+        task = getattr(self, '_mojie_task', None)
+        if task:
+            task.cancel()
+            await task
+        task = getattr(self, '_world_boss_task', None)
+        if task:
+            task.cancel()
+            await task
+        task = getattr(self, '_other_shore_task', None)
+        if task:
+            task.cancel()
+            await task
+        task = getattr(self, '_world_action_task', None)
+        if task:
+            task.cancel()
+            await task
         for task in tuple(self._mijing_guardian_tasks.values()):
             task.cancel()
         await self.db.close()
@@ -1940,6 +2233,16 @@ class ZhutianPlugin(Star):
             )
         except Exception as exc:
             logger.warning(f"[zhutian] 群推送发送失败 {platform_id}/{group_id} ({category}): {exc}")
+
+    async def _push_to_user(self, platform_id: str, user_id: str, text: str) -> None:
+        if not platform_id or not user_id or (not text):
+            return
+        from astrbot.api.event import MessageChain
+        from astrbot.api.message_components import Plain
+        try:
+            await self.context.send_message(f'{platform_id}:FriendMessage:{user_id}', MessageChain(chain=[Plain(text)]))
+        except Exception as exc:
+            logger.warning(f'[zhutian] 私聊延迟结算发送失败 {platform_id}/{user_id}: {exc}')
 
     def _remember_qq_group_scene(self, platform_id: str, group_id: str) -> None:
         try:
@@ -2026,10 +2329,403 @@ class ZhutianPlugin(Star):
                             era_mod.progress_text(info["new"], info["years"]))
                     if self._last_era_push_total < 0:
                         self._last_era_push_total = st["years_total"]
+                    dark_notes = await self._dark_world_tick()
+                    if dark_notes:
+                        await self._push_to_subscribers("game", "\n".join(dark_notes))
+                    await self._forbidden_event_tick(rev_mod.world_year_of(st))
                 except Exception as exc:
                     logger.warning(f"[zhutian] 时代推送轮询异常：{exc}")
         except asyncio.CancelledError:
             pass
+
+    async def _occupation_settle_loop(self) -> None:
+        """生产职业到点结算（原版 OccupationTask cron 的 60s 轮询折算）。"""
+        try:
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await self._settle_due_occupations()
+                except Exception as exc:
+                    logger.warning(f'[zhutian] 生产职业自动结算轮询异常：{exc}')
+        except asyncio.CancelledError:
+            pass
+
+    async def _time_river_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    await self._advance_time_river()
+                except Exception as exc:
+                    logger.warning(f'[zhutian] 时间长河阶段结算失败: {exc}')
+        except asyncio.CancelledError:
+            pass
+
+    async def _river_world(self) -> dict:
+        state = calamity.ensure(await self.db.get_calamity())
+        root = state.get('time_river')
+        if not isinstance(root, dict):
+            root = {'teams': {}, 'player_team': {}}
+            state['time_river'] = root
+        root.setdefault('teams', {})
+        root.setdefault('player_team', {})
+        return state
+
+    async def _river_battle_context(self, rng: random.Random):
+        from .core.combat import run_team_battle
+        from .core.combat.engine import Fighter
+        from .core.combat.loadout import build_fighter
+        from .core.combat import time_river as river_combat_mod
+        templates = {str(row.get('name')): row for row in self.content.table('item/副本/时间长河列表') or [] if isinstance(row, dict) and row.get('name')}
+
+        def build_player(uid, doc):
+            stats = self._stats(doc)
+            hp, _ = self._hp_pair(doc)
+            fighter = build_fighter(doc, doc.name or str(uid), stats.atk, stats.defense, hp, stats.bao, self.item_index.get, skill_tables=self._battle_skill_tables())
+            return fighter
+
+        def build_enemy(name, template, benchmark, multiplier):
+            special = template.get('special') if isinstance(template.get('special'), list) else []
+            return Fighter(name=str(name), atk=max(1, int(benchmark['attack'] * multiplier)), defense=max(1, int(benchmark['defense'] * multiplier)), hp=max(1, int(benchmark['hp'] * multiplier)), hp_max=max(1, int(benchmark['hp'] * multiplier)), bao=float(template.get('criticalRate', 0) or 0), speed=river_combat_mod.fixed_speed(name), tags={'atk_skills': river_combat_mod.attack_rows(special, corpse=str(name) == '尸骸仙帝')})
+
+        def battle_runner(team, docs, battle_rng):
+            party, enemies, opening = river_team.build_team_battle(team, docs, build_player, build_enemy, templates, battle_rng, initial_names=tuple(templates))
+            result = run_team_battle(party, enemies, battle_rng, opening_log=opening)
+            river_team.record_battle(team, party, enemies, result, time.time())
+            return (result, party)
+        return (templates, battle_runner)
+
+    async def _persist_river_state(self, state: dict, *docs: PlayerDoc) -> None:
+        async with self.db.transaction():
+            for doc in docs:
+                await self.db.save_player(doc.model_dump())
+            await self.db.save_calamity(state)
+
+    def _player_time_river_team(self, root: dict, uid: str, doc: PlayerDoc) -> bool:
+        team = river_team._team(root, uid)
+        return bool(team and team.get('status') in {'exploring', 'rescue'})
+
+    @_serialized_calamity_command
+    @filter.command(CMD_RIVER_TEAM_CREATE)
+    async def handle_river_team_create(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        state = await self._river_world()
+        team, message = river_team.create_team(state, doc.uid, doc, str(event.get_group_id() or ''), time.time())
+        if team:
+            team['platform_id'] = str(event.get_platform_id() or '')
+            await self.db.save_calamity(state)
+        yield event.plain_result(message)
+
+    @_serialized_calamity_command
+    @filter.command(CMD_RIVER_TEAM_JOIN)
+    async def handle_river_team_join(self, event: AstrMessageEvent, arg: str=''):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        match = re.search('(\\d{6})', self._msg_of(event))
+        if not match:
+            yield event.plain_result('格式：#加入时间长河队伍 队伍编号')
+            return
+        state = await self._river_world()
+        team_id = match.group(1)
+        candidate = state['time_river']['teams'].get(team_id)
+        if candidate and candidate.get('group_id') and (str(candidate['group_id']) != str(event.get_group_id() or '')):
+            yield event.plain_result('只能在创建队伍的群聊中加入时间长河队伍。')
+            return
+        team, message = river_team.join_team(state, doc.uid, doc, team_id, time.time())
+        if team:
+            await self.db.save_calamity(state)
+        yield event.plain_result(message)
+
+    @_serialized_calamity_command
+    @filter.command(CMD_RIVER_TEAM_VIEW, '查看时间长河队伍')
+    async def handle_river_team_view(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        state = await self._river_world()
+        root = state['time_river']
+        team = river_team._team(root, doc.uid)
+        names = {}
+        if team:
+            for uid in team.get('members', []):
+                raw = await self.db.get_player(str(uid))
+                if raw:
+                    names[str(uid)] = PlayerDoc(**raw).name or str(uid)
+        yield event.plain_result(river_team.view_team(root, doc.uid, names))
+
+    @_serialized_calamity_command
+    @filter.command(CMD_RIVER_TEAM_LEAVE)
+    async def handle_river_team_leave(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        state = await self._river_world()
+        ok, message = river_team.leave_team(state, doc.uid)
+        if ok:
+            await self.db.save_calamity(state)
+        yield event.plain_result(message)
+
+    @_serialized_calamity_command
+    @filter.command(CMD_RIVER_TEAM_DISBAND)
+    async def handle_river_team_disband(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        state = await self._river_world()
+        ok, message = river_team.disband_team(state, doc.uid)
+        if ok:
+            await self.db.save_calamity(state)
+        yield event.plain_result(message)
+
+    @filter.command(CMD_RIVER_TEAM_START)
+    async def handle_river_team_start(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        leader, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        initial = await self._river_world()
+        initial_team = river_team._team(initial['time_river'], leader.uid)
+        if not initial_team:
+            yield event.plain_result('请先使用 #组队时间长河 创建队伍。')
+            return
+        ids = sorted((str(uid) for uid in initial_team.get('members', [])))
+        async with AsyncExitStack() as stack:
+            for uid in ids:
+                await stack.enter_async_context(self._pl_lock(uid))
+            async with self.db.calamity_lock:
+                state = await self._river_world()
+                root = state['time_river']
+                current = river_team._team(root, leader.uid)
+                if not current or sorted(map(str, current.get('members', []))) != ids:
+                    yield event.plain_result('队伍成员已变化，请重新发起。')
+                    return
+                docs = {}
+                for uid in ids:
+                    raw = await self.db.get_player(uid)
+                    if raw:
+                        docs[uid] = PlayerDoc(**raw)
+                if len(docs) != len(ids):
+                    yield event.plain_result('队伍成员存档不完整，请检查后再发起。')
+                    return
+                state_plane = plane.state_of
+                team, message = river_team.start_team(state, leader.uid, docs, time.time(), in_river=lambda doc: plane.current(state_plane(doc)) == plane.TIME_RIVER_PLANE, is_busy=lambda uid, doc: bool(doc.state not in ('空闲', '历练中') or self._player_time_river_team(root, uid, doc)))
+                if not team:
+                    yield event.plain_result(message)
+                    return
+                team['platform_id'] = str(event.get_platform_id() or '')
+                team['group_id'] = str(event.get_group_id() or team.get('group_id') or '')
+                for doc in docs.values():
+                    doc.state = '时间长河中'
+                    doc.ext['time_river_action'] = str(team['id'])
+                await self._persist_river_state(state, *docs.values())
+        yield event.plain_result(message)
+
+    @filter.regex('^#加入时间长河队伍\\s*\\d{6}$')
+    async def handle_river_team_join_regex(self, event: AstrMessageEvent):
+        async for result in self.handle_river_team_join(event):
+            yield result
+
+    @filter.command(CMD_RIVER_SACRIFICE)
+    async def handle_river_sacrifice(self, event: AstrMessageEvent, target: str=''):
+        if not self._allowed(event):
+            return
+        donor, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        target_uid = self._at_target(event) or str(target or '').strip()
+        if not target_uid or target_uid == donor.uid:
+            yield event.plain_result('格式：#献祭魂与血 @战败玩家；献祭必须指定另一位道友。')
+            return
+        initial = await self._river_world()
+        target_team = river_team._team(initial['time_river'], target_uid)
+        if not target_team or target_team.get('status') != 'rescue':
+            yield event.plain_result('对方当前不在时间长河战败待援状态。')
+            return
+        ids = sorted({donor.uid, *map(str, target_team.get('members', []))})
+        async with AsyncExitStack() as stack:
+            for uid in ids:
+                await stack.enter_async_context(self._pl_lock(uid))
+            async with self.db.calamity_lock:
+                state = await self._river_world()
+                root = state['time_river']
+                target_team = river_team._team(root, target_uid)
+                current = root['teams'].get(str(target_team['id'])) if target_team else None
+                current_ids = sorted({donor.uid, *map(str, current.get('members', []) if current else [])})
+                if current_ids != ids:
+                    yield event.plain_result('待援队伍成员已变化，请重试。')
+                    return
+                raws = {uid: await self.db.get_player(uid) for uid in ids}
+                if not current or any((not raw for raw in raws.values())):
+                    yield event.plain_result('时间长河待援记录或玩家存档已变化，请重试。')
+                    return
+                docs = {uid: PlayerDoc(**raw) for uid, raw in raws.items()}
+                info, message = river_team.accept_sacrifice(current, docs[donor.uid], docs[target_uid], time.time())
+                if not info:
+                    yield event.plain_result(message)
+                    return
+                for uid in current.get('members', []):
+                    member = docs[str(uid)]
+                    member.ext['hp'] = self._hp_pair(member)[1]
+                    member.ext.pop('time_river_action', None)
+                    member.state = '空闲'
+                docs[donor.uid].ext.pop('time_river_action', None)
+                await self._persist_river_state(state, *docs.values())
+        yield event.plain_result(message)
+
+    async def _advance_time_river(self) -> None:
+        state = await self._river_world()
+        teams = state['time_river'].get('teams', {})
+        now = time.time()
+        for team_id, snapshot in list(teams.items()):
+            if not isinstance(snapshot, dict):
+                continue
+            if snapshot.get('status') == 'rescue' and float(snapshot.get('rescue_end', 0) or 0) <= now:
+                member_ids = sorted({str(uid) for uid in snapshot.get('members') or snapshot.get('member_ids') or []})
+                async with AsyncExitStack() as stack:
+                    for uid in member_ids:
+                        await stack.enter_async_context(self._pl_lock(uid))
+                    async with self.db.calamity_lock:
+                        latest = await self._river_world()
+                        team = ((latest.get('time_river') or {}).get('teams') or {}).get(str(team_id))
+                        if not isinstance(team, dict):
+                            continue
+                        latest_ids = sorted({str(uid) for uid in team.get('members', [])})
+                        if latest_ids != member_ids:
+                            continue
+                        group_id = str(team.get('group_id') or '')
+                        platform_id = str(team.get('platform_id') or '')
+                        outcome = river_team.release_expired_rescue(latest, str(team_id), now)
+                        if outcome:
+                            members = sorted({str(uid) for uid in outcome.get('member_ids') or outcome.get('members') or []})
+                            async with self.db.transaction():
+                                for uid in members:
+                                    raw = await self.db.get_player(uid)
+                                    if not raw:
+                                        continue
+                                    doc = PlayerDoc(**raw)
+                                    collapse = wl_mod.collapse_past_artifacts(doc, random, self.item_index.get)
+                                    wl_mod.destroy_past(doc, '时间长河献祭窗口耗尽', now)
+                                    doc.ext['time_river_dark_suppression'] = {'team_id': str(team_id), 'started_at': float(now), 'ends_at': float(now) + 60 * 60, 'realm_before': int(doc.realm_index), 'worldline_collapse': collapse, 'applied': False}
+                                    doc.state = '黑暗镇压中'
+                                    doc.state_start = float(now)
+                                    doc.ext.pop('time_river_action', None)
+                                    await self.db.save_player(doc.model_dump())
+                                river_team.finish_team(latest, str(team_id), now)
+                                await self.db.save_calamity(latest)
+                            if group_id and platform_id:
+                                await self._push_to_group(platform_id, group_id, 'game', str(outcome.get('message') or '时间长河待援超时，队伍已被炼化；黑暗镇压持续 60 分钟。'))
+                continue
+            if not river_team.phase_due(snapshot, now):
+                continue
+            member_ids = sorted({str(uid) for uid in snapshot.get('members', [])})
+            async with AsyncExitStack() as stack:
+                for uid in member_ids:
+                    await stack.enter_async_context(self._pl_lock(uid))
+                async with self.db.calamity_lock:
+                    latest = await self._river_world()
+                    root = latest['time_river']
+                    team = root.get('teams', {}).get(str(team_id))
+                    if not isinstance(team, dict) or not river_team.phase_due(team, time.time()):
+                        continue
+                    docs = {}
+                    for uid in member_ids:
+                        raw = await self.db.get_player(uid)
+                        if raw:
+                            docs[uid] = PlayerDoc(**raw)
+                    if len(docs) != len(member_ids):
+                        team.update({'status': 'settled', 'phase_end': 0, 'settlement': {'kind': 'settled', 'reward_delta': 0}})
+                        river_team.finish_team(latest, str(team_id), now)
+                        await self.db.save_calamity(latest)
+                        continue
+                    rng = random.Random(f"time-river:{team_id}:{team.get('stage')}:{int(team.get('phase_end', 0))}")
+                    templates, battle_runner = await self._river_battle_context(rng)
+                    if not templates:
+                        logger.warning('[zhutian] 时间长河敌人表为空，保留队伍行动')
+                        continue
+                    result, _party = battle_runner(team, docs, rng)
+                    names = list(team.get('last_roster') or [])
+                    if not names:
+                        continue
+                    event = river_team.complete_stage(team, result.winner, names[0], names, rng, time.time())
+                    group_id = str(team.get('group_id') or '')
+                    platform_id = str(team.get('platform_id') or '')
+                    for uid, doc in docs.items():
+                        doc.ext['hp'] = max(0, int(team.get('member_hp', {}).get(uid, 0) or 0))
+                        if event.get('kind') != 'rescue_window':
+                            gained = fashan.add_era(doc, int(event.get('reward_delta', 0) or 0))
+                            doc.ext.setdefault('river', {})['last'] = time.time()
+                            if gained:
+                                doc.ext['river']['crystal'] = int(doc.ext['river'].get('crystal', 0) or 0) + gained
+                        if event.get('kind') in {'settled', 'refined'}:
+                            doc.state = '空闲'
+                            doc.ext.pop('time_river_action', None)
+                        await self.db.save_player(doc.model_dump())
+                    if event.get('kind') in {'settled', 'next_stage'}:
+                        team.setdefault('stage_reports', []).append({'stage': event.get('stage'), 'winner': result.winner, 'primary': names[0], 'enemy_names': names, 'log': list(result.log[-30:]), 'at': time.time()})
+                    if event.get('kind') == 'settled':
+                        river_team.finish_team(latest, str(team_id), time.time())
+                    await self.db.save_calamity(latest)
+                    lines = [event.get('message') or '时间长河阶段结算。', f"阶段：{event.get('stage')}｜敌手：{'、'.join(names)}"]
+                    lines.extend((str(line) for line in result.log[-20:]))
+                    if group_id and platform_id:
+                        await self._push_to_group(platform_id, group_id, 'game', '\n'.join(lines))
+
+    async def _settle_due_occupations(self) -> None:
+        now = time.time()
+        for raw in await self.db.all_players():
+            try:
+                doc = PlayerDoc(**raw)
+                if str(doc.state or '') not in self._OCCUPATION_STATES:
+                    continue
+                ends_at = self._occupation_deadline(doc)
+                if ends_at is None or now < ends_at:
+                    continue
+                async with self._pl_lock(str(doc.uid)):
+                    async with self.db.transaction(immediate=True):
+                        fresh_raw = await self.db.get_player(str(doc.uid))
+                        if not fresh_raw:
+                            continue
+                        fresh = PlayerDoc(**fresh_raw)
+                        if fresh.state != doc.state:
+                            continue
+                        fresh_end = self._occupation_deadline(fresh)
+                        if fresh_end is None or now < fresh_end:
+                            continue
+                        if not fresh.ext.get('action_ends_at'):
+                            fresh.ext['action_ends_at'] = fresh_end
+                        settled, items, lines = self._settle_occupation_action(fresh)
+                        if settled is None:
+                            continue
+                        await self.db.save_player(settled.model_dump())
+                        if items:
+                            await self.db.add_items(str(fresh.uid), items)
+                    text = '\n'.join(lines)
+                    if fresh.name:
+                        text = f'{fresh.name}\n{text}'
+                    await self._push_to_subscribers('game', text)
+            except Exception as exc:
+                logger.warning(f"[zhutian] 生产职业自动结算失败 {raw.get('uid')}: {exc}")
 
     async def _xg_broadcast(self, groups: list[str], text: str) -> None:
         await self._push_to_subscribers("auction", text)
@@ -2121,6 +2817,189 @@ class ZhutianPlugin(Star):
                 await asyncio.sleep(20)
         except asyncio.CancelledError:
             pass
+
+    async def _dark_revolt_schedule_loop(self) -> None:
+        """Run/catch up the original daily 20:00 Shanghai Dark Revolt start and retry notices."""
+        try:
+            while True:
+                now = time.time()
+                day = dark_schedule_mod.game_day_key(now)
+                try:
+                    for pending_day, pending_record in await self.db.pending_dark_revolt_notices():
+                        if dark_schedule_mod.recover_interrupted_delivery(pending_record) != pending_record:
+                            await self.db.recover_dark_revolt_notice_routes(pending_day)
+                    for pending_day, record in await self.db.pending_dark_revolt_notices():
+                        await self._push_dark_revolt_notice(pending_day, record)
+                    if dark_schedule_mod.is_due_for_day(now, day):
+                        await self._start_scheduled_dark_revolt(day, now)
+                        record = await self.db.get_dark_revolt_schedule(day)
+                        if record:
+                            await self._push_dark_revolt_notice(day, record)
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 黑暗动乱定时开启/公告处理失败 {day}: {exc}")
+                await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            pass
+
+    async def _dark_revolt_announcement_targets(self) -> tuple[list[tuple[str, str]], list[str]]:
+        """Snapshot original announcement groups as platform routes plus unresolved IDs."""
+        cal = await self.db.get_calamity()
+        admin = adm_mod.state_of(cal)
+        groups = {str(gid) for gid in (admin.get("notify_groups") or []) if str(gid)}
+        if groups:
+            # Original stores only notify group IDs. Resolve those IDs to every platform
+            # session known by AstrBot so the adapter can deliver through native routing.
+            routes = await self.db.registered_group_routes(sorted(groups))
+            resolved_ids = {str(group_id) for _platform_id, group_id in routes}
+            return routes, sorted(groups - resolved_ids)
+        # Compatibility fallback until the owner configures the original announcement list.
+        return ([(str(platform_id), str(group_id))
+                 for platform_id, group_id in await self.db.qq_subscribers("game")], [])
+
+    async def _push_dark_revolt_notice(self, day_key_value: str,
+                                       record: dict[str, Any] | None = None) -> None:
+        """Retry each persisted route independently; an interrupted run cannot recreate the event."""
+        record = record or await self.db.get_dark_revolt_schedule(day_key_value)
+        if not record or record.get("status") != "started" or not record.get("message"):
+            return
+        if dark_schedule_mod.recover_interrupted_delivery(record) != record:
+            await self.db.recover_dark_revolt_notice_routes(day_key_value)
+            record = await self.db.get_dark_revolt_schedule(day_key_value) or record
+        for route_key, platform_id, group_id in dark_schedule_mod.pending_routes(record):
+            claim_token = ""
+            try:
+                if route_key.startswith("unresolved:"):
+                    resolved = await self.db.registered_group_routes([group_id])
+                    if not resolved:
+                        continue
+                    await self.db.replace_dark_revolt_unresolved_routes(
+                        day_key_value, group_id, resolved)
+                    continue
+                if not await self.db.claim_dark_revolt_notice_route(day_key_value, route_key):
+                    continue
+                record = await self.db.get_dark_revolt_schedule(day_key_value) or record
+                claim_token = str((record.get("delivery") or {}).get(route_key, {}).get("claim_token") or "")
+                if await self._qq_group_can_push(platform_id, group_id) is False:
+                    # Respect QQ Official proactive-message preference; opted-out groups are not retried.
+                    await self.db.ack_dark_revolt_notice_route(
+                        day_key_value, route_key, "skipped", claim_token=claim_token)
+                else:
+                    sent = await self._send_dark_revolt_group_notice(
+                        platform_id, group_id, str(record["message"]))
+                    await self.db.ack_dark_revolt_notice_route(
+                        day_key_value, route_key, "sent" if sent else "skipped",
+                        claim_token=claim_token)
+            except Exception as exc:
+                if claim_token:
+                    await self.db.ack_dark_revolt_notice_route(
+                        day_key_value, route_key, "uncertain", str(exc), claim_token)
+                logger.warning(f"[zhutian] 黑暗动乱公告发送结果未知 {day_key_value}/{route_key}: {exc}")
+            record = await self.db.get_dark_revolt_schedule(day_key_value) or record
+
+    async def _send_dark_revolt_group_notice(self, platform_id: str,
+                                             group_id: str, text: str) -> bool:
+        """Use AstrBot's routed group adapter and cached Official QQ proactive policy."""
+        if await self._qq_group_can_push(platform_id, group_id) is False:
+            return False
+        from astrbot.api.event import MessageChain
+        from astrbot.api.message_components import Plain
+        self._remember_qq_group_scene(platform_id, group_id)
+        await self.context.send_message(
+            f"{platform_id}:GroupMessage:{group_id}", MessageChain(chain=[Plain(text)]))
+        return True
+
+    async def _start_scheduled_dark_revolt(self, day_key_value: str,
+                                           now: float | None = None) -> dict[str, object]:
+        """Atomically claim the Shanghai game day and start only when the original cooldown allows."""
+        now = time.time() if now is None else float(now)
+        async with self.db.calamity_lock:
+            async with self.db.transaction(immediate=True):
+                # The daily claim survives event completion and scheduler restarts.
+                if await self.db.get_dark_revolt_schedule(day_key_value):
+                    return {"started": False, "reason": "already_attempted"}
+                cal = await self.db.get_calamity()
+                current = await self.db.get_dark_revolt()
+                persisted_event_id = str(current.get("event_id") or "") if current else None
+                if current is None:
+                    legacy = await self.db.get_dark_boss()
+                    if legacy:
+                        current = boss.original_dark_status_legacy_single({"dark_boss": legacy})
+                        if current:
+                            current.update({
+                                "event_id": f"dark:legacy:{int(legacy.get('round', 1) or 1)}",
+                                "ledger": {}, "corpse_uses": {}, "destroyed_planes": {},
+                                "destruction": {"active": False, "rescue_used": False,
+                                                "protected_planes": {}, "damage_counts": {},
+                                                "history": [], "rounds": 0,
+                                                "last_battle_world_year": 0,
+                                                "next_check_at": now + 30},
+                                "started_world_year": int((await self._era_state()).get("years_total", 0) or 0),
+                            })
+
+                if isinstance(current, dict) and current.get("alive"):
+                    await self.db.claim_dark_revolt_schedule(
+                        day_key_value, {"status": "skipped_active", "at": now,
+                                        "notice_status": "complete",
+                                        "event_id": str(current.get("event_id") or "")})
+                    return {"started": False, "reason": "active"}
+                killed_at = float((current or {}).get("killed_at", -1) or -1)
+                if killed_at >= 0 and now - killed_at < 86400:
+                    await self.db.claim_dark_revolt_schedule(
+                        day_key_value, {"status": "skipped_cooldown", "at": now,
+                                        "notice_status": "complete",
+                                        "killed_at": killed_at})
+                    return {"started": False, "reason": "cooldown"}
+
+                avg_atk, count = await self._avg_atk()
+                if count < 1:
+                    await self.db.claim_dark_revolt_schedule(
+                        day_key_value, {"status": "skipped_population", "at": now,
+                                        "notice_status": "complete"})
+                    return {"started": False, "reason": "population"}
+
+                levels = {
+                    "Level_list": self.content.table("Level/练气境界"),
+                    "LevelMax_list": self.content.table("Level/炼体境界"),
+                    "Levelmijing_list": self.content.table("Level/秘境体系"),
+                    "xiangujinshi_list": self.content.table("Level/仙古今世法"),
+                }
+                world_year = int((await self._era_state()).get("years_total", 0) or 0)
+                event_id = f"dark:scheduled:{day_key_value}"
+                state = boss.original_dark_status(levels, count, avg_atk, now)
+                state.update({
+                    "round": int((current or {}).get("round", 0) or 0) + 1,
+                    "event_id": event_id, "alive": True, "ledger": {},
+                    "destroyed_planes": {}, "protected_planes": {}, "corpse_uses": {},
+                    "started_world_year": world_year, "started_at": now,
+                    "reward_paid": False,
+                    "destruction": {"active": True, "rescue_used": False,
+                                    "protected_planes": {}, "damage_counts": {},
+                                    "history": [], "rounds": 0,
+                                    "next_check_at": now + 10,
+                                    "next_world_year": world_year + 5000,
+                                    "last_battle_world_year": world_year,
+                                    "last_event_world_year": None,
+                                    "sacrifice_event_active": False},
+                })
+                targets, unresolved_groups = await self._dark_revolt_announcement_targets()
+                message = (
+                    "【诸天位面公告】成仙路失败后的六位至尊同时出世，发动最大规模黑暗动乱："
+                    "收割万灵精血、打爆位面、以血气再叩成仙路。帝道规则与皇道法则降临，"
+                    "低境界修士全属性削减70%。\n圣体血脉可尝试输入 #驾驭大成圣体尸骸，触发短暂叫板大帝的救场彩蛋。\n"
+                    f"【黑暗动乱】斩道王者以上玩家：{count}，六位至尊分别出世。\n"
+                    f"第一阶段：{state['bosses'][0]['名号']}·共享血量 {int(state['bosses'][0]['health']):,}。\n"
+                    f"强者可「{CMD_DARK_FIGHT}」参与帝战；大帝可「{CMD_DARK_RESCUE}」，圣体可「{CMD_DARK_CORPSE}」。")
+                outbox = dark_schedule_mod.outbox_record(message, targets, now, event_id)
+                outbox["unresolved_groups"] = unresolved_groups
+                if unresolved_groups:
+                    outbox["notice_status"] = "pending"
+
+                # Claim, encounter and world state must commit together to close the
+                # restart window between an absent day row and the start snapshot.
+                if not await self.db.claim_scheduled_dark_revolt(
+                        day_key_value, outbox, state, cal, persisted_event_id):
+                    return {"started": False, "reason": "already_attempted_or_active"}
+                return {"started": True, "event_id": event_id}
 
     # ---- 门禁 ----
 
@@ -2551,7 +3430,8 @@ class ZhutianPlugin(Star):
         if not doc:
             yield event.plain_result(f"道友尚未踏入仙途，请发送「{CMD_START}」。")
             return
-        text, data = self._status_text(doc)
+        await self._sync_dynamic_emperor_sutra(doc, time.time())
+        text, data = await self._status_text(doc)
         if self.render_on:
             png = await render.render_panel("status", data, self.panel_dir)
             if png:
@@ -2566,24 +3446,47 @@ class ZhutianPlugin(Star):
     def _stats(self, doc: PlayerDoc) -> equipment.Stats:
         # 本命帝兵 / 锻炉神兵都是玩家私有数据（不在全局 item_index），
         # 按玩家注入 lookup 避免跨玩家同名污染。
+        def base_lookup(n: str):
+            art = dzl_mod.item_card(doc, n)
+            return art if art is not None else self.item_index.get(n)
+
         w = dibing.system_of(doc)
         if w:
             card = dibing.item_card(w)
             name = card["name"]
 
-            def lookup(n: str):
-                if n == name:
-                    return card
-                art = dzl_mod.item_card(doc, n)
-                return art if art is not None else self.item_index.get(n)
+            def lookup(n: str, _card=card, _name=name):
+                if n == _name:
+                    return _card
+                dao = dt_mod.item_card(doc, n)
+                if dao is not None:
+                    return dao
+                eternal = xt_mod.eternal_item_card(doc, n)
+                if eternal is not None:
+                    return eternal
+                return base_lookup(n)
         else:
             def lookup(n: str):
-                art = dzl_mod.item_card(doc, n)
-                return art if art is not None else self.item_index.get(n)
+                dao = dt_mod.item_card(doc, n)
+                if dao is not None:
+                    return dao
+                eternal = xt_mod.eternal_item_card(doc, n)
+                if eternal is not None:
+                    return eternal
+                return base_lookup(n)
+
+        from .core import endless_shop as eshop_mod
+
+        def fused_lookup(n: str):
+            return eshop_mod.fusion_card(doc, n, lookup(n))
         st = equipment.aggregate(
-            doc, self.content.table(doc.realm_table), lookup,
+            doc, self.content.table(doc.realm_table), fused_lookup,
             doc.ext.get("enh"), set(doc.ext.get("imperial") or []),
             physique_table=self.content.table("Level/炼体境界"),
+            flower_table=self.content.table("Level/花粉进化路体系"),
+            shengxu_state=sx_mod.state_of(doc),
+            mijing_table=self.content.table("Level/秘境体系"),
+            xiangu_table=self.content.table("Level/仙古今世法"),
         )
         # 魔头禁术：魔功 + 魂奴 三维加成；W8-F6 外来道果/道果裂痕/人傀出战同乘区
         ev = motou.state_of(doc)
@@ -2594,10 +3497,27 @@ class ZhutianPlugin(Star):
         mult *= acd_mod.combat_mult(doc)
         if abs(mult - 1.0) > 1e-9:
             st = equipment.Stats(
-                atk=int(st.atk * mult), defense=int(st.defense * mult),
-                hp=int(st.hp * mult), bao=st.bao, set_lines=st.set_lines,
+                atk=int((st.atk - st.final_flat) * mult) + st.final_flat,
+                defense=int((st.defense - st.final_flat) * mult) + st.final_flat,
+                hp=int((st.hp - st.final_flat) * mult) + st.final_flat,
+                bao=st.bao, set_lines=st.set_lines, final_flat=st.final_flat,
             )
         return st
+
+    def _item_card(self, doc: PlayerDoc, name: str):
+        return (dt_mod.item_card(doc, name)
+                or xt_mod.eternal_item_card(doc, name)
+                or self.item_index.get(str(name or "")))
+
+    def _dao_treasure_authority(self, doc: PlayerDoc, state: dict) -> str:
+        treasure = dt_mod.world_of(state).get("treasure")
+        st = dt_mod._player(doc)
+        name = str(st.get("owned") or "")
+        if (isinstance(treasure, dict) and name == str(treasure.get("name") or "")
+                and str(treasure.get("owner_id") or "") == str(doc.uid)):
+            return name
+        xt_state = xt_mod.state_of(doc)
+        return "永恒仙图" if xt_state.get("current") == "永恒仙图" else ""
 
     def _cls_of(self, name: str) -> str:
         """物品类别（内景地占格按类别算）。"""
@@ -2615,14 +3535,149 @@ class ZhutianPlugin(Star):
             pvp.sync_health(doc, *self._hp_pair(doc))
 
     async def _ensure_boss(self) -> dict:
+        cal = calamity.ensure(await self.db.get_calamity())
         row = await self.db.get_boss()
-        if row is None:
-            health, reward = boss.boss_specs(1)
-            await self.db.init_boss(1, health, reward)
-            row = await self.db.get_boss()
-        return row
+        if bool(cal.get("world_boss_disabled")):
+            if row is None:
+                return {"round": 0, "health": 0, "health_max": 0,
+                        "reward": 0, "alive": False, "killed_at": -1,
+                        "disabled": True}
+            return {**row, "alive": False, "disabled": True}
+        return row or {"round": 0, "health": 0, "health_max": 0,
+                       "reward": 0, "alive": False, "killed_at": -1,
+                       "disabled": False}
 
-    def _status_text(self, doc: PlayerDoc) -> tuple[str, dict]:
+    async def _auto_boss_spawn(self) -> bool:
+        now = time.time()
+        if now - float(getattr(self, "_boss_spawn_last_try", 0.0) or 0.0) < 300:
+            return False
+        self._boss_spawn_last_try = now
+        async with self._world_boss_lock:
+            async with self.db.transaction(immediate=True):
+                cal = calamity.ensure(await self.db.get_calamity())
+                if cal.get("world_boss_disabled"):
+                    return False
+                row = await self.db.get_boss()
+                if row is not None:
+                    killed_at = float(row.get("killed_at", -1) or -1)
+                    if row["alive"] or killed_at <= 0 or now - killed_at < 86_400:
+                        return False
+                attacks = []
+                for raw in await self.db.all_players():
+                    player = PlayerDoc(**raw)
+                    if int(player.realm_index) + 1 >= boss.WORLD_LEVEL_GATE:
+                        attacks.append(self._stats(player).atk)
+                average, eligible_count = boss.trimmed_population_attack(attacks)
+                if not eligible_count:
+                    logger.info("[zhutian] 妖王重生检查：暂无仙界修士，稍后重试")
+                    return False
+                health, reward = boss.original_world_specs(average, eligible_count)
+                round_no = max(1, int((row or {}).get("round", 0) or 0))
+                await self.db.init_boss(round_no, health, reward)
+                await self.db.conn.execute(
+                    "DELETE FROM boss_ledger WHERE boss_round = ?", (round_no,))
+        logger.info(f"[zhutian] 妖王自动苏醒：第 {round_no} 轮，{eligible_count} 名仙界修士，血量 {health:,}")
+        await self._push_to_subscribers(
+            "auction", f"【全服公告】妖王已经苏醒,击杀者额外获得{boss.original_world_kill_bonus() // 10_000}w灵石")
+        return True
+
+    async def _world_boss_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await self._auto_boss_spawn()
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 妖王定时开启轮询异常：{exc}")
+        except asyncio.CancelledError:
+            pass
+
+    async def _mojie_tick_loop(self) -> None:
+        try:
+            while True:
+                now = time.time()
+                delay = (20.0 - (now % 60.0)) % 60.0
+                await asyncio.sleep(delay or 60.0)
+                try:
+                    await self._mojie_tick(time.time())
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 魔界逐轮结算异常：{exc}")
+        except asyncio.CancelledError:
+            pass
+
+    async def _mojie_tick(self, now: float, abilities_mod=None) -> int:
+        settled_count = 0
+        abilities_mod = abilities_mod or ab_mod
+        loot_rows = self.content.table("item/魔界列表") or []
+        for uid in await self.db.all_player_uids():
+            reservation_key = f"mojie:tick:{uid}"
+            reservation_token = uuid.uuid4().hex
+            reserved = await self.db.reserve_action_reservation(
+                reservation_key, reservation_token, now, 180)
+            if not reserved:
+                continue
+            committed = False
+            try:
+                group_id = ""
+                platform_id = ""
+                message = ""
+                async with self._pl_lock(uid):
+                    async with self.db.transaction(immediate=True):
+                        raw = await self.db.get_player(uid)
+                        if not raw:
+                            await self.db.release_action_reservation(reservation_key, reservation_token)
+                            continue
+                        doc = PlayerDoc(**raw)
+                        restored = abilities_mod.restore_legacy_mojie_action(doc, now)
+                        action = doc.ext.get("mojie_action")
+                        if not isinstance(action, dict):
+                            await self.db.release_action_reservation(reservation_key, reservation_token)
+                            continue
+                        if float(action.get("next_tick_at", 0) or 0) > now:
+                            if restored:
+                                await self.db.save_player(doc.model_dump())
+                            await self.db.release_action_reservation(reservation_key, reservation_token)
+                            continue
+                        state = motou.state_of(doc)
+                        inventory = await self.db.get_inventory(uid)
+                        result = abilities_mod.settle_mojie_tick(
+                            doc, state, now,
+                            random.Random(f"{uid}:mojie:{int(action.get('ticks_completed', 0) or 0)}"),
+                            loot_rows, inventory)
+                        if not result[0]:
+                            await self.db.release_action_reservation(reservation_key, reservation_token)
+                            continue
+                        _, message, _, inventory_delta, _ = result
+                        async def write_inventory(db):
+                            for item, delta in inventory_delta.items():
+                                if delta < 0:
+                                    if not await db.remove_item(uid, item, -int(delta)):
+                                        raise RuntimeError(f"{item}数量已变化，魔界本轮未结算")
+                                elif delta > 0:
+                                    await db.add_items(uid, {item: int(delta)})
+                        cooldown_token = uuid.uuid4().hex
+                        if not await self.db.finalize_action_reservation_with_players(
+                                reservation_key, reservation_token, now + 60,
+                                [doc.model_dump()], extra_writes=write_inventory,
+                                cooldown_token=cooldown_token, valid_at=now):
+                            raise RuntimeError("魔界结算租约已失去所有权")
+                        reservation_token = cooldown_token
+                        committed = True
+                        settled_count += 1
+                        group_id = str(action.get("group_id") or "")
+                        platform_id = str(action.get("platform_id") or "")
+                if committed and group_id and platform_id:
+                    await self._push_to_group(platform_id, group_id, "game", message)
+            except BaseException:
+                if not committed:
+                    try:
+                        await self.db.release_action_reservation(reservation_key, reservation_token)
+                    except BaseException as cleanup_exc:
+                        logger.warning(f"[zhutian] 魔界结算租约释放失败 {uid}: {cleanup_exc}")
+                raise
+        return settled_count
+
+    async def _status_text(self, doc: PlayerDoc) -> tuple[str, dict]:
         # shortcut: 纯文本面板，M1 面板出图时接 Jinja2+Playwright，此处接口保持返回 str
         table = self.content.table(doc.realm_table)
         entry = realm_entry(doc, table)
@@ -2711,22 +3766,10 @@ class ZhutianPlugin(Star):
                 doc.state_start, now, doc.ext.get("cultivate_time_multiplier", 1.0))
             counted = min(float(credited), float(planned) if planned else float(cap), float(cap))
             floored = int(counted // period) * period
-            gongfa_bonus = 0
-            for gname in (doc.ext.get("gongfa") or []):
-                g = self.item_index.get(gname) or {}
-                try:
-                    gongfa_bonus += float(g.get("修炼加成") or 0)
-                except (TypeError, ValueError):
-                    pass
-            buffs = doc.ext.get("buffs") or {}
-            big = buffs.get("biguan") if isinstance(buffs.get("biguan"), dict) else {}
-            biguan_bonus = float(big.get("bonus", 0) or 0)
-            base_per_min = int(self._val("CULTIVATE_EXP_PER_REALM", 10)) * (max(0, doc.realm_index) + 1)
-            eff_rate = max(1, int(
-                base_per_min * (1 + linggen.eff_of(doc) + gongfa_bonus + biguan_bonus)))
+            preview_text, _item_deltas = await self._cultivation_preview(doc, now, floored)
             note = f"闭关中（已 {int(elapsed)} 分钟"
             note += f"，计划 {planned} 分钟" if planned else ""
-            note += f"，现在出关可得修为 {int(floored * eff_rate)}）"
+            note += f"，现在出关可得 {preview_text}）"
             lines.append("状态：" + note)
             state_note = note
         elif doc.state == "降妖中":
@@ -2741,7 +3784,8 @@ class ZhutianPlugin(Star):
             floored = int(counted // period) * period
             note = f"降妖中（已 {int(elapsed)} 分钟"
             note += f"，计划 {planned} 分钟" if planned else ""
-            note += f"，现在归来可得灵石 {int(floored * self._work_stones_per_min(doc)):,}）"
+            work_rate = await self._work_stones_per_min(doc, now)
+            note += f"，现在归来可得灵石 {int(floored * work_rate):,}）"
             lines.append("状态：" + note)
             state_note = note
         elif doc.state == "秘境中":
@@ -2750,844 +3794,34 @@ class ZhutianPlugin(Star):
             state_note = note
         return "\n".join(lines), data
 
+    async def _cultivation_preview(self, doc: PlayerDoc, now: float,
+                                   counted_minutes: int) -> tuple[str, dict[str, int]]:
+        """Preview the real settlement path so the status panel matches rewards and costs."""
+        rate = await self._cultivation_exp_per_min(doc, now)
+        calamity_state = await self.db.get_calamity()
+        world = xt_mod.world_of(calamity_state)
+        decree = world.get("decree") if isinstance(world.get("decree"), dict) else None
+        active = bool(decree and decree.get("type") == "修炼"
+                      and str(decree.get("plane") or "") == plane.current(plane.state_of(doc))
+                      and float(decree.get("expires", 0) or 0) > now)
+        _ok, _message, preview, deltas = cultivate.end_cultivate_with_treasures(
+            doc, now, rate, max(int(counted_minutes), 30),
+            await self.db.get_inventory(doc.uid),
+            extra_cultivation_multiplier=await self._sect_kongtong_multiplier(doc, world),
+            decree_active=active)
+        rewards = []
+        exp = int(preview.exp) - int(doc.exp)
+        blood = int(preview.ext.get("xueqi", 0) or 0) - int(doc.ext.get("xueqi", 0) or 0)
+        if exp:
+            rewards.append(f"修为 +{exp:,}")
+        if blood:
+            rewards.append(f"血气 +{blood:,}")
+        rewards.extend(f"消耗 {name} ×{-delta}" for name, delta in deltas.items() if delta < 0)
+        return "｜".join(rewards) or "无收益（闭关未满一个周期）", deltas
+
     def _help_groups(self) -> list[dict]:
         """帮助指令分组（出图与纯文本回退同源）。"""
-        return [
-            {"title": "基础修炼", "lines": [
-                (CMD_START, "踏入仙途，创建角色"),
-                (CMD_STATUS, "查看状态（含灵根）"),
-                (CMD_UPDATE_NOTES, "查看最近 10 条玩法调整与修复"),
-                (CMD_SIGN, "每日签到领灵石"),
-                (f"{CMD_CLOSED} 120分钟", "闭关修炼（时长可省略）"),
-                (CMD_OPEN, "出关结算（×灵根效率）"),
-                (f"{CMD_WORK} 120分钟", "降妖赚灵石（时长可省略，气血 200+）"),
-                (CMD_WORK_END, "降妖归来结算（×灵根效率）"),
-                (CMD_BREAK, "境界突破"),
-                (CMD_BODY_BREAK, "炼体突破（血气支付，失败气血逆冲）"),
-                (CMD_BODY_MY, "炼体境界与肉身属性"),
-            ]},
-            {"title": "灵根天资", "lines": [
-                (CMD_LG_AWAKEN, "觉醒灵根（0-3 阶，每阶四维 +25%）"),
-                (CMD_CARD_BUY, "购买道法卡（日/周/月卡）"),
-                (f"{CMD_RESCUE} @玩家", "寿元耗尽 24h 内救回（500 万灵石）"),
-                (CMD_LINGGEN, "查看灵根（/我的灵根 同效）"),
-                ("天命轮回丹 · 神心丹", "使用后洗炼重摇，资质好坏全凭天命"),
-                ("#丹药效果", "查看当前生效的丹药 buff"),
-            ]},
-            {"title": "每日任务", "lines": [
-                (CMD_TASK_GET, "接取/刷新今日三任务"),
-                (CMD_TASK_MY, "查看任务进度"),
-                (CMD_TASK_SUBMIT, "提交结算（步进奖励）"),
-                (CMD_TASK_CLAIM, "领取终极奖励"),
-            ]},
-            {"title": "源版帮助目录", "lines": [
-                (f"{CMD_HELP} 目录", "诸天/灵根/职业/活动/小世界/师徒/基础/宗门/设置/星海/周年/通用/扩展/世界"),
-            ]},
-            {"title": "职业体系", "lines": [
-                (f"{CMD_JOB} 职业名", "转职（需对应转职凭证）"),
-                (f"{CMD_JOB_SWAP} 职业名", "切换副职"),
-                (CMD_JOB_MY, "查看主职与副职"),
-                (f"{CMD_PLANT} 分钟", "采药（采药师，15 分钟周期）"),
-                (CMD_PLANT_END, "结束采药结算"),
-                (CMD_SPIRIT_FORM, "仙古境界达洞天后，消耗 2000 万修为与血气凝聚灵身"),
-                (CMD_DEITY_FORM, "秘境六阶后，消耗 2000 万修为与血气凝聚道宫神祇"),
-                (f"{CMD_SPIRIT_PROXY} [分钟/小时/天]", "采药师专属，最多 2 天；重启后任务保留"),
-                ("#灵身代行采矿 [分钟/小时/天]", "采矿师专属，按境界、灵性和命格结算矿材"),
-                ("#灵身代行狩猎 [分钟/小时/天]", "猎户专属，按境界、灵性结算野味"),
-                ("#灵身代行寻源 [分钟/小时/天]", "源师专属，获得纳戒源石道具与凡源药"),
-                ("#灵身代行地脉引气 [分钟/小时/天]", "源地师专属，获得上品/超品/神源石道具与地源药"),
-                ("#灵身代行寻脉定源 [分钟/小时/天]", "源天师专属，可能觅得龙脉精华"),
-                (CMD_SPIRIT_PROXY_END, "结算灵身采集，材料与经验在同一事务入库"),
-                (f"{CMD_DEITY_PROXY} [分钟/小时/天]", "采药师专属，神祇倍率 55%～95%"),
-                (f"{CMD_DEITY_MINE_PROXY} [分钟/小时/天]", "采矿师专属，神祇倍率 55%～95%"),
-                (f"{CMD_DEITY_HUNT_PROXY} [分钟/小时/天]", "猎户专属，结算五种猎物与神祇/职业经验"),
-                ("#神祇代行寻源 [分钟/小时/天]", "源师专属，获得纳戒源石道具与凡源药"),
-                ("#神祇代行地脉引气 [分钟/小时/天]", "源地师专属，获得上品/超品/神源石道具与地源药"),
-                ("#神祇代行寻脉定源 [分钟/小时/天]", "源天师专属，获得神源道具与神祇/职业经验，15% 概率获得龙脉精华"),
-                (CMD_DEITY_PROXY_END, "结算神祇代行并晋升神祇重天"),
-                (f"{CMD_MINE} 分钟", "采矿（采矿师，30 分钟周期）"),
-                (CMD_MINE_END, "结束采矿结算"),
-                (f"{CMD_MAKE} 符名 数量", "制作符箓（符师，必成）"),
-                (f"{CMD_OCC_PRODUCE} 分钟", "产线（猎户/侠客/唤魔者/源师/源地师/源天师/阵法师）"),
-                (CMD_OCC_PRODUCE_END, "结束产出结算（物品/源石/灵石 + 职业经验）"),
-            ]},
-            {"title": "黑暗动乱 · 神魄", "lines": [
-                (f"{CMD_DARK_OPEN} / {CMD_DARK_CLOSE}", "管理员开启/关闭黑暗动乱"),
-                (CMD_DARK_STATUS, "禁区至尊状态"),
-                (CMD_DARK_FIGHT, "平定黑暗动乱（12 境+，5 分钟 CD，败则气血归零）"),
-                (CMD_DARK_RANK, "帝战贡献榜"),
-                (CMD_SHENPO, "炼神魄（锻神池，2 分钟 CD，胜则神魄+5 血气+）"),
-                (CMD_SHENPO_ALL, f"一键炼神魄（遇败即止，每次最多连破 {SHENPO_BATCH_LIMIT} 段）"),
-                (CMD_TOWER_RANK, "镇妖塔层数榜（前十，附神魄段数）"),
-            ]},
-            {"title": "神界邪道", "lines": [
-                (CMD_OFFER, "供奉神石（进度 /200，魔道值>0 被拒）"),
-                (f"{CMD_CANWU} 次数", "参悟神石（8 石/次得限定丹药）"),
-                (f"{CMD_STONE} 次数", "敲开闪闪发光的石头（赌石）"),
-                (CMD_SHENJIE, "踏入神界（供奉圆满+220 万灵石+每日 1 次）"),
-                (CMD_SHENJIE_END, "神界归来结算"),
-                (CMD_EVIL, "我的邪道（魔道值/业力）"),
-            ]},
-            {"title": "小世界", "lines": [
-                (f"{CMD_WORLD_CREATE} 世界名", "开辟小世界（成仙+世界石×1）"),
-                (CMD_WORLD_UP, "演化升级（1-5 级，材料逐级）"),
-                (CMD_WORLD_MY, "查看世界总览"),
-                (CMD_WORLD_AVATAR, "分身化入（100 万修为开启挂机）"),
-                (CMD_WORLD_HARVEST, "收获资源与成熟作物（96h 封顶×流速）"),
-                (f"{CMD_WORLD_PLANT} 种子名", "栽种神药（#种植指南 查看）"),
-                (f"{CMD_WORLD_BATCH} 种子名", "一键种植"),
-                (CMD_WORLD_WATER, "一键浇灌（生长-30 分，6h 冷却）"),
-                (CMD_WORLD_WORKSHOP, "工坊总览（灵田/丹房/器阁/符台/矿脉 + 守卫）"),
-                (f"{CMD_WORLD_WORKSHOP_UP} 名称", "升级工坊（灵石 + 世界石）"),
-                (CMD_WORLD_GUARD, "募请守卫（每级偷菜成功率 -15%）"),
-                (CMD_WORLD_RIPEN, "催熟全部在种作物（每株 800 万灵石，-24h）"),
-                (f"{CMD_WORLD_STEAL} @某人", "潜入他人小世界偷一株成熟神药（有守卫则可能被抓）"),
-                (f"#使用材料名创造环境", "8 道具造 8 环境（高阶神药门槛/产量加成）"),
-                (CMD_WORLD_TEMPLE, "建立败天神殿（源石 2 万+世界石 15，每 4h 产源石/感悟）"),
-                (CMD_WORLD_JIAOGUAN, "乾坤造化瓶全田 -25% 生长时间"),
-                ("#使用草木精华露/岁月流金沙/掌天灵液 第N号", "单株 -25%/50%/75% 生长时间"),
-                ("#一键浇灌草木精华露/岁月流金沙/掌天灵液", "全田 -3h/6h/12h"),
-                (CMD_WORLD_HABITAT, "栖息地名册（仙宠/精力/工坊物资）"),
-                (f"{CMD_WORLD_PLACE} 仙宠名", "安置纳戒仙宠入驻栖息地"),
-                ("#分配仙宠名到工坊名", "派往灵田/丹房/器阁/符台/矿脉干活（收获时产出）"),
-                (f"{CMD_WORLD_RECALL} 仙宠名", "召回休息（别名 #处理分配）"),
-                (f"{CMD_WORLD_GUARD_SET} 仙宠名", "设为守卫（每只再 -15% 偷菜成功率）"),
-                (CMD_WORLD_GUARD_UNSET, "撤下仙宠守卫"),
-                (CMD_WORLD_TAME, "驯服野外仙兽（收获时偶遇，封灵符 50/70/90%）"),
-                (CMD_WORLD_TOUR, "图中巡游（需执掌山河社稷图，额外结算 6h，72h CD）"),
-            ]},
-            {"title": "师徒道侣", "lines": [
-                (f"{CMD_RECRUIT_ON} / {CMD_RECRUIT_OFF}", "开启/关闭收徒"),
-                (f"{CMD_BAISHI} @师傅", "拜师（师傅须开收徒，解除后 3h CD）"),
-                (CMD_SHITU_END, "解除师徒关系"),
-                (f"{CMD_MY_TUDI} / {CMD_MY_SHIFU}", "我的弟子 / 我的师门"),
-                (CMD_SHIFU_LIST, "查看收徒中的前辈"),
-                (CMD_SHITU_TRIAL, "师徒试炼（每日 1 次，胜得积分 200+灵石）"),
-                (CMD_SHITU_SUBMIT, "提交师徒任务（徒弟每日积分 50）"),
-                (f"{CMD_SHITU_SHOP} / {CMD_SHITU_EX} 物品", "师徒商店与兑换"),
-                ("结为道侣 @道友", "求婚（定情信物×1，对方 60 秒内我愿意）"),
-                (CMD_SHUANGXIU, "双修（道侣修为+亲密度，1h CD）"),
-                ("断绝姻缘 / #查询亲密度", "道侣解除与亲密度"),
-            ]},
-            {"title": "锻造补充", "lines": [
-                (f"{CMD_RECAST} 原名 新名", "神兵重铸（重铸卡改名，穿戴同步）"),
-            ]},
-            {"title": "管理", "lines": [
-                (f"{CMD_GIVE_STONES} @玩家 数量", "旧直接补发指令已停用，改用群主发放单"),
-                (f"{CMD_VIEW_PLAYER} @玩家", "查看玩家档案（管理员）"),
-                (f"{CMD_RESET_TASK} @玩家", "重置每日任务（管理员）"),
-                (f"{CMD_BAN} / {CMD_UNBAN} @玩家", "打入天牢 / 赦免（管理员）"),
-            ]},
-            {"title": "天机阁", "lines": [
-                ("#天机阁", "天机阁商店（仙兽玉/白泽玉代币）"),
-                ("#天机阁兑换 物品 数量", "兑换"),
-                ("#天机符楼", "符楼商店（需邀请函，顶级灵石代币）"),
-                ("#天机符楼兑换 物品 数量", "兑换"),
-                ("双修彩蛋", "特定体质道侣双修可融合更高灵根（圣体道胎/终焉神魔体/混沌体）"),
-            ]},
-            {"title": "本命帝兵", "lines": [
-                (f"{CMD_DB_FORGE} 仙金*帝兵名", "炼制本命帝兵（名称须含剑/鼎/枪/钟/塔等形态字）"),
-                (CMD_DB_MY, "查看帝兵（品阶/潜力/融合/蕴养）"),
-                (f"{CMD_DB_FUSE} 仙金名", "融合仙金提潜力（每种限一次，九金齐备解锁雷劫）"),
-                (CMD_DB_TRIB, "雷劫洗礼进阶（需九金全融合）"),
-                (f"{CMD_DB_NURTURE} 次数", "蕴养（修为血气各 2000 万/次，三维 +50 万）"),
-                (f"{CMD_DB_RENAME} 新名", "更名（仍须含形态字）"),
-                (f"{CMD_DB_INSCRIBE} 铭文", "刻写铭文（圣兵起/超凡入圣，每阶一道）"),
-            ]},
-            {"title": "历练寻宝", "lines": [
-                (CMD_TOWER, "挑战当前层（胜+5 层得灵石，败罚灵石）"),
-                (CMD_TOWER_ALL, "连打到战败或 60 层（每层回满血）"),
-                (CMD_PET_SEND, "派仙宠寻宝（800 万灵石，120 分钟）"),
-                (CMD_PET_COLLECT, "召回收获（每 4 分钟 1 次，最多 8 次）"),
-                (CMD_RAID_LIST, "洗劫地点一览"),
-                (f"{CMD_RAID_SPY} 地点", "花 0.3×价格打探收获"),
-                (f"{CMD_RAID} 地点", "洗劫（强化费+战斗，2h CD，魔道值+）"),
-                (f"{CMD_GIFT_FLOWER} @道侣", "赠百合花篮（亲密度 +10）"),
-                (f"{CMD_GIFT} @道友 物品*数量", "转移可赠物品（装备和唯一物品不可赠）"),
-                (f"{CMD_ADDICT} 地点*次数", "沉迷秘境（1-12 次，限时挂机）"),
-                (CMD_ADDICT_CLAIM, "沉迷到点一次性结算"),
-                (CMD_ADDICT_CLEAR, "清除沉迷记录"),
-            ]},
-            {"title": "位面旅行", "lines": [
-                (CMD_PLANE, "诸天星路：当前位置/记忆坐标/11 位面航程"),
-                (f"{CMD_PLANE_MAP} [位面]", "位面方图（区域/地点/未探灰化）"),
-                (f"{CMD_PLANE_GO} x,y", "界内移动（首次抵达地点得灵石+修为）"),
-                (f"{CMD_PLANE_MARK} 位面 x,y", "刻画坐标锚点（30 万灵石，之后可直达）"),
-                (CMD_PLANE_DESTROY, "管理员：抹除位面（记录来源，界门永闭）"),
-                (CMD_PLANE_REPAIR, "管理员：修复毁灭位面"),
-                (f"{CMD_PLANE_REMEMBER} 位面", f"记坐标（星图×1，或灵石 {plane.STAR_MAP_ALT_COST:,}）"),
-                (CMD_PLANE_KNOWN, "坐标记忆与地点探索度"),
-                (f"{CMD_PLANE_CLUE} 位面", f"求购线索（{plane.CLUE_COST:,} 灵石）"),
-                (CMD_PLANE_EXPLORE, "每日一次，概率补全未记位面坐标"),
-                (f"{CMD_PLANE_TRAVEL} 位面", "穿梭（耗修为/血气，按等级差计时）"),
-                (CMD_PLANE_ARRIVE, "抵达落位"),
-            ]},
-            {"title": "裂界副本", "lines": [
-                (CMD_RIFT, "全服裂界状态（6 小时轮换）/锚定度/你的远征"),
-                (CMD_RIFT_ENTER, "进入（需先 #穿梭 到裂界所在位面）"),
-                (f"{CMD_RIFT_STABLE} / {CMD_RIFT_LOOT} / {CMD_RIFT_FORCE}", "三路线共 3 层（稳阵/寻宝/强攻）"),
-                (CMD_RIFT_OUT, "撤离并结算界源+修为+血气"),
-                (f"{CMD_RIFT_EXCHANGE} 名字", "界源兑换（含 80 界源兑换无上神物）"),
-            ]},
-            {"title": "时代与天地法则", "lines": [
-                (f"{CMD_ERA_SHOW} / #时代", "五时代轮转：突破成功率/消耗系数/秘境出金率/纪元进度"),
-                (CMD_ERA_ADVANCE, "管理员跨越一个时代"),
-                (CMD_ERA_SET, "管理员拨动世界历法：#设置时代 0-4 [年份]"),
-                (f"{CMD_ERA_RESHAPE} 低级 中级 高级", "地仙以上改写秘境三档出金率"),
-                (f"{CMD_ERA_SEAL} @玩家", "源天师 100 万源石镇人入神源（黄金大世自解）"),
-                (f"{CMD_ERA_UNSEAL} @玩家", "源天师/管理员破封"),
-            ]},
-            {"title": "千年灾劫", "lines": [
-                (CMD_ERA_STATUS, "纪元/灾难状态/域外灾厄与魔主一览"),
-                (CMD_CALAMITY_LIST, "域外灾厄列表（战斗与领奖状态）"),
-                (f"{CMD_CALAMITY_FIGHT} 编号", "讨伐域外灾厄（15 分钟冷却，胜后领取战利品）"),
-                (CMD_CALAMITY_CLAIM, "领取域外战利品（残页/遗珍/强化道具）"),
-                (CMD_OVERLORD_INFO, "灾厄魔主状态与贡献榜"),
-                (f"{CMD_OVERLORD_FIGHT} [1-100]", "讨伐魔主（单次最多 100 层）"),
-                (CMD_OVERLORD_CONTRIB, "魔主贡献明细"),
-                (CMD_OVERLORD_CLAIM, "领取魔主战利品（裂界残忆 35%）"),
-                (CMD_OVERLORD_REFINE, "天魔炼化魔主（需魔道/岁云，魔道值 +50）"),
-                (CMD_FOREIGN_COMBINE, "10 枚域外残页合成 1 部域外功法"),
-                (f"{CMD_CALAMITY_SUMMON} [类型] [数量]", "管理员召唤域外灾厄"),
-                (CMD_ERA_NEXT, "管理员推进下一千年（1000/2000 年触发灾难）"),
-                (CMD_ERA_LOSSES, "查看纪元损失与位面青睐"),
-                (CMD_ERA_CHARM, "使用星宇护身符（免疫下一次损失）"),
-                (CMD_ERA_EVENTS, "位面大事件记录"),
-                (CMD_KARMA, "业力与位面青睐（业力高则突破成功率下降，青睐可在悟道时换 +20%）"),
-            ]},
-            {"title": "彼岸古文明", "lines": [
-                (CMD_ANCIENT, "四章贡献链状态（全服共享进度 + 你的贡献）"),
-                (f"{CMD_ANCIENT_PUSH} [章节]", "推进当前/指定章节：连战两场，胜则贡献进度"),
-                (f"{CMD_ANCIENT_CLAIM} 章节", "领取已通关章节奖励（需有贡献，每章一次）"),
-            ]},
-            {"title": "团本讨伐", "lines": [
-                (f"{CMD_TR_CREATE} 名字", "创建讨伐队伍（5 人，24h 有效）"),
-                (f"{CMD_TR_JOIN} 队伍码", "加入队伍"),
-                (CMD_TR_START, "队长发起讨伐（按全队均攻定标）"),
-                (CMD_TR_HIT, "出手（每日 3 次，20 秒间隔）"),
-                (CMD_TR_INFO, "队伍信息 / Boss 血条 / 伤害榜"),
-                (CMD_TR_LIST, "招募中的团本"),
-                (CMD_TR_CLAIM, "结算明细（击杀时已自动发放）"),
-                (CMD_TR_DISMISS, "解散队伍（队长）"),
-            ]},
-            {"title": "无尽劫境", "lines": [
-                (f"{CMD_ENDLESS_START} [世界]", f"开启 10 层劫环（{endless.ENTRY_COST:,} 灵石，第 {endless.ENTRY_REALM} 境）"),
-                (CMD_ENDLESS_MAP, "劫途星图：三途选一"),
-                (f"{CMD_ENDLESS_ROUTE} 1-3", "定途"),
-                (CMD_ENDLESS_NEXT, "推进当前层（战斗/机缘/休整）"),
-                (f"{CMD_ENDLESS_PICK} 1-3", "道法三选一"),
-                (f"{CMD_ENDLESS_CHECKPOINT} 1-3", "劫后问道（第 3/6/9 层）"),
-                (CMD_ENDLESS_BUILD, "本局道法/神器/三维"),
-                (CMD_ENDLESS_QUIT, "撤离，带出劫境道痕"),
-                (CMD_ENDLESS_TIER, "难度 A1-A10（通关解锁）"),
-                (CMD_ENDLESS_SHOP, "劫境道痕商店（每日限购）"),
-                (f"{CMD_ENDLESS_BUY} 编号[*数量]", "购买（如 #无尽购买 叩仙丹*3）"),
-                (CMD_ENDLESS_MERCHANT, "劫境商人（局内，每层 4 件折扣货）"),
-                (f"{CMD_ENDLESS_MERCHANT_BUY} 1-4", "用未带出的道痕购买"),
-                (CMD_ENDLESS_TITLES, "称号（#佩戴称号 名称）"),
-                (CMD_ENDLESS_WEEKEND, "周末免费入场额度"),
-                (CMD_ENDLESS_CELESTIAL, "今日天象"),
-                (CMD_ENDLESS_RANK, "劫境排名"),
-                (CMD_ENDLESS_META, "万劫道碑（永久强化）｜#参悟道碑 节点名"),
-                (CMD_ENDLESS_TREASURE, "无尽至宝（通关解锁/升级/装备）"),
-                (CMD_ENDLESS_SWEEP, "扫荡（按最高层结算道痕，每日一次）"),
-                (CMD_ENDLESS_REROLL, "劫机重演（需道碑参悟，刷新三选一）"),
-            ]},
-            {"title": "灵界裂缝", "lines": [
-                (CMD_LINGJIE, "裂缝状态：坐标 / 坍塌倒计时 / 你的界印"),
-                (f"{CMD_LINGJIE_GOTO} 12,34", "前往凡间坐标（0~999）"),
-                (CMD_LINGJIE_EXPLORE, "进入裂缝探索（15 分钟，洞照境起）"),
-                (CMD_LINGJIE_ANCHOR, "界隙锚符：同一裂缝追加 1 重界印"),
-                (CMD_LINGJIE_OPEN, "管理员开启一道灵界裂缝（6 小时现世）"),
-            ]},
-            {"title": "彼岸世界", "lines": [
-                (CMD_OSW, "沧澜界世界：坐标 / 星辰阶段 / 探索贡献 / 道标 / 移动路径"),
-                (f"{CMD_OSW_LEAVE}", "离开沧澜界（写回世界状态）"),
-                (f"{CMD_OSW_STATUS} [坐标]", "世界状态与星辰进度（坐标可选，默认中心）"),
-                (f"{CMD_OSW_COORD}", "当前坐标（在沧澜界内）"),
-                (f"{CMD_OSW_OBSERVE} [范围]", "观测半径内星辰（默认 1）"),
-                (f"{CMD_OSW_GOTO} 6,4", "前往星辰坐标（六边形坐标，路径由相邻大星组成）"),
-                (f"{CMD_OSW_EXPLORE} 数值", "贡献探索度（须已踏足，建道标需达标）"),
-                (f"{CMD_OSW_ANCHOR}", "建立道标（须已踏足且探索贡献达标）"),
-                (f"{CMD_OSW_CLEAR}", "完成大星（须已建立道标）"),
-                (f"{CMD_OSW_NEAREST}", "最近可进入星辰（默认半径内）"),
-            ]},
-            {"title": "剧情人物", "lines": [
-                (CMD_NPC, "剧情人物图鉴（11 位 · 立绘/关系/线索）"),
-                (f"{CMD_NPC} 名字", "人物档案（好感/关系/近事/机缘）"),
-                (f"{CMD_FIERCE_TALK} / {CMD_SU_TALK}", "交流 +5~8 好感（每日 3 次）"),
-                (CMD_FIERCE_ASK, "狠人请教（180 好感，授功法）"),
-                ("#柳神论道 / #柳神交流 / #柳神请教 问题", "柳神三式（每日 3 次，给修为+血气，4 级掉柳神法残篇）"),
-                ("#张五爷交流 / #张五爷请教 问题 / #张五爷论源", "张五爷三式（每日 3 次，给源石，高关系掉源天神觉/超品源石）"),
-                ("#柳神奖励补发 / #张五爷奖励补发", "补发关系里程碑奖励"),
-                (CMD_SU_ASK, "苏灵请教（240 好感，每日推演，10 次领悟终极）"),
-                (CMD_HEI, "黑皇：交流 / #黑皇阵法 / #请黑皇刻阵 阵法名"),
-                (CMD_PROTECT_MY, "护道之约（480 好感可立约，濒死自动出手）"),
-                (CMD_ESSENCE, "凝聚精血（特殊体质每 7 天 1 份）"),
-            ]},
-            {"title": "魔头禁术（PvP）", "lines": [
-                (CMD_EVIL, "邪道面板（魔道值/魔功/魂印/魂奴）"),
-                (CMD_EVIL_MAGIC, "修炼魔功（魔道值换三维永久加成，10 层）"),
-                (f"{CMD_EVIL_MOSHI} 数量", "供奉魔石（每颗魔道值 +20）"),
-                (f"{CMD_EVIL_SLAY} @目标", "镇魂（魔道100+境界30+，24h CD，7 天保护期）"),
-                (f"{CMD_EVIL_DISPOSE} 烙印/灭魂/夺果", "处置战果（烙印=魂印+魂奴 / 灭魂=遗蜕 / 夺果=待炼道果）"),
-                (CMD_EVIL_REFINE, "炼化遗蜕（修为+魔道值；也可「#炼制人傀」）"),
-                (CMD_EVIL_BREAK, "冲击魂印（50 万灵石，12h CD）"),
-                (CMD_PUP_MY, "人傀 / 外来道果 / 杂质面板（见下组）"),
-            ]},
-            {"title": "源石坊赌石", "lines": [
-                (f"{CMD_STONE_MARKET} [外园/地字号/天字号]", "当日 5 块原石（外园 5 万灵石起）"),
-                (f"{CMD_STONE_INSPECT} 序号", "勘石看线索（1 万灵石）"),
-                (f"{CMD_STONE_BUY} 序号 [档位]", "购石后选择切法；层层剥石可回购异象"),
-                (f"{CMD_STONE_LEDGER} / #源石坊记录", "源石坊收支、连续空石与奇珍记录"),
-                (f"{CMD_STONE_EXCHANGE} 数量", "源石兑灵石（汇率 10）"),
-                (CMD_STONE_KING_VIEW, "查看本群本周镇园石王与助切人数"),
-                (CMD_STONE_KING_JOIN, "本群投入 300,000 源石助切；3 人开切，各群状态独立"),
-                (CMD_SOURCE_DUEL, "NPC 源术对决；石料费开局扣除，五分钟内五选三"),
-                (f"{CMD_SOURCE_DUEL_CHOICE} 1 3 5 [平注/加注/豪赌]", "选择三石并结算；胜负平按切源与押注结算"),
-            ]},
-            {"title": "位面天骄", "lines": [
-                (CMD_TJ_LIST, "八位天骄：在世/轮回中、气血、赏格"),
-                (f"{CMD_TJ_STATUS} 姓名", "细节：仇恨档位、踪迹、冷却、贡献榜"),
-                (f"{CMD_TJ_TRACE} 姓名", "300 万灵石 / 3 万源石买 24 小时踪迹"),
-                (f"{CMD_TJ_SHARE} 姓名 @玩家", "把已知踪迹共享给道友"),
-                (f"{CMD_TJ_FIGHT} 姓名", "讨伐（90 分钟冷却，单场至多削 40% 气血）"),
-                (f"{CMD_TJ_HATRED} [姓名]", "六档仇恨：杀得越多，它越容易从你手里逃走"),
-                (f"{CMD_TJ_RANK} [姓名]", "伤害贡献榜；击杀时前三名另加 30%/20%/10%"),
-                (f"{CMD_TAINT_SHOW} / {CMD_TAINT_FIX}", "查看 / 修复被天骄污损的装备（比例属性 -20%）"),
-            ]},
-            {"title": "势力", "lines": [
-                (CMD_FACTION_LIST, "三大势力：等级/成员/基金/门槛"),
-                (f"{CMD_FACTION_JOIN} 名字", "加入（首人自动为宗主，俸禄 ×2）"),
-                (CMD_FACTION_LEAVE,
-                 f"退出（宗主退出自动传位；按钮不可用时：{CMD_FACTION_QUIT_CONFIRM} / {CMD_FACTION_QUIT_CANCEL}）"),
-                ("#加入摇光 / #加入瑶池", "快捷加入对应圣地"),
-                ("#职位晋升", "按职位表晋升（境界/资质/灵石三重门槛，部分阶含考核）"),
-                ("#领取摇光俸禄 / #领取瑶池俸禄", "对应势力每日俸禄"),
-                ("#开启剑云海秘库 / #开启剑宫宝库", "剑云海弟子每日一次（源石 + 三组物品）"),
-                (f"{CMD_FACTION_CONTRIB} 灵石数", "1 灵石 = 2 点贡献；每 20 万贡献升 1 级"),
-                (CMD_FACTION_SALARY, "等级×1200 灵石、宗主 ×2，22 小时一次"),
-                (CMD_FACTION_STATUS, "本势力与你的贡献/俸禄"),
-            ]},
-            {"title": "问仙令", "lines": [
-                (CMD_WXL, "通行证面板（激活后：等级/经验/任务）"),
-                (CMD_WXL_CLUE, "求取问仙线索（300 万灵石）"),
-                (CMD_WXL_EXPLORE, "循迹线索（3 处，最后一处计入试炼）"),
-                (CMD_WXL_ACT, "完成 7 日任务、开辟内景地、击败天骄与最终寻迹后激活"),
-                (CMD_WXL_DAILY, "领取已完成的每日任务（每项 500 经验）"),
-                (f"{CMD_WXL_CLAIM} 等级", "领取升级奖励"),
-                (CMD_WXL_WEEKLY, "领取每周任务（3000 经验）"),
-            ]},
-            {"title": "诸天世界深度", "lines": [
-                (f"{CMD_CLOW_DECK} 风*翔*影", "库洛牌编组（无参查看 4 组合）"),
-                (CMD_MOON_TRIAL, "月之审判（10 牌+境界，两次失败保底）"),
-                (CMD_DREAM_TRIAL, "梦之试炼（52 牌+熟练度 100 三重梦境）"),
-                (CMD_SAKURA_ADV, "小樱进阶（星之杖→梦之杖）"),
-                (f"{CMD_DECADE_DECK} 空我*龙骑*Faiz", "骑士卡编组"),
-                (CMD_FINAL_RIDE, "最终攻击驾驭（镜3阶+卡组+融合度60）"),
-                (f"{CMD_REDEEM_MIRACLE} [@道友]", "救赎（鹿目圆化身+希望碎片）"),
-            ]},
-            {"title": "诸天镜主线", "lines": [
-                ("#使用诸天镜", "绑定诸天镜（天机阁 2 仙兽玉兑换）"),
-                (CMD_MIRROR, "镜阶/镜能/材料/化身总览"),
-                (CMD_MIRROR_REFINE, "淬炼升阶（1-7 阶，材料探索获取）"),
-                (CMD_MIRROR_WORLDS, "十大投影世界与门槛"),
-                (f"{CMD_MIRROR_PROJ} 世界名", "投影（1 亿修为血气 + 1 镜能，剧情抉择）"),
-                ("#1 / #2 / #3 / #选择 序号", "投影剧情抉择（慧/勇/仁）"),
-                ("#探索友枝町/#探索见泷原/#探索骑士世界 地点", "世界探索（镜能 -1，掉材料/卡牌/印记）"),
-                (f"{CMD_MIRROR_AVATAR} / {CMD_MIRROR_LOAD} 名", "化身谱与装载（灵根替换+三维加成）"),
-            ]},
-            {"title": "图鉴查询", "lines": [
-                (f"{CMD_LOU} 类目 页码", "丹药楼/装备楼/功法楼/道具楼/仙宠楼/锻造材料楼/灵根图鉴等"),
-                ("#丹药楼 页码 等独立指令", "各楼直接翻页"),
-                (f"{CMD_WHERE} 物品名", "查询物品获取渠道"),
-            ]},
-            {"title": "物品装备", "lines": [
-                (f"{CMD_BAG} / {CMD_BAG_ALIAS}", "查看纳戒"),
-                (f"{CMD_SHOP} 页码", "坊市"),
-                (f"{CMD_BUY} 名字 数量", "购买"),
-                (f"{CMD_SELL} 名字 数量", "出售"),
-                (f"{CMD_USE} 名字", "使用物品"),
-                (f"{CMD_EQUIP} 名字", "穿戴装备（武器/护具/法宝/帝兵/至宝）"),
-                (CMD_MY_EQUIP, "查看已穿装备"),
-                (f"{CMD_UNEQUIP} 部位", "卸下装备"),
-                (f"{CMD_ENHANCE} 部位", "强化（+10%/级，最高+10）"),
-                (f"{CMD_GEM_SET} 宝石 部位", "镶嵌宝石（每槽 2 颗）"),
-                (f"{CMD_GEM_UNSET} 部位 序号", "拆除宝石"),
-            ]},
-            {"title": "战斗秘境", "lines": [
-                (f"{CMD_SPAR} @道友", "切磋（60 秒冷却；功法/复活技/灵根法球/岁云同境/高境镇杀/帝骑助战）"),
-                (f"{CMD_DUEL} @道友", "斗法：还原版切磋（10 技能选 3，逐回合 #释放技能，超时按普攻）"),
-                (f"{CMD_ROB} @道友", "打劫（30 分 CD；胜抢 1/5 灵石+魔道值，败反赔 1/4；隐身水可强行开战）"),
-                (f"{CMD_BIWU} @道友", "比武（6 小时双向 CD；血量须 80%+；双方得血气灵石）"),
-                (CMD_TRIB, "渡劫（无妄真劫境，血量 90%+，双重真劫）"),
-                (CMD_ASCEND, "登仙（渡劫成功后，无妄真劫境 → 地仙）"),
-                (CMD_PROF, "功法参悟（熟练度/档位/感悟值）"),
-                (CMD_COMBAT_SKILLS, "战斗技能配置（攻击≤5 / 防御≤5 / 生机 1；#装备攻击技能 名称）"),
-                (CMD_REFORGE, "回炉重造：人体秘境/仙古今世法/花粉路各退一级，清空极境"),
-                (f"{CMD_PROF_ALLOC} 功法名*数量", "分配感悟 → 熟练度（战斗每场 +2 感悟）"),
-                (CMD_SHOUYUAN, "寿元（每日签到流逝，耗尽轮回转世）"),
-                (CMD_MINGGE, "命格（出生判定词条，战斗/突破/签到/渡劫生效）"),
-                (CMD_MINGGE_REROLL, "改命（10 万灵石重演天机，可洗负面）"),
-                (CMD_MINGGE_EXPAND, "命宫拓碑×1 扩命格槽（上限 3）"),
-                (CMD_MINGGE_EXTRACT, "轮回命签×1 抽附加命格词条"),
-                (f"{CMD_LOCK} 物品名 / {CMD_UNLOCK} 物品名 / {CMD_LOCK_LIST}", "锁定纳戒物品防误卖"),
-                (f"{CMD_REVIVE_SET} 自动|手动", "渡劫复活模式（自动触发；手动于提示后使用 #复活选择 序号/功法名）"),
-                (CMD_RIVER, "遨游时间长河（45 重+，30 分 CD：三帝法身/悟道/拾遗/传道）"),
-                (CMD_RIVER_INFO, "岁月沉淀与传道进度"),
-            ]},
-            {"title": "灵市", "lines": [
-                (CMD_LINGSHI, "全服共享万界灵市行情（8 张灵票，10 分钟一 tick）"),
-                (f"{CMD_LS_BUY} 名称*张数", "买入（30bps 手续费，30 秒 CD）"),
-                (f"{CMD_LS_SELL} 名称*张数", "卖出（*-1 或省略数量清仓）"),
-                (CMD_LS_MY, "持仓/浮盈/已实现盈亏/借款"),
-                (f"{CMD_LS_TREND} 名称", "近 16 tick 走势与商会周期"),
-                (CMD_LS_TIP, "花 1000 灵石向消息贩打听倾向"),
-                (f"{CMD_LS_CHAT} 人物名", "与 8 位灵市人物交谈（各怀心思）"),
-                (f"{CMD_LS_LOAN} 数量", "向钱万三借款（日息 10bps，7 天期，逾期 1.5 倍）"),
-                (CMD_LS_REPAY, "还款结清"),
-                (CMD_LS_RANK, "全服收益榜"),
-                (CMD_BOSS, "世界 Boss 状态与贡献榜"),
-                (CMD_BOSS_FIGHT, "讨伐妖王（气血>10%，按贡献分奖池）"),
-                (CMD_HEAL, "花灵石疗伤回满"),
-                (CMD_SECRET, "秘境列表"),
-                (f"{CMD_ENTER} 名字", "降临秘境（需空闲、气血>30%）"),
-                (CMD_SEARCH, "秘境寻宝一次（怪物/宝箱/灵物）"),
-                (f"{CMD_HUNT_MINE} / {CMD_HUNT_LOG} / {CMD_HUNT_FARM}", "寻宝地点：挖矿 / 砍树 / 种植"),
-                (f"{CMD_HUNT_FISH} / {CMD_HUNT_SPECIAL}", "寻宝地点：钓鱼 / 特殊"),
-                (f"{CMD_UNIVERSE_ASCEND} [宇宙名]", "小世界升格为大宇宙（仙王权柄 + 自身之道 + 1000 万修为）"),
-                (f"{CMD_UNIVERSE_VIEW}", "大宇宙面板：法则阶 / 承载 / 灵韵 / 秘境数"),
-                (f"{CMD_UNIVERSE_LAW}*1", "完善宇宙法则（可连升 1~5 阶，耗潜力/修为/灵韵）"),
-                (f"{CMD_UNIVERSE_AURA} 分类*物品名*数量", "炼化物品为宇宙灵韵（按稀有度折算）"),
-                (f"{CMD_UNIVERSE_FORGE} 名*分类*物品", "以物开天（100 灵韵 + 1 物品，上限 12 座）"),
-                (f"{CMD_UNIVERSE_DERIVE} 名", "凭空演绎秘境（权柄 20+，耗修为/血气/源石/灵韵）"),
-                (f"{CMD_UNIVERSE_EDIT} 名*简介|敌人|奖励*内容", "自定义秘境文案（2~60 字）"),
-                (CMD_UNIVERSE_LIST, "秘境列表与可执行操作"),
-                (f"{CMD_UNIVERSE_ENTER} 名", "进入秘境（8 小时冷却，按法则阶卡权柄）"),
-                (f"{CMD_UNIVERSE_OPEN} / {CMD_UNIVERSE_CLOSE}", "接引开关（关闭后他人无法进入）"),
-                (CMD_UNIVERSE_WORLDS, "对外开放的大宇宙列表（界主 / 法则 / 秘境数）"),
-                (f"{CMD_UNIVERSE_VISIT} 宇宙名|界主名|@界主", "进入他人的大宇宙"),
-                (CMD_UNIVERSE_LEAVE, "离开他人的大宇宙"),
-                (f"{CMD_FORBID_GO} [地点]", "禁地：无参列出，带参深入一次（扣灵石+寿元）"),
-                (f"{CMD_FORBID_ADDICT} 地点*次数", "禁地连探 1~10 次"),
-                (f"{CMD_FAIRY_GO} [地点]", "仙境：无参列出，带参深入一次"),
-                (f"{CMD_FAIRY_ADDICT} 地点*次数", "仙境连探 1~10 次"),
-                (f"{CMD_HUNT_GO} 地点名", "前往寻宝（扣寻宝图+口粮，需对应工具；同地点 10 分钟冷却）"),
-                (CMD_FLEE, "携带收获撤离"),
-            ]},
-            {"title": "宗门", "lines": [
-                (f"{CMD_SECT_CREATE} 名字", "创建宗门（需第 6 境 + 1 万灵石）"),
-                (f"{CMD_SECT_JOIN} 名字 / {CMD_SECT_QUIT}", "加入与退出"),
-                (f"{CMD_SECT_MINE} / {CMD_SECT_LIST}", "宗门信息"),
-                (f"{CMD_SECT_DONATE} 数量", "捐灵石入宗门基金"),
-                (CMD_SECT_UP, "宗主升级宗门（费用取基金）"),
-                (CMD_SALARY, "每日宗门俸禄（等级×1200，宗主×2）"),
-                (CMD_SECT_SECRET, "宗门秘境（3 级解锁，系数随等级）"),
-                (f"{CMD_SECT_WAR} @对方成员", "宗门挑战（宗门积分战）"),
-                (f"{CMD_SECT_SHOP} / {CMD_SECT_EXCHANGE} 商品 数量", "贡献度兑换"),
-            ]},
-            {"title": "炼丹锻造", "lines": [
-                (CMD_RECIPES, "开放配方（简要）"),
-                ("#丹药配方", "全量丹方总览（出图）"),
-                ("#符道配方", "符方总览；符师可用 #制作符箓 制作"),
-                (f"{CMD_CRAFT} 丹药名 数量", "炼丹"),
-                (CMD_ALCHEMY_LV, "炼丹等级"),
-                ("#丹药效果", "当前生效丹药 buff"),
-                (CMD_FORGE_RECIPES, "锻造图纸"),
-                (f"{CMD_FORGE} 装备名", "锻造（炼器经验制）"),
-                (f"{CMD_IMPERIAL} 帝兵名", "帝兵认主（加成翻倍，不可转让）"),
-                (CMD_IMPERIAL_MY, "查看已认主帝兵"),
-            ]},
-            {"title": "交易社交", "lines": [
-                (f"{CMD_PAY} @道友 数量", "转账（5% 手续费）"),
-                (f"{CMD_LIST_ITEM} 物品 数量 价格", "上架拍卖行"),
-                (f"{CMD_MARKET} 页码", "拍卖行浏览"),
-                (f"{CMD_BUY_LOT} 单号", "竞拍购买"),
-                (f"{CMD_DELIST} 单号 / {CMD_MY_LOTS}", "下架 / 我的挂单"),
-                (f"{CMD_STALL} [类别]", "冲水堂：玩家直购挂单（装备/丹药/…）"),
-                (f"{CMD_STALL_SELL} 物品*单价*数量", "上架到冲水堂"),
-                (f"{CMD_STALL_BUY} 序号*数量 / {CMD_STALL_OFF} 序号", "选购 / 下架自己的挂单"),
-                (f"{CMD_WANTED} [类别]", "聚宝堂：委托悬赏（发布需求，他人接单）"),
-                (f"{CMD_WANTED_POST} 物品*数量*赏金", "发布委托（赏金托管）"),
-                (f"{CMD_WANTED_TAKE} 序号 / {CMD_WANTED_CANCEL} 序号", "接单交付 / 撤销自己的委托"),
-                (CMD_RANK, "修为与灵石排行"),
-                ("#天榜 / #灵榜 / #至尊榜 / #封神榜", "全服修为、灵石与凡人/仙人战力榜"),
-                ("#完美世界榜 / #遮天榜", "仙古战力榜与人体秘境战力榜"),
-                ("#神魄榜 / #魔道榜", "全服神魄段数与魔道值榜"),
-                ("#强化榜 / #洗根榜", "仅统计旧版档案已保存相应加成或洗根次数的道友"),
-                (f"{CMD_BISHI} @道友 / {CMD_DUEL_RANK}", "比试（胜+3 平+1）与积分榜"),
-            ]},
-            {"title": "群运营", "lines": [
-                (CMD_GROUP_PUSH_JOIN, "群主订阅本群推送"),
-                 (f"{CMD_GROUP_PUSH_CATEGORIES} 时代 每日 拍卖 活动", "设置本群推送类别；每日提醒 00:05，其它按事件触发"),
-                (CMD_GROUP_PUSH_LEAVE, "停止本群主动推送"),
-                (f"{CMD_GROUP_GRANT} @玩家 道具名 数量", "仅群主或机器人主人可创建待领取发放单"),
-                (f"{CMD_CLAIM_GRANT} 单号 / {CMD_GROUP_CONFIRM_GRANT} 单号", "私聊申请与领取；必要时目标账号在原群确认"),
-            ]},
-            {"title": "仙宠功法", "lines": [
-                (f"{CMD_PET_GET} 名字 / {CMD_PET_MY}", "领取 / 查看仙宠"),
-                (f"{CMD_PET_FEED} 灵石 / {CMD_PET_FREE}", "喂养 / 放生"),
-                (f"{CMD_PET_DUEL} @道友 / {CMD_PET_RANK}", "宠物对战（+3 成长）与仙宠榜"),
-                (CMD_PET_ADV, "进阶仙宠（品级觉醒暴击）"),
-                (f"{CMD_GONGFA_LEARN} 功法名", "学习功法（提升闭关效率）"),
-                (CMD_GONGFA_MY, "已学功法"),
-            ]},
-            {"title": "元神与精神宇宙", "lines": [
-                (CMD_YS_PANEL, "元神境界 / 强度 / 心神 / 已学法门（别名 #元神）"),
-                (CMD_YS_CONSOLIDATE, "凝练元神（首次 150 万，之后 1500 万×次数）"),
-                (CMD_YS_PILL, "服食天药：元神与上限同增"),
-                (CMD_YS_UNIVERSE, "精神宇宙：9 处位面 / 28 层"),
-                (f"{CMD_YS_ENTER} 位面名", "神游入场（10 心神 + 位面元神）"),
-                (CMD_YS_OBSERVE, "观想：本层异象三选一"),
-                (f"{CMD_YS_CHOOSE} 1|2|3", "镇守心神 / 搜寻机缘 / 参悟道痕"),
-                (CMD_YS_DEEP, "深入：守关元神战"),
-                (CMD_YS_BACK, "归位：保留收获（战败按层折损）"),
-                (CMD_YS_STATUS, "神识云游状态"),
-                (f"{CMD_YS_INNER} [次数]", "内景地修炼：消耗元神换修为/血气"),
-                ("以X修炼元神 / 以X淬炼元神", "恢复元神 / 提升元神上限"),
-                ("以X元神爆发 / 以X元神护体", "5 分钟增伤 / 30 分钟减伤"),
-            ]},
-            {"title": "花粉进化路", "lines": [
-                (CMD_FL_START, "开启第三轨（练气/炼体双轨各达第 16 境，赠花粉×3）"),
-                (CMD_FL_PANEL, "花粉面板：境界/积淀/隐患/污染/道则/渡劫/祖种（别名 #花粉进化路）"),
-                (CMD_FL_LEVELS, "二十五境进化表与各境媒介品阶"),
-                (f"{CMD_FL_PLANE} 位面名", "三级圣墟位面：小阴间 11 / 大阴间 13 / 阳间 17 境上限"),
-                (CMD_FL_SENSE, "每日一次：产进化媒介、净化花露、异果与祖种石罐，积淀 +8"),
-                (f"{CMD_FL_EVOLVE} [媒介名]", "消耗修为/血气与媒介进化；失败损三成，异变累积始祖污染"),
-                (f"{CMD_FL_FRUIT} [异果名]", "服异果换进化积淀，附带隐患/污染/根基损伤"),
-                (CMD_FL_PURIFY, "消耗净化花露/本源圣药洗隐患与污染，清零额外 +50 积淀"),
-                (f"{CMD_FL_RESHAPE} [材料名]", "修复进化根基损伤，满 100 时禁止进化"),
-                (CMD_FL_WUDAO, "每日 3 次悟道，道则圆满方可进化/渡劫"),
-                (CMD_FL_SEED_WUDAO, "祖种共鸣三倍道韵，每轮 3 次（需祖种 + 石罐）"),
-                (CMD_FL_BREED, "祖种孕育 8 小时得超级异果，之后沉寂 24 小时（别名 #祖种孕育）"),
-                (CMD_FL_SUPER, "领取超级异果：修为血气大涨、补满道则、根基与污染清零"),
-                (CMD_FL_TRIB, "逐阶段雷劫，全过方成；失败有下次成功率保护"),
-                (CMD_FL_EXTREME, "极尽蜕变：消耗积淀换成功率/悟道/等效权柄"),
-            ]},
-            {"title": "岁云灵根", "lines": [
-                (CMD_SY_SEEK, "觉醒前入口：1 小时一次、3% 得唯一造化【岁云的残念】"),
-                (CMD_SY_AWAKE, "消耗残念承接月华之体（别名 #使用/#服用/#炼化岁云的残念）"),
-                (CMD_SY_PANEL, "岁云大面板：阶段/月华/本源/岁云之力/套装/封印（别名 #我的岁云）"),
-                (CMD_SY_STAGES, "五阶境界门槛与悟道/减伤/物品倍率/本源上限表"),
-                (CMD_SY_WITNESS, "补领阶段馈赠（霜月套 / 岁云套），幂等不重复"),
-                (CMD_SY_CULTIVATE, "24 小时一次：月华值 +2000~5000"),
-                (f"{CMD_SY_YEARS} [祈愿 X|材料名]", "1 小时一次：产材料或祈愿九秘/单字秘/十凶宝术"),
-                (CMD_SY_LOTUS, "月华养器：每累计 1 点炼化月华，三维各 +20 万"),
-                (f"{CMD_SY_REFINE} [玩家|天骄|灾厄|魔主|邪祟]", "24 小时禁术调息，炼化本源得月华"),
-                (CMD_SY_SOUL, "五阶锁魂：下次炼化必成并搜魂得修为"),
-                (f"{CMD_SY_REDEEM} [解放]", "100 月华复原本源 / 200 月华解放，清渡劫反噬"),
-                (f"{CMD_SY_CREATE} 物品名", "三阶起 10 点岁云之力造 1 件（唯一/专属不可造）"),
-                (f"{CMD_SY_CHANGE} 称号|道韵|命格 名称", "三阶起耗 5/10/20 点岁云之力改写"),
-                (f"{CMD_SY_GRANT} @目标", "五阶赐月华传承，全服 3 席，赠三道战技"),
-                (CMD_SY_FISH, "五阶耗 3 点岁云之力垂钓鱼王"),
-                (CMD_SY_DUNGEON, "五阶免门票探索岁云殿堂"),
-                (f"{CMD_SY_ADDICT} [组数]", "五阶沉迷仙境 1~12 组（每组 10 轮），免钥匙灵石"),
-                (CMD_SY_SHOP, "剑宫商店 22 条名录（别名 #剑宫商店）"),
-                (f"{CMD_SY_BUY} 物品名 [数量]", "宫主兑换，源石价 ÷100 折算灵石"),
-                (CMD_SY_AUTHORITY, "无上天阙枝十三权柄与 9 道封印进度（别名 #无上天阙枝）"),
-                (f"{CMD_SY_UNSEAL} 权柄名", "上交供物解封九印之一"),
-                (f"{CMD_SY_DREAM} 至宝名 权柄名", "24 小时借来一次权柄，战斗增伤 +50%"),
-                (CMD_SY_SWORD, "大地封印：24 小时首击三倍（增伤 +30%）"),
-                (CMD_SY_DESCENT, "九印齐解：24 小时岁云剑雨（增伤 +90%）"),
-                (f"{CMD_SY_ROOT} @目标", "海洋封印：48 小时修复本源、清道伤"),
-                (f"{CMD_SY_PRAY} @目标", "七夜封印：耗 500 万修为，下一场渡劫承伤减半"),
-                (f"{CMD_SY_SKILL} 功法名", "无极封印：功法百分百领悟"),
-                (f"{CMD_SY_GENESIS} 武器|防具|法宝 名称", "创世封印：供物铸器，三维 +500%"),
-            ]},
-            {"title": "证道与道伤", "lines": [
-                (CMD_DZ_PANEL, "道伤大面板：三层惩罚 / 帝号 / 天心印记（别名 #道伤）"),
-                (CMD_DZ_RULES, "道伤累积、自然恢复、硬门槛与全部祛伤途径"),
-                (CMD_DZ_RESHAPE, "5 枚五行本源 + 50 万灵石，道伤 -1"),
-                (CMD_DZ_REPAIR, "八门疗伤功法取最强效率，一次性归零"),
-                (CMD_DZ_PROVE, "准帝九重天证道成帝：三路线 + 9 波雷劫 + 7 古帝"),
-                (CMD_BREAK_KING, "独立路线破王帝劫：30 道枷锁、界海历练 10 次、合道与生命本源门槛"),
-                (f"{CMD_BREAK_KING_REVIVE} 功法名", "破王帝劫濒死时手动选择已掌握的复活功法"),
-                (CMD_DZ_USE_SUPREME, "消耗无上神物，修复一处帝劫道果瑕疵并解除 24 小时冷却"),
-                (CMD_DZ_REPROVE, "路尽级仙帝跌落重证：清修为血气、复归峰值境界"),
-                (CMD_DZ_CHARGE, "仙古冲关：消耗修为血气冲 1 境"),
-                (CMD_MIJING_GUARD, "荒古圣体四极护道：@正在冲关的玩家，护道人消耗修为/血气各 2000 万"),
-                (CMD_DZ_CHARGE_EXTREME, "极境冲关：三种太古遗种真血 + 血气 100 万，冲 2 境"),
-                (f"{CMD_DZ_GUARD} @目标", "为道友立 1 小时护道法阵（帝路断绝的破局口）"),
-                (CMD_DZ_UNGUARD, "撤去自己/目标的护道法阵"),
-                (CMD_DZ_HEART, "天心印记归属、帝榜与护道窗口"),
-            ]},
-            {"title": "至尊线", "lines": [
-                (CMD_SP_PANEL, "至尊大面板：阶段/至尊骨/宝术/仙骨/重瞳/共鸣/试炼进度"),
-                (CMD_SP_RULES, "阶段进阶、试炼、宝术合成、支线与渡劫减伤规则"),
-                (CMD_SP_INHERIT, "耗【至尊骨】×1 承接「天生至尊」灵根（本移植入口）"),
-                (CMD_SP_CHOP, "开「失骨涅槃」9 胜试炼并得【至尊骨】（阶段 2 自动转舍骨入血）"),
-                (CMD_SP_CHOP_NIRVANA, "斩骨涅槃：恒走斩骨线，不被阶段 2 复用"),
-                (CMD_SP_ULTIMATE, "开「血肉铭骨」4 胜试炼并得【涅槃至尊骨】"),
-                (CMD_SP_TRIAL, "打一场试炼战，败不损胜场、无 CD；达标换灵根进阶"),
-                (CMD_SP_LEARN, "耗【至尊骨】参悟《上苍之手》"),
-                (CMD_SP_LEARN_NIRVANA, "耗【涅槃至尊骨】参悟《轮回宝术》；两术齐自动得《轮回天罚》"),
-                (CMD_SP_IMMORTAL, "仙王残魂×3 + 世界石×1 + 五行涅槃法 + 本源满值，孕育仙骨"),
-                (CMD_SP_PUPIL, "第 6 境 + 重瞳本源×1，开启重瞳"),
-                (CMD_SP_MERGE, "阶段≥2 + 重瞳 + 仙骨 → 瞳照上苍·不朽轮回"),
-            ]},
-            {"title": "本命法宝", "lines": [
-                (CMD_BM_HELP, "本命帮助全文（发这一条看全部指令）"),
-                (CMD_BM_PANEL, "三器面板：品质 / 淬炼 / 魂魄 / 器灵 / 共鸣（别名 #我的本命）"),
-                (CMD_BM_RULES, "炼化→淬炼→升华→镶嵌→器灵→共鸣完整规则"),
-                (CMD_BM_MATS, "20 件材料名录与获取途径"),
-                (f"{CMD_BM_REFINE_W} / 护具 / 法宝", "炼化三器：无消耗无 CD，感应满 1000 必成"),
-                (f"{CMD_BM_QUENCH_W}|护具|法宝 材料名 *N", "淬炼：最多 10 件一批，攒淬炼值涨三维（五种异象）"),
-                (f"{CMD_BM_ASCEND_W}|护具|法宝", "升华：淬炼值达门槛 100% 进阶，末两档需魂魄圆满"),
-                (f"{CMD_BM_REPAIR_W} / #修复护具 / #温养法宝 材料名", "回耐久、涨器灵契合与心情"),
-                ("#剑魂/剑魄/护灵核心/护灵辅魂/宝灵灵韵/宝灵灵纹镶嵌 材料名", "六类槽：核心 3 格、辅材 7 格，同名唯一"),
-                (CMD_BM_EMBED_ALL, "一键镶嵌全六槽；另有 #一键剑魂镶嵌 等 9 种定向写法"),
-                ("#召唤剑灵/护灵/宝灵 → #剑灵命名 → #剑灵性别", "魂魄圆满后唤醒器灵，性别觉醒给实数加成"),
-                (f"{CMD_BM_TEMPER_BASE} / #磨合剑灵/护灵/宝灵", "涨契合度（7 阶段），心情影响事件权重"),
-                ("#剑境共鸣 / #护境共鸣 / #宝境共鸣", "契合≥100 触发 1 小时临时三维 + 战斗乘区"),
-                (f"{CMD_BM_SHEATH_ON} / {CMD_BM_SHEATH_OFF}", "武器形态可逆切换：攻 ×0.4 ⇄ ×2.5、防 ×1.6 ⇄ ×0.625"),
-                (f"{CMD_BM_ULT_W}|#玄铁精炼|#法则滋养 *N", "终极强化：成功率随品质/成功次数衰减，失败攒残响"),
-                (f"{CMD_BM_BATTLE} 剑灵|护灵|宝灵", "6 回合器灵对战，胜利随机得 1 件材料"),
-            ]},
-            {"title": "先天至宝", "lines": [
-                (f"{CMD_XT_CATALOG} [名]", f"{len(xt_mod.CATALOG)} 件至宝图鉴 / 单件详情（别名 #先天至宝图鉴）"),
-                (CMD_XT_PANEL, "执掌状态：被动 / 纳戒 / 冷却 / 蓄势 / 全服敕令"),
-                (CMD_XT_HELP, "先天至宝全部指令一览"),
-                (CMD_XT_RULES, "唯一归属 / CD / 蓄势窗口 / 永恒仙图合成规则"),
-                (f"{CMD_REV_BOARD} / {CMD_XB_OPEN} / #夺宝", "位面大事件到达精确坐标后参加 24 小时择主之争；完成三项试炼并立道心"),
-                (f"{CMD_XB_T1} 难度 / {CMD_XB_T2} 答案 / {CMD_XB_T3} 材料*数量 / {CMD_XB_T4}", "四种择主试炼任选三种，每种仅一次"),
-                (f"{CMD_XB_VOW} 道心 / {CMD_XB_BOARD}", "提交道心并查看公开评分；冠军本体、亚季军七日投影"),
-                (f"{CMD_XT_CLAIM} 名", "30 枚先天道痕 + 第 13 境的单人守护灵挑战备用入口"),
-                (f"{CMD_XT_EQUIP} 名", "切换执掌（一人同时只 1 件）"),
-                (f"{CMD_XT_TRANSFER} @人 名", "全服归属移交，CD / 蓄势一并迁移"),
-                (f"{CMD_XT_COPY}|{CMD_XT_EVOLVE}|{CMD_XT_TRANSFORM} 物品*数", "混沌珠三权柄：复制 / 演化 / 变幻"),
-                (f"{CMD_XT_TAIJI} 阴|阳 / {CMD_XT_REVERSE}", "太极图：反击 ⇄ 吸血 / 首死转生"),
-                (f"{CMD_XT_PANGU} / {CMD_XT_ZHUXIAN} / {CMD_XT_DONGHUANG}", "三大蓄势权柄：6 小时内战斗生效"),
-                (f"{CMD_XT_LANDSCAPE} 灵界裂缝|副本 / {CMD_XT_LANDSCAPE_HARVEST}", "山河投影 6 小时，显式领取修为与灵石"),
-                (f"{CMD_XT_DECREE} 修炼|历练 / {CMD_XT_BORROW}", "人皇敕令全服 24h；每人可借 1200 分钟闭关收益"),
-                (f"{CMD_XT_CUT_TIME} / {CMD_XT_GUARD} / {CMD_XT_REINC}", "截断岁月 / 玄黄护道 / 执掌轮回"),
-                (f"{CMD_XT_SHIP_INVITE} @人 / {CMD_XT_SHIP_ACCEPT} / {CMD_XT_SHIP_PANEL}", "虚天舟乘员（≤3 人）"),
-                (f"{CMD_XT_TAICHU}|{CMD_XT_WULIANG}|{CMD_XT_STAR}|{CMD_XT_DINGHAI}", "九宝蓄势：首击 / 减伤 / 护盾 / 反噬"),
-                (f"{CMD_XT_SPRING} / {CMD_XT_FURNACE} / {CMD_XT_BODHI}", "回春祛道伤 / 开炉增炼丹 / 菩提顿悟"),
-                (f"{CMD_XT_CAUSALITY} / {CMD_XT_TEMPER}", "燃灯解因消因果债 / 淬神涨元神上限"),
-                (f"{CMD_XT_ETERNAL} / {CMD_XT_HISTORY} / {CMD_XT_REWRITE} 编号", "九宝合成永恒仙图 / 古史改写"),
-            ]},
-            {"title": "大道炼器", "lines": [
-                (CMD_DT_HELP, "大道炼器全部指令一览"),
-                (CMD_DT_RULES, "五阶段世界年 / 镇守 / 器劫 / 本源 / 改命规则"),
-                (CMD_DT_MATS, "四种文明燃料目标与获取途径"),
-                (f"{CMD_DT_FORGE} / {CMD_DT_OPEN} 名", "熔炉进度 / 炼器师立全服唯一大道炉"),
-                (f"{CMD_DT_FUEL} 材料*数 / {CMD_DT_GUARD}", "献祭四种燃料点炉 / 前四阶段各留道痕（需 3 人）"),
-                (CMD_DT_TRIB, "第五阶段打自身镜像，失败无惩罚、可无限重试"),
-                (f"{CMD_DT_MY}（别名 {CMD_DT_MY_ALIAS}）", "领取成器 + 完整度 / 权柄 / 文明本源面板"),
-                (f"{CMD_DT_RENAME} 名 / {CMD_DT_DECREE} 生死|命运|万法|世界", "改器名 / 定战斗开场权柄"),
-                (f"{CMD_DT_REPAIR} 本体|生死|…", "耗四种燃料补残缺权柄，完整度 +20"),
-                (f"{CMD_DT_LIFE} / {CMD_DT_FATE} 名 / {CMD_DT_APT} 十级天资", "三大改命（耗 6/3/3 本源，改他人需 60 秒同意）"),
-                (CMD_DT_ACCEPT, "被改命者在 60 秒内确认邀请"),
-                (f"{CMD_DT_TECH} 名 类型 / {CMD_DT_WORLD} 名", "耗 8/12 本源，每件至宝各一次"),
-            ]},
-            {"title": "锻炉 · 锻造深层", "lines": [
-                (CMD_FURN_HELP, "锻炉全部指令一览"),
-                (CMD_FURN_RULES, "时序 / 系数 / 完美窗口 / shortcut 说明"),
-                (CMD_FURN_MATS, "可投炉的九维材料一览"),
-                (CMD_FURN_EVAL, "建档：随机天赋 80~119 + 隐藏灵根，赠凡铁炉/凡火"),
-                (f"{CMD_FURN_SHOW_FURNACE} / {CMD_FURN_INSTALL} 炉名", "七阶炉表 / 安装炉阶（需拥有炉道具）"),
-                (f"{CMD_FURN_SHOW_FIRE} / {CMD_FURN_LIGHT_FIRE} 火种名", "六品火种 / 点燃炉火（温养提速）"),
-                (f"{CMD_FURN_SHOW_GONGFA} / {CMD_FURN_LEARN_GONGFA} 功法名", "五部炼器功法 / 修炼（换功法熟练度归零）"),
-                (f"{CMD_FURN_MELT} 材料名*数量 / {CMD_FURN_START}", "投料（容量=炉容纳量+职业等级/2） / 启动温养"),
-                (f"{CMD_FURN_OPEN} / {CMD_FURN_ONECLICK} / {CMD_FURN_PERFECT}", "常规出炉 / 时光令一键 / 时光令+造化本源强制完美"),
-                (f"{CMD_FURN_PANEL} / {CMD_FURN_CLEAR} / {CMD_FURN_CLEAR_ALL}", "炉内明细与完美窗口 / 清炉 / 管理员全服清炉"),
-                (f"{CMD_FURN_NAME} 原名*新名 / {CMD_FURN_BOARD}", "8 字赋名刻谱（一件一次） / 全服 Top20 神兵榜"),
-                (f"{CMD_FURN_RECIPE} / {CMD_FURN_SYNTH} 数量", "参悟时光令配方 / 合成时光令"),
-                ("⚠️ #大道权柄 开铸", "需混沌炉或造化仙炉 + 道火 + 无上炼器道熟练度 100"),
-            ]},
-            {"title": "星阁 · 竞价拍卖", "lines": [
-                (f"{CMD_XG_HELP} / {CMD_XG_RULES}", "全部指令 / 数值口径（无手续费、无撤拍）"),
-                (f"{CMD_XG_LIST} 物品名*起拍价*数量", "寄售（24h CD、全服仅 1 场、私密产物禁售）"),
-                (f"{CMD_XG_SHOW} / {CMD_XG_BID} 金额", "看玩家外场 / 出价（留空自动 +10%）"),
-                (f"{CMD_XG_HALL} / {CMD_XG_OFFICIAL_BID} 金额", "官方星阁拍品（灵石） / 出价"),
-                (f"{CMD_XG_OPEN} / {CMD_XG_CANCEL} / {CMD_XG_CLOSE}", "管理员：开启 / 取消本群 / 全服关闭"),
-                (CMD_XG_VERIFY, "1200 万源石验资，扣 500 万买断永久内场身份"),
-                (f"{CMD_XG_INNER_HALL} / {CMD_XG_INNER_SHOW}", "星阁内场拍品（源石）"),
-                (f"{CMD_XG_INNER_BID} 金额", "内场出价（别名 #内场竞价，NPC 有概率抬价）"),
-                (f"{CMD_XG_INNER_OPEN} / {CMD_XG_INNER_CANCEL} / {CMD_XG_INNER_CLOSE}", "管理员：内场三开关"),
-                ("⚠️ 2 分钟无人加价即成交", "本移植无 cron，结算挂在每个星阁指令入口惰性执行"),
-            ]},
-            {"title": "诡异大祭 · 厄土高原", "lines": [
-                (f"{CMD_SS_HELP} / {CMD_SS_RULES}", "全部指令 / 纪年、门槛、回滚完整口径"),
-                (f"{CMD_SS_STATUS} / {CMD_SS_ANCESTOR} / {CMD_SS_SLASH}", "祭礼纪年 / 始祖本源 / 个人天意一刀"),
-                (f"{CMD_SS_FIGHT_SMALL} / {CMD_SS_FIGHT_BIG}", "镜像迎战（别名 #迎战厄土高原，5 分钟 CD）"),
-                (f"{CMD_SS_OPEN_SMALL} / {CMD_SS_OPEN_BIG}", "管理员：强制开启小祭 / 大祭"),
-                (f"{CMD_SS_CLOSE_SMALL} / {CMD_SS_CLOSE_BIG} / {CMD_SS_SETTLE}", "管理员：关闭 / 结算祭礼"),
-                (f"{CMD_SS_RANK} / {CMD_SS_PLANES} / {CMD_SS_YONGJI}", "贡献榜 / 界门毁灭状态 / 永寂名单（只读）"),
-                (CMD_SS_REPAIR_ALL, "管理员：修复全部界门 + 清空永寂名单"),
-                (CMD_SS_RESTORE, "管理员：唯一解除高原永久覆灭、重置祭礼纪年"),
-                ("⚠️ 位面后果不可逆", "大祭守界失败会永久封闭 2 处界门，靠上面两条回滚"),
-            ]},
-            {"title": "组队迎战帝尊 · 团本", "lines": [
-                (f"{CMD_TB_HELP} / {CMD_TB_RULES}", "全部指令 / 门槛、CD、二阶段、回滚完整口径"),
-                (f"{CMD_TB_CREATE} / {CMD_TB_JOIN} 队伍码", "建帝尊队（权柄 16 档）/ 入队（5 人上限）"),
-                (CMD_TB_START, "队长开战：多人回合 + 者字秘复活 + 伤害榜 + 战报"),
-                (f"{CMD_TB_LEAVE} / {CMD_TR_DISMISS} / {CMD_TR_INFO}", "退队 / 解散 / 复用 B7 队伍面板（两类队伍通用）"),
-                (f"{CMD_TB_STATUS} / {CMD_TB_SYSTEM}", "个人权柄沉眠 / 全服开关与留痕"),
-                (f"{CMD_TB_DPS} [队伍码] / {CMD_TB_LOG}", "DPS 占比榜（补原版缺失账本）/ 最近 10 场战报"),
-                (f"{CMD_TB_MOJUN} / {CMD_TB_SETTLE}*N / {CMD_TB_LOOT}", "魔君周额度 / 批量结算（N ≤ 999）/ 41 组奖励池"),
-                (f"{CMD_TB_ENABLE} / {CMD_TB_DISABLE} / {CMD_TB_RESET_CD} / {CMD_TB_SHUTDOWN}", "管理员：系统开关 / 重置全服 CD / 关闭所有讨伐"),
-                (f"{CMD_TB_AWAKEN} reclaim|confront / {CMD_TB_REVIVE}", "管理员：切感知 / 复苏帝尊（回滚永久击杀）"),
-                ("⚠️ 帝尊无奖励不占 CD", "普通团本仍走 #创建讨伐队伍 / #讨伐出手；跨服三指令不做"),
-            ]},
-            {"title": "若陀龙王 · 竞价团", "lines": [
-                (f"{CMD_DR_HELP} / {CMD_DR_RULES} / {CMD_DR_SYSTEM}", "全部指令 / 完整规则口径 / 全服开关与管理员留痕"),
-                (f"{CMD_DR_LIST} / {CMD_DR_JOIN} 编号 / {CMD_DR_LEAVE}", "列团本 / 入团（5 人上限）/ 退团（每团一次机会）"),
-                (f"{CMD_DR_FIGHT} / {CMD_DR_STATUS} / {CMD_DR_RANK}", "单挑镜像幻影折算共享血条 / 攻防打码面板 / 伤害榜前 20"),
-                (f"{CMD_DR_LOOT} / {CMD_DR_BID} 编号*价格 / {CMD_DR_ASSIGN} 编号", "5 件掉落 / 加价 ≥30%（填 1 自动）/ 团长分配并平分灵石"),
-                (f"{CMD_DR_OPEN} / {CMD_DR_CLOSE}", "管理员：唤醒新团本（建团即抽定掉落）/ 清空全部并重置退团锁"),
-                ("⚠️ 与帝尊团本不互通", "本团各自单挑 + 竞价；掉落池是 GroupBoss.json 36 条；终结者得起死回生丹 ×5"),
-            ]},
-            {"title": "复活地球 · 平行开局", "lines": [
-                (f"{CMD_RV} / {CMD_RV_ALIAS}", "单入口：空格后接子命令，空参 = 状态；别名等价状态"),
-                (f"{CMD_RV_SUB_ENTER} 确认 / {CMD_RV_SUB_ABANDON} 确认", "二次确认入界（存主线快照）/ 移植补位：随时放弃并恢复快照"),
-                (f"{CMD_RV_SUB_HELP} / {CMD_RV_SUB_RULES} / {CMD_RV_SUB_SETTLE}", "全部子命令 / 完整规则与三处移植差异 / 手动结算到期行动"),
-                (f"{CMD_RV_SUB_TOWER} / {CMD_RV_SUB_OBSERVE} 规章|读数|名册 / {CMD_RV_SUB_CHOOSE} 选项 确认", "第一幕塔监狱：线索永久保留，观察会触发死亡重塑"),
-                ("#复活地球 交谈 / 推演 / 候时", "狱友事件 → 协作 → 粗校窗口（失败率 25%）→ 精校（5%）"),
-                (f"{CMD_RV_SUB_ESCAPE} 确认", "越狱必经死亡重塑；成功后抵达空间站并领 120 积分安置费"),
-                (f"{CMD_RV_SUB_STATION} / {CMD_RV_SUB_WORK} 岗位 轮数 确认 / {CMD_RV_SUB_CONTRACT}", "第二幕空间站：3 岗位 / 1~10 轮连续工作 / 2 种委托"),
-                (f"{CMD_RV_SUB_STUDY} / #复活地球 修炼 / {CMD_RV_SUB_BREAK}", "研读功法 / 修为积累 / 独立六境（结婴 65% 死亡风险）"),
-                (f"{CMD_RV_SUB_CRAFT} / 蕴养 / {CMD_RV_SUB_PREP}", "6 配方与 3 设施 / 筑基五行 / 只读筹备汇总"),
-                (f"{CMD_RV_SUB_EXPEDITION} 目标 确认 / {CMD_RV_SUB_FIELD} / {CMD_RV_SUB_SIGNAL} 信号 确认", "第三幕地表：8 目标 / 应对深入撤离 / 四类信号先取证再处置"),
-                (f"{CMD_RV_SUB_ARCHIVE} / {CMD_RV_SUB_CHRONICLE} / 履历 / 死亡记录", "永久档案（死亡保留）/ 只读复盘 / 本世关键选择"),
-                (f"{CMD_RV_SUB_CRISIS} / 参与危机 / 公议 / {CMD_RV_SUB_PERMIT} / 透支", "单人公共危机 3 段 / 配给居住接应资格 / 债务与清退审查"),
-                (f"{CMD_RV_SUB_PATH} 化凡|信仰 / 立愿 / {CMD_RV_SUB_ASCEND} 确认", "化神分路 → 化神 + 离界坐标 + 接引装置 + 无欠款 → 飞升（只升不降）"),
-
-            ]},
-            {"title": "剑与魔法 · 艾瑟兰", "lines": [
-                (f"{CMD_SM} / {CMD_SM_HELP_ALIAS} / {CMD_SM_DRAW}", "单入口（空参=状态）/ 无空格帮助 / 抽取双天赋快捷指令"),
-                (f"{CMD_SM_SUB_ENTER} 确认 / {CMD_SM_SUB_ABANDON} 确认", "二次确认入界（存主线快照）/ 移植补位：放弃并恢复快照"),
-                (f"{CMD_SM_SUB_HELP} / {CMD_SM_SUB_RULES} / {CMD_SM_SUB_LORE}", "全部子命令 / 完整规则与移植差异 / 世界观母本浓缩"),
-                (f"{CMD_SM_SUB_DRAW} / {CMD_SM_SUB_JOB} 职业 / {CMD_SM_SUB_TRAITS}", "8 天赋加权 8 选 2（仅一次）→ 剑士|魔法师|僧侣|游侠 → 主熟练度 5"),
-                (f"{CMD_SM_SUB_TRAIN} / {CMD_SM_SUB_WORK} / {CMD_SM_SUB_REST} / {CMD_SM_SUB_FORGE}", "4 熟练度 / 帮工 15 铜币 / 休养解重伤 / 古代晶片×4 造职业武装"),
-                (f"{CMD_SM_SUB_SHOP} / {CMD_SM_SUB_BUY} / {CMD_SM_SUB_STORE} / {CMD_SM_SUB_USE} / {CMD_SM_SUB_BAG}", "3 件有价商品 / 存取出 / 疗伤药魔力药 / 12 格背包上限"),
-                (f"{CMD_SM_SUB_MAP} / {CMD_SM_SUB_EXPLORE} 地区 / {CMD_SM_SUB_CHOOSE} 选项 / {CMD_SM_SUB_RETREAT}", "六地区真实时间计时冒险，探索→抉择分段结算，可 3 分钟撤回"),
-                (f"{CMD_SM_SUB_BAG} / {CMD_SM_SUB_LORE_VIEW} / {CMD_SM_SUB_REVIEW} / {CMD_SM_SUB_STATUS} / {CMD_SM_SUB_SETTLE}", "只读面板与履历；结算 = 手动推进到期行动（无 cron）"),
-                (f"{CMD_SM_SUB_ASCEND} 确认", "六地区 + 终局 + 武装 + Lv8 → 39 境（只升不降）、灵石 ×100、命格 +2、信物入纳戒"),
-                ("#我 / #我的练气 / #背包", "原版通用别名：平行开局进行中自动路由到本局状态 / 异界背包，否则回主线状态 / 纳戒"),
-                ("#我的纳戒 / #纳戒", "E2 进行中被劫持为异界背包；其余情况仍是主线纳戒"),
-
-            ]},
-            {"title": "超级管理员", "lines": [
-                (f"{CMD_AD_RELIEVE} @道友", "解除进行中的行动（原版语义是结算行动，不是解封封禁）"),
-                (f"{CMD_AD_RELIEVE_ALL} / {CMD_AD_RELIEVE_FS}", "全服结算所有行动 / 全服清空法身行动"),
-                (f"{CMD_AD_REBIRTH} @道友", "送入轮回（立即转世：境界归 1、灵石折半）"),
-                (f"{CMD_AD_KNOCK} @道友", "打落凡间（位面位置回凡间，不是境界打落）"),
-                (f"{CMD_AD_JAIL} @道友 分钟", "打入天牢（限时封禁，期满自动赦免）"),
-                (f"{CMD_AD_HELL} @道友 确认", "打入地狱 = 彻底删档，必须二次确认"),
-                (f"{CMD_AD_LEVEL} @道友 级", "补发副职业等级（原版 occupation_level，不是境界）"),
-                (f"{CMD_AD_DIVORCE} @道友", "拆散道侣（双向清 daolv）"),
-                (f"{CMD_AD_INVITE} 档位 @道友", "拉新奖励档 1-4（原版定灵仙符为幽灵物品，替换为锁灵仙符）"),
-                (f"{CMD_AD_EPOCH} 数量 @道友", "发放纪元积累（封顶写入）"),
-                (f"{CMD_AD_WENXIAN} @道友", "强制激活问仙令（补齐线索 + 探索步数）"),
-                (f"{CMD_AD_CLEAR_EXCHANGE}", "清除冲水堂：星阁挂单全部原物退还"),
-                (f"{CMD_AD_DISSOLVE} 宗门名", "解散宗门并清空成员宗门字段"),
-                (f"{CMD_AD_WIPE_ITEM} 物品名 / {CMD_AD_SWAP_ITEM} 旧名 新名", "全服纳戒抹除 / 全服替换物品"),
-                (f"{CMD_AD_NAJIE_FIX} 预览", "全服纳戒字段修复（删非法数量，未知物品仅报告）"),
-                (f"{CMD_AD_PUSH_ADD} 群号 / {CMD_AD_PUSH_DEL} 群号 / {CMD_AD_PUSH_VIEW} / {CMD_AD_NOTIFY}", "公告群名单维护（不是发消息）"),
-                (f"{CMD_AD_MASTER} @道友", "任免修仙管理员（仅机器人管理员可执）"),
-                (f"{CMD_AD_LOG}", "最近 60 条管理操作日志"),
-                (f"{CMD_AD_DIFFICULTY} 简单|普通|困难", "诸天往生难度：寿元是否流逝 / 耗尽是否强制轮回"),
-                (f"{CMD_AD_INIT} → {CMD_AD_INIT_OK} 确认码", "诸天初始化：60 秒二次确认 + 自动备份 + 清空全服数据"),
-
-            ]},
-            {"title": "时间线权柄 · 因果债", "lines": [
-                (f"{CMD_WL} / {CMD_WL_ALIAS} / {CMD_WL_ALIAS2}", "面板：权柄档位 / 因果债四档 / 封锁剩余 / 六条古史线 / 最近古史"),
-                (f"{CMD_WL_TAKE} 类别*物品名", "把「别的时间线里你曾拥有的东西」提前取出（须先真的拥有它作锚点）"),
-                (f"{CMD_WL_TAKE_OK} 1,3 / {CMD_WL_TAKE_NO}", "10 分钟内确认；42 档只能取 1 条线且线号不可见"),
-                (f"{CMD_WL_REDUCE} N / {CMD_WL_REDUCE_ALIAS} N", "花纪元积累降债：倍率 1.5 / 3 / 5 / 免费，按权柄档位提升"),
-                (f"{CMD_WL_STRIKE} 类型*名称 @道友", "改写他人既定事实；类型 证道/创道/造化/功法/物品/至宝/关系"),
-                (f"{CMD_WL_REBUILD} @道友", "救回形神俱灭者（血气恢复 20%），施术者债 +60"),
-                (f"{CMD_WL_RETRY}", "补结算挂起的众生代偿（同一事件不二次受罚）"),
-                ("⚠️ 债过 200 → 因果雷劫", "20 道 ×血量上限 120% = 必死，道伤 +2，支取封锁 12 小时（每次再叠 5 小时）"),
-                ("⚠️ 债 ≥300 → 众生代偿", "道侣/师父/弟子/同宗门分摊伤害与道伤；不在场者挂起"),
-            ]},
-            {"title": "超维造物 · 超维之力", "lines": [
-                (CMD_SD, "面板：力量点数 / 产出速率 / 消耗 / 全部权柄入口（未觉醒显示前置）"),
-                (CMD_SD_REFINE, "觉醒：权柄 ≥48 档 + 已开辟小世界，炼化 480 分钟真实时间"),
-                ("觉醒奖励", "三功法 + 神慧者灵根 + 无演无尽天资 + 小世界升华为超维星界"),
-                (f"{CMD_SD_CREATE} 物品名", "造一件稀有度 <8 的物品（每次一件，耗 5 点）"),
-                (CMD_SD_REPAIR, "修复全服破碎位面与每人档内的毁灭记录（耗 5 点）"),
-                (CMD_SD_EVENT, "强行推演一场域外灾劫（耗 5 点）"),
-                (f"{CMD_SD_ERA} 时代名", "神话 / 太古 / 天命 / 末法 / 绝灵（耗 5 点）"),
-                (f"{CMD_SD_FATE} 命格名 [@道友]", "命格整条快照替换（耗 5 点，可改写他人）"),
-                (f"{CMD_SD_APT} 天资名 [@道友]", "十级天资表，三维乘区同源（耗 5 点）"),
-                (f"{CMD_SD_LG} 灵根名 [@道友]", "拒绝唯一灵根 / 不可随机获取（岁云一脉）"),
-            ]},
-            {"title": "场域圣墟 · 花粉进化路", "lines": [
-                (CMD_SX_DUNGEONS, "12 处副本（地球9/星路1/阳间1/诡异1）与成本；后两篇需在阳间"),
-                (f"{CMD_SX_EXPLORE} 副本名 / {CMD_SX_EXPLORE}", "带名起一次探索；不带参=结算到期/看副本表"),
-                (f"{CMD_SX_ADDICT} 副本名*次数", "连探 1~12 次，逐次判胜负"),
-                (f"{CMD_SX_FACTIONS} / {CMD_SX_SALARY}", "三大势力与每日俸禄（菩提基因2/大梦净土8/阳间第一山12 阶）"),
-                (f"{CMD_SX_JAR} / {CMD_SX_JAR_CLAIM}", "石罐条件（11阶+6处+9线索+两极限+隐患≤50）与认主"),
-                (f"{CMD_SX_BREATH} 名称", "5 张同种残页合成呼吸法（已掌握则折现积淀 +5）"),
-                (f"{CMD_SX_SKILLS}", "已参悟 28 种神术与七妙宝术 7/7 进度"),
-                (f"{CMD_SX_FIELD} / {CMD_SX_FIELD_UP}", "场域九重天：残图 5 张升一重，上限 9 重"),
-                (f"{CMD_SX_RANK} [N]", "花粉路榜单：境界＞场域＞通关数＞极境＞积淀"),
-            ]},
-            {"title": "上苍之上 · 两处禁地", "lines": [
-                (CMD_SC, "面板 / 结算到期历练；两处禁地 魂河、天帝葬坑"),
-                (f"{CMD_SC} 魂河", "起一次历练（仙帝权柄 50 档；60 分钟 − 行字秘/天璇步法/道法仙术）"),
-                (f"{CMD_SC_ADDICT} 魂河*3", "连探 1~12 次，成本与时长叠加"),
-                ("成本（原值 → 本移植）", "灵石 100 亿照原值｜源石 20 亿 ÷1000=200 万｜修为/血气 3 亿照原值"
-                                          "｜寿元 2000 万 ÷1000=2 万｜元神不实现"),
-                ("胜负", "胜率 = 0.55 + (权柄−50)×0.02，钳 25%~90%；失败血量降至 1 且不掉落"),
-                ("掉落 / 纪元", "四档池 guaranteed 必得 1~3 份 + chance 判定；每胜进度 +1，满 3 换 5 点纪元积累"),
-            ]},
-            {"title": "人傀 · 外来道果", "lines": [
-                (CMD_PUP_CRAFT, "待炼遗蜕 + 阴魂木×3 + 神魂结晶×1 + 5000 万灵石 → 人傀（三维遗蜕 ×30%）"),
-                (CMD_PUP_MY, "人傀三维 / 耐久 / 外来道果 / 杂质 / 闭关与裂痕状态"),
-                (CMD_PUP_SUMMON, "每日一次，耐久 ≥20 扣 20，6 小时内三维 +10%"),
-                (CMD_PUP_REPAIR, "阴魂木×1 + 1000 万灵石 → 耐久 +40（上限 100）"),
-                (f"{CMD_PUP_DESTROY} 确认", "彻底毁去人傀，材料不返还（需二次确认）"),
-                (CMD_PUP_REFINE, "待炼道果 → 外来道果槽（全属性 +3%，杂质 +15/60）"),
-                (CMD_PUP_MELT, "熔去外来道果（杂质 -10）"),
-                (CMD_PUP_RETREAT, "闭关 6 小时化解杂质 -30（惰性到期结算）"),
-                ("前置", "「#镇魂 @目标」取胜 →「#处置 灭魂」得遗蜕 /「#处置 夺果」得道果（目标境界 ≥40，道果裂痕 6h -5%）"),
-            ]},
-            {"title": "宗门深化 · 洞天与运营", "lines": [
-                (CMD_SEC_BLESS_LIST, "15 处洞天福地（2~5 阶）与归属，宗主可占地/抢夺"),
-                (f"{CMD_SEC_SETTLE} 洞天名", "无主直接入驻；有主按成员战力 + 建设度×100 + 大阵血量比拼"),
-                (CMD_SEC_VEIN, "每日一次：1200 × 洞天阶 × 境界数，玩家与宗门灵石池双份入账"),
-                (CMD_SEC_BUILD, "宗主：扣建设度×1 万灵石，建设度 +境界÷7+1"),
-                (CMD_SEC_ARRAY, "驻地/建设度/大阵血量/维护/门槛/弟子/仓库总面板（附规则）"),
-                (f"{CMD_SEC_ARRAY_FIX} 数量", "宗主：池扣 X 灵石 → 大阵 +5X 血量（宗门挑战守方战力）"),
-                (CMD_SEC_UPKEEP, "宗主：7 日一次，扣 宗门等级×5 万灵石"),
-                (f"{CMD_SEC_GATE} 境数", "宗主：设最低加入境界，0 取消（「#加入宗门」消费）"),
-                (CMD_SEC_RECRUIT, "宗主：招弟子，容量 3×等级，费 1 万+5 千×等级，灵根取 139 条表"),
-                (f"{CMD_SEC_ROSTER} / {CMD_SEC_TRAIN} 序号", "弟子名册 / 培养（1 万×(培养+1)，上限 5）"),
-                (f"{CMD_SEC_ASSIGN} 序号 专长", "任「采药/炼丹/炼器/阵法/护山/外务」，任职才参与运营"),
-                (CMD_SEC_OPERATE, "惰性每日结算（最多补 7 日）：维护 (1000×等级+任职×500)，产出入仓库"),
-                (CMD_SEC_CONTRIB, "个人贡献度（沿用「#宗门商店」的 sect_contrib）+ 当日灵脉状态"),
-            ]},
-            {"title": "天地榜 · 积分赛与天地堂", "lines": [
-                (CMD_TDB_JOIN, "报名入榜，冻结当前三维为战斗快照（报名后「#更新属性」可刷新）"),
-                (CMD_TDB_PK, "每日免费 3 次，挑战紧邻前一名；榜首/前排全高阶则打「灵修兽」"),
-                (CMD_TDB_BOARD, "积分前十 + 我的名次/剩余次数/累计灵石，附下周结算日"),
-                (CMD_TDB_SYNC, "把实时三维刷回榜单档案并显示个人面板"),
-                (CMD_TDB_SHOP, "天地堂 13 件商品（「摘榜令」5100 分等），仅周日开放兑换"),
-                (f"{CMD_TDB_BUY} 名称*数量", "周日限定，扣积分发物品；次数用光时自动消耗「摘榜令」追 1 次"),
-                (CMD_TDB_RESET, "超管：清空全榜积分并把次数补满 3"),
-                (CMD_TDB_SETTLE, "超管：结算上一周前三名（1750/1300/920 万灵石 + 5/3/1 超越宝盒）"),
-                ("规则", tdb_mod.rules_text()),
-            ]},
-            {"title": "位面大事件 · 诸天异象", "lines": [
-                (CMD_REV_BOARD, "当前事件 / 最近 10 条记录 / 累计统计（惰性触发与世界年冷却）"),
-                (CMD_REV_HISTORY, "最近 20 条大事件记录（类型、位面坐标、参与人数）"),
-                (f"{CMD_REV_JOIN} / #夺宝", "抵达事件精确坐标后参与；先天至宝出世转入 24 小时择主竞赛，其余事件领取对应奖励"),
-                (f"{CMD_REV_SPAWN} [类型名]", "超管：绕过 2000 年冷却与 0.35 概率强制引动异象"),
-                (f"{CMD_REV_CLEAR} 确认", "超管：清空当前活跃事件（历史保留）"),
-                ("规则", rev_mod.rules_text()),
-            ]},
-            {"title": "异域叩击帝关 · 全服防守", "lines": [
-                (CMD_IP_BOARD, "战况：士气 / 斩敌 / 应援 / 防守期限 + 威名榜前 5（别名「#异域叩关」）"),
-                (CMD_IP_SORTIE, "出战（10 分钟 CD，须身处遮天位面或九天十地；别名「#迎战异域」）"),
-                (CMD_IP_FUSE, "第三波帝血决战：需参战且持有「帝血」，独战安澜/俞陀"),
-                (CMD_IP_RANK, "帝关威名榜前 20（威名 = 累计斩敌数）"),
-                (CMD_IP_FORCE, "超管：直接点燃帝关烽火 / 推进下一波"),
-                ("规则", rev_mod.pass_rules_text()),
-            ]},
-        ]
+        return [{'title': '基础修炼', 'lines': [(CMD_START, '踏入仙途，创建角色'), (CMD_STATUS, '查看状态（含灵根）'), (CMD_UPDATE_NOTES, '查看最近 10 条玩法调整与修复'), (CMD_SIGN, '每日签到领灵石'), (f'{CMD_CLOSED} 120分钟', '闭关修炼（时长可省略）'), (CMD_OPEN, '出关结算（×灵根效率）'), (f'{CMD_WORK} 120分钟', '降妖赚灵石（时长可省略，气血 200+）'), (CMD_WORK_END, '降妖归来结算（×灵根效率）'), (CMD_BREAK, '境界突破'), (CMD_BODY_BREAK, '炼体突破（血气支付，失败气血逆冲）'), (CMD_BODY_MY, '炼体境界与肉身属性')]}, {'title': '灵根天资', 'lines': [(CMD_LG_AWAKEN, '觉醒灵根（0-3 阶，每阶四维 +25%）'), (CMD_CARD_BUY, '购买道法卡（日/周/月卡）'), (f'{CMD_RESCUE} @玩家', '寿元耗尽 24h 内救回（500 万灵石）'), (CMD_LINGGEN, '查看灵根（/我的灵根 同效）'), ('天命轮回丹 · 神心丹', '使用后洗炼重摇，资质好坏全凭天命'), ('#丹药效果', '查看当前生效的丹药 buff')]}, {'title': '每日任务', 'lines': [(CMD_TASK_GET, '接取/刷新今日三任务'), (CMD_TASK_MY, '查看任务进度'), (CMD_TASK_SUBMIT, '提交结算（步进奖励）'), (CMD_TASK_CLAIM, '领取终极奖励')]}, {'title': '源版帮助目录', 'lines': [(f'{CMD_HELP} 目录', '诸天/灵根/职业/活动/小世界/师徒/基础/宗门/设置/星海/周年/通用/扩展/世界')]}, {'title': '职业体系', 'lines': [(f'{CMD_JOB} 职业名', '转职（需对应转职凭证）'), (f'{CMD_JOB_SWAP} 职业名', '切换副职'), (CMD_JOB_MY, '查看主职与副职'), (f'{CMD_PLANT} 分钟', '采药（采药师，15 分钟周期）'), (CMD_PLANT_END, '结束采药结算'), (CMD_SPIRIT_FORM, '仙古境界达洞天后，消耗 2000 万修为与血气凝聚灵身'), (CMD_DEITY_FORM, '秘境六阶后，消耗 2000 万修为与血气凝聚道宫神祇'), (f'{CMD_SPIRIT_PROXY} [分钟/小时/天]', '采药师专属，最多 2 天；重启后任务保留'), ('#灵身代行采矿 [分钟/小时/天]', '采矿师专属，按境界、灵性和命格结算矿材'), ('#灵身代行狩猎 [分钟/小时/天]', '猎户专属，按境界、灵性结算野味'), ('#灵身代行寻源 [分钟/小时/天]', '源师专属，获得纳戒源石道具与凡源药'), ('#灵身代行地脉引气 [分钟/小时/天]', '源地师专属，获得上品/超品/神源石道具与地源药'), ('#灵身代行寻脉定源 [分钟/小时/天]', '源天师专属，可能觅得龙脉精华'), (CMD_SPIRIT_PROXY_END, '结算灵身采集，材料与经验在同一事务入库'), (f'{CMD_DEITY_PROXY} [分钟/小时/天]', '采药师专属，神祇倍率 55%～95%'), (f'{CMD_DEITY_MINE_PROXY} [分钟/小时/天]', '采矿师专属，神祇倍率 55%～95%'), (f'{CMD_DEITY_HUNT_PROXY} [分钟/小时/天]', '猎户专属，结算五种猎物与神祇/职业经验'), ('#神祇代行寻源 [分钟/小时/天]', '源师专属，获得纳戒源石道具与凡源药'), ('#神祇代行地脉引气 [分钟/小时/天]', '源地师专属，获得上品/超品/神源石道具与地源药'), ('#神祇代行寻脉定源 [分钟/小时/天]', '源天师专属，获得神源道具与神祇/职业经验，15% 概率获得龙脉精华'), (CMD_DEITY_PROXY_END, '结算神祇代行并晋升神祇重天'), (f'{CMD_MINE} 分钟', '采矿（采矿师，30 分钟周期）'), (CMD_MINE_END, '结束采矿结算'), (f'{CMD_MAKE} 符名 数量', '制作符箓（符师，必成）'), (f'{CMD_OCC_PRODUCE} 分钟', '产线（猎户/侠客/唤魔者/源师/源地师/源天师/阵法师）'), (CMD_OCC_PRODUCE_END, '结束产出结算（物品/源石/灵石 + 职业经验）')]}, {'title': '黑暗动乱 · 神魄', 'lines': [(f'{CMD_DARK_OPEN} / {CMD_DARK_CLOSE}', '管理员开启/关闭黑暗动乱'), (CMD_DARK_STATUS, '禁区至尊状态'), (CMD_DARK_FIGHT, '平定当前至尊（秘境第 12 境+，5 分钟 CD，六阶段共享战场）'), (CMD_DARK_RANK, '帝战贡献榜'), (CMD_DARK_RESCUE, '大帝权柄救场，护住本轮一个未毁位面（需大祭毁灭时钟活动）'), (CMD_DARK_CORPSE, '圣体血脉唤醒尸骸，获得三场帝战增援'), (CMD_FORBID_CLEANSING, '查看跨服恶性违禁品清算进度'), (CMD_FORBID_FIGHT, '持宝者迎战清算（胜得道天残响）'), (CMD_FORBID_DAO, '查看大道至宝惊鸿显化'), (CMD_FORBID_SEEK, '抵达坐标后认主大道至宝（每人一次）'), (f'{CMD_FORBID_OPEN_CLEANSING} [至宝名]', '管理员开启违禁品清算'), (f'{CMD_FORBID_OPEN_DAO} [至宝名]', '管理员开启大道至宝惊鸿'), (CMD_SHENPO, '炼神魄（锻神池，2 分钟 CD，胜则神魄+5 血气+）'), (CMD_SHENPO_ALL, f'一键炼神魄（遇败即止，每次最多连破 {SHENPO_BATCH_LIMIT} 段）'), (CMD_TOWER_RANK, '镇妖塔层数榜（前十，附神魄段数）')]}, {'title': '神界邪道', 'lines': [(CMD_OFFER, '供奉神石（进度 /200，魔道值>0 被拒）'), (f'{CMD_CANWU} 次数', '参悟神石（8 石/次得限定丹药）'), (f'{CMD_STONE} 次数', '敲开闪闪发光的石头（赌石）'), (CMD_SHENJIE, '踏入神界（供奉圆满+220 万灵石+每日 1 次）'), (CMD_SHENJIE_END, '神界归来结算'), (CMD_EVIL, '我的邪道（魔道值/业力）')]}, {'title': '小世界', 'lines': [(f'{CMD_WORLD_CREATE} 世界名', '开辟小世界（成仙+世界石×1）'), (CMD_WORLD_UP, '演化升级（1-5 级，材料逐级）'), (CMD_WORLD_MY, '查看世界总览'), (CMD_WORLD_AVATAR, '分身化入（100 万修为开启挂机）'), (CMD_WORLD_HARVEST, '收获资源与成熟作物（96h 封顶×流速）'), (f'{CMD_WORLD_PLANT} 种子名', '栽种神药（#种植指南 查看）'), (f'{CMD_WORLD_BATCH} 种子名', '一键种植'), (CMD_WORLD_WATER, '一键浇灌（生长-30 分，6h 冷却）'), (CMD_WORLD_WORKSHOP, '工坊总览（灵田/丹房/器阁/符台/矿脉 + 守卫）'), (f'{CMD_WORLD_WORKSHOP_UP} 名称', '升级工坊（灵石 + 世界石）'), (CMD_WORLD_GUARD, '募请守卫（每级偷菜成功率 -15%）'), (CMD_WORLD_RIPEN, '催熟全部在种作物（每株 800 万灵石，-24h）'), (f'{CMD_WORLD_STEAL} @某人', '潜入他人小世界偷一株成熟神药（有守卫则可能被抓）'), (f'#使用材料名创造环境', '8 道具造 8 环境（高阶神药门槛/产量加成）'), (CMD_WORLD_TEMPLE, '建立败天神殿（源石 2 万+世界石 15，每 4h 产源石/感悟）'), (CMD_WORLD_JIAOGUAN, '乾坤造化瓶全田 -25% 生长时间'), ('#使用草木精华露/岁月流金沙/掌天灵液 第N号', '单株 -25%/50%/75% 生长时间'), ('#一键浇灌草木精华露/岁月流金沙/掌天灵液', '全田 -3h/6h/12h'), (CMD_WORLD_HABITAT, '栖息地名册（仙宠/精力/工坊物资）'), (f'{CMD_WORLD_PLACE} 仙宠名', '安置纳戒仙宠入驻栖息地'), ('#分配仙宠名到工坊名', '派往灵田/丹房/器阁/符台/矿脉干活（收获时产出）'), (f'{CMD_WORLD_RECALL} 仙宠名', '召回休息（别名 #处理分配）'), (f'{CMD_WORLD_GUARD_SET} 仙宠名', '设为守卫（每只再 -15% 偷菜成功率）'), (CMD_WORLD_GUARD_UNSET, '撤下仙宠守卫'), (CMD_WORLD_TAME, '驯服野外仙兽（收获时偶遇，封灵符 50/70/90%）'), (CMD_WORLD_TOUR, '图中巡游（需执掌山河社稷图，额外结算 6h，72h CD）')]}, {'title': '师徒道侣', 'lines': [(f'{CMD_RECRUIT_ON} / {CMD_RECRUIT_OFF}', '开启/关闭收徒'), (f'{CMD_BAISHI} @师傅', '拜师（师傅须开收徒，解除后 3h CD）'), (CMD_SHITU_END, '解除师徒关系'), (f'{CMD_MY_TUDI} / {CMD_MY_SHIFU}', '我的弟子 / 我的师门'), (CMD_SHIFU_LIST, '查看收徒中的前辈'), (CMD_SHITU_TRIAL, '师徒试炼（每日 1 次，胜得积分 200+灵石）'), (CMD_SHITU_SUBMIT, '提交师徒任务（徒弟每日积分 50）'), (f'{CMD_SHITU_SHOP} / {CMD_SHITU_EX} 物品', '师徒商店与兑换'), ('结为道侣 @道友', '求婚（定情信物×1，对方 60 秒内我愿意）'), (CMD_SHUANGXIU, '双修（道侣修为+亲密度，1h CD）'), ('断绝姻缘 / #查询亲密度', '道侣解除与亲密度')]}, {'title': '锻造补充', 'lines': [(f'{CMD_RECAST} 原名 新名', '神兵重铸（重铸卡改名，穿戴同步）')]}, {'title': '管理', 'lines': [(f'{CMD_GIVE_STONES} @玩家 数量', '旧直接补发指令已停用，改用群主发放单'), (f'{CMD_VIEW_PLAYER} @玩家', '查看玩家档案（管理员）'), (f'{CMD_RESET_TASK} @玩家', '重置每日任务（管理员）'), (f'{CMD_BAN} / {CMD_UNBAN} @玩家', '打入天牢 / 赦免（管理员）')]}, {'title': '天机阁', 'lines': [('#天机阁', '天机阁商店（仙兽玉/白泽玉代币）'), ('#天机阁兑换 物品 数量', '兑换'), ('#天机符楼', '符楼商店（需邀请函，顶级灵石代币）'), ('#天机符楼兑换 物品 数量', '兑换'), ('双修彩蛋', '特定体质道侣双修可融合更高灵根（圣体道胎/终焉神魔体/混沌体）')]}, {'title': '本命帝兵', 'lines': [(f'{CMD_DB_FORGE} 仙金*帝兵名', '炼制本命帝兵（名称须含剑/鼎/枪/钟/塔等形态字）'), (CMD_DB_MY, '查看帝兵（品阶/潜力/融合/蕴养）'), (f'{CMD_DB_FUSE} 仙金名', '融合仙金提潜力（每种限一次，九金齐备解锁雷劫）'), (CMD_DB_TRIB, '雷劫洗礼进阶（需九金全融合）'), (f'{CMD_DB_NURTURE} 次数', '蕴养（修为血气各 2000 万/次，三维 +50 万）'), (f'{CMD_DB_RENAME} 新名', '更名（仍须含形态字）'), (f'{CMD_DB_INSCRIBE} 铭文', '刻写铭文（圣兵起/超凡入圣，每阶一道）')]}, {'title': '历练寻宝', 'lines': [(CMD_TOWER, '挑战当前层（胜+5 层得灵石，败罚灵石）'), (CMD_TOWER_ALL, '连打到战败或 60 层（每层回满血）'), (CMD_PET_SEND, '派仙宠寻宝（800 万灵石，120 分钟）'), (CMD_PET_COLLECT, '召回收获（每 4 分钟 1 次，最多 8 次）'), (CMD_RAID_LIST, '洗劫地点一览'), (f'{CMD_RAID_SPY} 地点', '花 0.3×价格打探收获'), (f'{CMD_RAID} 地点', '洗劫（强化费+战斗，2h CD，魔道值+）'), (f'{CMD_GIFT_FLOWER} @道侣', '赠百合花篮（亲密度 +10）'), (f'{CMD_GIFT} @道友 物品*数量', '转移可赠物品（装备和唯一物品不可赠）'), (f'{CMD_ADDICT} 地点*次数', '沉迷秘境（1-12 次，限时挂机）'), (CMD_ADDICT_CLAIM, '沉迷到点一次性结算'), (CMD_ADDICT_CLEAR, '清除沉迷记录')]}, {'title': '位面旅行', 'lines': [(CMD_PLANE, '诸天星路：当前位置/记忆坐标/11 位面航程'), (f'{CMD_PLANE_MAP} [位面]', '位面方图（区域/地点/未探灰化）'), (f'{CMD_PLANE_GO} x,y', '界内移动（首次抵达地点得灵石+修为）'), (f'{CMD_PLANE_MARK} 位面 x,y', '刻画坐标锚点（30 万灵石，之后可直达）'), (CMD_PLANE_DESTROY, '管理员：抹除位面（记录来源，界门永闭）'), (CMD_PLANE_REPAIR, '管理员：修复毁灭位面'), (f'{CMD_PLANE_REMEMBER} 位面', f'记坐标（星图×1，或灵石 {plane.STAR_MAP_ALT_COST:,}）'), (CMD_PLANE_KNOWN, '坐标记忆与地点探索度'), (f'{CMD_PLANE_CLUE} 位面', f'求购线索（{plane.CLUE_COST:,} 灵石）'), (CMD_PLANE_EXPLORE, '每日一次，概率补全未记位面坐标'), (f'{CMD_PLANE_TRAVEL} 位面', '穿梭（耗修为/血气，按等级差计时）'), (CMD_PLANE_ARRIVE, '抵达落位')]}, {'title': '裂界副本', 'lines': [(CMD_RIFT, '全服裂界状态（6 小时轮换）/锚定度/你的远征'), (CMD_RIFT_ENTER, '进入（需先 #穿梭 到裂界所在位面）'), (f'{CMD_RIFT_STABLE} / {CMD_RIFT_LOOT} / {CMD_RIFT_FORCE}', '三路线共 3 层（稳阵/寻宝/强攻）'), (CMD_RIFT_OUT, '撤离并结算界源+修为+血气'), (f'{CMD_RIFT_EXCHANGE} 名字', '界源兑换（含 80 界源兑换无上神物）')]}, {'title': '时代与天地法则', 'lines': [(f'{CMD_ERA_SHOW} / #时代', '五时代轮转：突破成功率/消耗系数/秘境出金率/纪元进度'), (CMD_ERA_ADVANCE, '管理员跨越一个时代'), (CMD_ERA_SET, '管理员拨动世界历法：#设置时代 0-4 [年份]'), (f'{CMD_ERA_RESHAPE} 低级 中级 高级', '地仙以上改写秘境三档出金率'), (f'{CMD_ERA_SEAL} @玩家', '源天师 100 万源石镇人入神源（黄金大世自解）'), (f'{CMD_ERA_UNSEAL} @玩家', '源天师/管理员破封')]}, {'title': '千年灾劫', 'lines': [(CMD_ERA_STATUS, '纪元/灾难状态/域外灾厄与魔主一览'), (CMD_CALAMITY_LIST, '域外灾厄列表（战斗与领奖状态）'), (f'{CMD_CALAMITY_FIGHT} 编号', '讨伐域外灾厄（15 分钟冷却，胜后领取战利品）'), (CMD_CALAMITY_CLAIM, '领取域外战利品（残页/遗珍/强化道具）'), (CMD_OVERLORD_INFO, '灾厄魔主状态与贡献榜'), (f'{CMD_OVERLORD_FIGHT} [1-100]', '讨伐魔主（单次最多 100 层）'), (CMD_OVERLORD_CONTRIB, '魔主贡献明细'), (CMD_OVERLORD_CLAIM, '领取魔主战利品（裂界残忆 35%）'), (CMD_OVERLORD_REFINE, '天魔炼化魔主（需魔道/岁云，魔道值 +50）'), (CMD_FOREIGN_COMBINE, '10 枚域外残页合成 1 部域外功法'), (f'{CMD_CALAMITY_SUMMON} [类型] [数量]', '管理员召唤域外灾厄'), (CMD_ERA_NEXT, '管理员推进下一千年（1000/2000 年触发灾难）'), (CMD_ERA_LOSSES, '查看纪元损失与位面青睐'), (CMD_ERA_CHARM, '使用星宇护身符（免疫下一次损失）'), (CMD_ERA_EVENTS, '位面大事件记录'), (CMD_KARMA, '业力与位面青睐（业力高则突破成功率下降，青睐可在悟道时换 +20%）')]}, {'title': '彼岸古文明', 'lines': [(CMD_ANCIENT, '四章贡献链状态（全服共享进度 + 你的贡献）'), (f'{CMD_ANCIENT_PUSH} [章节]', '推进当前/指定章节：连战两场，胜则贡献进度'), (f'{CMD_ANCIENT_CLAIM} 章节', '领取已通关章节奖励（需有贡献，每章一次）')]}, {'title': '团本讨伐', 'lines': [(f'{CMD_TR_CREATE} 名字', '创建讨伐队伍（5 人，24h 有效）'), (f'{CMD_TR_JOIN} 队伍码', '加入队伍'), (CMD_TR_START, '队长发起讨伐（按全队均攻定标）'), (CMD_TR_HIT, '出手（每日 3 次，20 秒间隔）'), (CMD_TR_INFO, '队伍信息 / Boss 血条 / 伤害榜'), (CMD_TR_LIST, '招募中的团本'), (CMD_TR_CLAIM, '结算明细（击杀时已自动发放）'), (CMD_TR_DISMISS, '解散队伍（队长）')]}, {'title': '无尽劫境', 'lines': [(f'{CMD_ENDLESS_START} [世界]', f'开启无尽劫环（{endless.ENTRY_ITEM}×1 + 心神 {endless.SPIRIT_HEART_COST}，第 {endless.ENTRY_REALM} 境）'), (CMD_ENDLESS_MAP, '劫途星图：十行劫环·十一类节点（征伐/天骄/潮汐/遗府/祭坛/镜世/裂隙/商队/强援/灾厄/天关）'), (f'{CMD_ENDLESS_ROUTE} 1-3', '定途'), (CMD_ENDLESS_NEXT, '推进当前层（战斗/机缘/休整）'), ('#无尽下一层 / #无尽挑战', '推进当前层的兼容别名'), (f'{CMD_ENDLESS_PICK} 1-3', '道法三选一'), (f'{CMD_ENDLESS_CHECKPOINT} 1-3', '劫后问道（第 3/6/9 层）'), ('#劫后选择 1-3', '劫后问道的原版兼容别名'), (CMD_ENDLESS_BUILD, '本局道法/神器/三维'), (CMD_ENDLESS_QUIT, '撤离，带出劫境道痕'), ('#退出无尽劫境', '撤离的原版兼容别名'), (f'{CMD_ENDLESS_TIER} / #劫境难度 A2', '难度 A1-A10（通关解锁）'), (CMD_ENDLESS_SHOP, '劫境道痕商店（每日限购）'), (f'{CMD_ENDLESS_BUY} 编号[*数量]', '购买（如 #无尽购买 叩仙丹*3）'), (CMD_ENDLESS_MERCHANT, '劫境商人（局内，每层 4 件折扣货）'), (f'{CMD_ENDLESS_MERCHANT_BUY} 1-4', '用未带出的道痕购买'), (CMD_ENDLESS_TITLES, '称号（#佩戴称号 名称）'), (CMD_ENDLESS_WEEKEND, '周末免费入场额度'), (f'{CMD_ENDLESS_CELESTIAL} / #无尽天象', '今日天象'), (CMD_ENDLESS_RANK, '劫境排名'), (CMD_ENDLESS_META, '万劫道碑（永久强化）｜#参悟道碑 节点名'), ('#装配厉鬼拼图 名称 / #卸下厉鬼拼图 名称 / #更换厉鬼拼图 原名 新名 / #拓展拼图槽', '厉鬼拼图（需先参悟，槽位 2500 道痕/格）'), (CMD_ENDLESS_TREASURE, '无尽至宝（通关解锁/升级/装备）'), (f'{CMD_ENDLESS_SWEEP}*次数 / #使用无尽扫荡券*次数', '最高层向前最多10层；每次消耗扫荡券，普通玩家另耗秘钥和30点心神，岁云免后二项'), (CMD_ENDLESS_REROLL, '劫机重演（需道碑参悟，刷新三选一）'), (CMD_ENDLESS_RECIPE, '参悟无尽秘钥配方（消耗配方道具，解锁炼制资格）'), (f'{CMD_ENDLESS_FUSION} 武器/护具/法宝*装备名', '万象归一：数值套装吞纳百分比装备（耗归一神符）'), (CMD_ENDLESS_VOUCHER, '激活体验卡：下一次开启劫境自带 1 级他化自在法')]}, {'title': '灵界裂缝', 'lines': [(CMD_LINGJIE, '裂缝状态：坐标 / 坍塌倒计时 / 你的界印'), (f'{CMD_LINGJIE_GOTO} 12,34', '前往凡间坐标（0~999）'), (CMD_LINGJIE_EXPLORE, '进入裂缝探索（15 分钟，洞照境起）'), (CMD_LINGJIE_ANCHOR, '界隙锚符：同一裂缝追加 1 重界印'), (CMD_LINGJIE_OPEN, '管理员开启一道灵界裂缝（6 小时现世）')]}, {'title': '彼岸世界', 'lines': [(CMD_OSW, '沧澜界世界：坐标 / 星辰阶段 / 探索贡献 / 道标 / 移动路径'), (f'{CMD_OSW_LEAVE}', '离开沧澜界（写回世界状态）'), (f'{CMD_OSW_STATUS} [坐标]', '世界状态与星辰进度（坐标可选，默认中心）'), (f'{CMD_OSW_COORD}', '当前坐标（在沧澜界内）'), (f'{CMD_OSW_OBSERVE} [范围]', '观测半径内星辰（默认 1）'), (f'{CMD_OSW_GOTO} 6,4', '前往星辰坐标（六边形坐标，路径由相邻大星组成）'), (f'{CMD_OSW_EXPLORE} 数值', '贡献探索度（须已踏足，建道标需达标）'), (f'{CMD_OSW_ANCHOR}', '建立道标（须已踏足且探索贡献达标）'), (f'{CMD_OSW_CLEAR}', '完成大星（须已建立道标）'), (f'{CMD_OSW_NEAREST}', '最近可进入星辰（默认半径内）')]}, {'title': '剧情人物', 'lines': [(CMD_NPC, '剧情人物图鉴（11 位 · 立绘/关系/线索）'), (f'{CMD_NPC} 名字', '人物档案（好感/关系/近事/机缘）'), (f'{CMD_FIERCE_TALK} / {CMD_SU_TALK}', '交流 +5~8 好感（每日 3 次）'), (CMD_FIERCE_ASK, '狠人请教（180 好感，授功法）'), ('#柳神论道 / #柳神交流 / #柳神请教 问题', '柳神三式（每日 3 次，给修为+血气，4 级掉柳神法残篇）'), ('#张五爷交流 / #张五爷请教 问题 / #张五爷论源', '张五爷三式（每日 3 次，给源石，高关系掉源天神觉/超品源石）'), ('#柳神奖励补发 / #张五爷奖励补发', '补发关系里程碑奖励'), (CMD_SU_ASK, '苏灵请教（240 好感，每日推演，10 次领悟终极）'), (CMD_HEI, '黑皇：交流 / #黑皇阵法 / #请黑皇刻阵 阵法名'), (CMD_PROTECT_MY, '护道之约（480 好感可立约，濒死自动出手）'), (CMD_ESSENCE, '凝聚精血（特殊体质每 7 天 1 份）')]}, {'title': '魔头禁术（PvP）', 'lines': [(CMD_EVIL, '邪道面板（魔道值/魔功/魂印/魂奴）'), (CMD_EVIL_MAGIC, '修炼魔功（魔道值换三维永久加成，10 层）'), (f'{CMD_EVIL_MOSHI} 数量', '供奉魔石（每颗魔道值 +20）'), (f'{CMD_EVIL_SLAY} @目标', '镇魂（魔道100+境界30+，24h CD，7 天保护期）'), (f'{CMD_EVIL_DISPOSE} 烙印/灭魂/夺果', '处置战果（烙印=魂印+魂奴 / 灭魂=遗蜕 / 夺果=待炼道果）'), (CMD_EVIL_REFINE, '炼化遗蜕（修为+魔道值；也可「#炼制人傀」）'), (CMD_EVIL_BREAK, '冲击魂印（50 万灵石，12h CD）'), (CMD_PUP_MY, '人傀 / 外来道果 / 杂质面板（见下组）')]}, {'title': '源石坊赌石', 'lines': [(f'{CMD_STONE_MARKET} [外园/地字号/天字号]', '当日 5 块原石（外园 5 万灵石起）'), (f'{CMD_STONE_INSPECT} 序号', '勘石看线索（1 万灵石）'), (f'{CMD_STONE_BUY} 序号 [档位]', '购石后选择切法；层层剥石可回购异象'), (f'{CMD_STONE_LEDGER} / #源石坊记录', '源石坊收支、连续空石与奇珍记录'), (f'{CMD_STONE_EXCHANGE} 数量', '源石兑灵石（汇率 10）'), (CMD_STONE_KING_VIEW, '查看本群本周镇园石王与助切人数'), (CMD_STONE_KING_JOIN, '本群投入 300,000 源石助切；3 人开切，各群状态独立'), (CMD_SOURCE_DUEL, 'NPC 源术对决；石料费开局扣除，五分钟内五选三'), (f'{CMD_SOURCE_DUEL_CHOICE} 1 3 5 [平注/加注/豪赌]', '选择三石并结算；胜负平按切源与押注结算')]}, {'title': '位面天骄', 'lines': [(CMD_TJ_LIST, '八位天骄：在世/轮回中、气血、赏格'), (f'{CMD_TJ_STATUS} 姓名', '细节：仇恨档位、踪迹、冷却、贡献榜'), (f'{CMD_TJ_TRACE} 姓名', '300 万灵石 / 3 万源石买 24 小时踪迹'), (f'{CMD_TJ_SHARE} 姓名 @玩家', '把已知踪迹共享给道友'), (f'{CMD_TJ_FIGHT} 姓名', '讨伐（90 分钟冷却，单场至多削 40% 气血）'), (f'{CMD_TJ_HATRED} [姓名]', '六档仇恨：杀得越多，它越容易从你手里逃走'), (f'{CMD_TJ_RANK} [姓名]', '伤害贡献榜；击杀时前三名另加 30%/20%/10%'), (f'{CMD_TAINT_SHOW} / {CMD_TAINT_FIX}', '查看 / 修复被天骄污损的装备（比例属性 -20%）')]}, {'title': '势力', 'lines': [(CMD_FACTION_LIST, '三大势力：等级/成员/基金/门槛'), (f'{CMD_FACTION_JOIN} 名字', '加入（首人自动为宗主，俸禄 ×2）'), (CMD_FACTION_LEAVE, f'退出（宗主退出自动传位；按钮不可用时：{CMD_FACTION_QUIT_CONFIRM} / {CMD_FACTION_QUIT_CANCEL}）'), ('#加入摇光 / #加入瑶池', '快捷加入对应圣地'), ('#职位晋升', '按职位表晋升（境界/资质/灵石三重门槛，部分阶含考核）'), ('#领取摇光俸禄 / #领取瑶池俸禄', '对应势力每日俸禄'), ('#开启剑云海秘库 / #开启剑宫宝库', '分别供剑云海弟子、岁云剑宫宫主开启，与势力俸禄共享每日额度'), (f'{CMD_FACTION_CONTRIB} 灵石数', '1 灵石 = 2 点贡献；每 20 万贡献升 1 级'), (CMD_FACTION_SALARY, '按所属势力职位领取源石，每日一次，与宝库共享额度'), (CMD_FACTION_STATUS, '本势力与你的贡献/俸禄')]}, {'title': '问仙令', 'lines': [(CMD_WXL, '通行证面板（激活后：等级/经验/任务）'), (CMD_WXL_CLUE, '求取问仙线索（300 万灵石）'), (CMD_WXL_EXPLORE, '循迹线索（3 处，最后一处计入试炼）'), (CMD_WXL_ACT, '完成 7 日任务、开辟内景地、击败天骄与最终寻迹后激活'), (CMD_WXL_DAILY, '领取已完成的每日任务（每项 500 经验）'), (f'{CMD_WXL_CLAIM} 等级', '领取升级奖励'), (CMD_WXL_WEEKLY, '领取每周任务（3000 经验）')]}, {'title': '诸天世界深度', 'lines': [(f'{CMD_CLOW_DECK} 风*翔*影', '库洛牌编组（无参查看 4 组合）'), (CMD_MOON_TRIAL, '月之审判（10 牌+境界，两次失败保底）'), (CMD_DREAM_TRIAL, '梦之试炼（52 牌+熟练度 100 三重梦境）'), (CMD_SAKURA_ADV, '小樱进阶（星之杖→梦之杖）'), (f'{CMD_DECADE_DECK} 空我*龙骑*Faiz', '骑士卡编组'), (CMD_FINAL_RIDE, '最终攻击驾驭（镜3阶+卡组+融合度60）'), (f'{CMD_REDEEM_MIRACLE} [@道友]', '救赎（鹿目圆化身+希望碎片）')]}, {'title': '诸天镜主线', 'lines': [('#使用诸天镜', '绑定诸天镜（天机阁 2 仙兽玉兑换）'), (CMD_MIRROR, '镜阶/镜能/材料/化身总览'), (CMD_MIRROR_REFINE, '淬炼升阶（1-7 阶，材料探索获取）'), (CMD_MIRROR_WORLDS, '十大投影世界与门槛'), (f'{CMD_MIRROR_PROJ} 世界名', '投影（1 亿修为血气 + 1 镜能，剧情抉择）'), ('#1 / #2 / #3 / #选择 序号', '投影剧情抉择（慧/勇/仁）'), ('#探索友枝町/#探索见泷原/#探索骑士世界 地点', '世界探索（镜能 -1，掉材料/卡牌/印记）'), (f'{CMD_MIRROR_AVATAR} / {CMD_MIRROR_LOAD} 名', '化身谱与装载（灵根替换+三维加成）')]}, {'title': '图鉴查询', 'lines': [(f'{CMD_LOU} 类目 页码', '丹药楼/装备楼/功法楼/道具楼/仙宠楼/锻造材料楼/灵根图鉴等'), ('#丹药楼 页码 等独立指令', '各楼直接翻页'), (f'{CMD_WHERE} 物品名', '查询物品获取渠道')]}, {'title': '物品装备', 'lines': [(f'{CMD_BAG} / {CMD_BAG_ALIAS}', '查看纳戒'), (f'{CMD_SHOP} 页码', '坊市'), (f'{CMD_BUY} 名字 数量', '购买'), (f'{CMD_SELL} 名字 数量', '出售'), (f'{CMD_USE} 名字', '使用物品'), (f'{CMD_EQUIP} 名字', '穿戴装备（武器/护具/法宝/帝兵/至宝）'), (CMD_MY_EQUIP, '查看已穿装备'), (f'{CMD_UNEQUIP} 部位', '卸下装备'), (f'{CMD_ENHANCE} 部位', '强化（+10%/级，最高+10）'), (f'{CMD_GEM_SET} 宝石 部位', '镶嵌宝石（每槽 2 颗）'), (f'{CMD_GEM_UNSET} 部位 序号', '拆除宝石')]}, {'title': '战斗秘境', 'lines': [(f'{CMD_SPAR} @道友', '切磋（60 秒冷却；功法/复活技/灵根法球/岁云同境/高境镇杀/帝骑助战）'), (f'{CMD_DUEL} @道友', '斗法：还原版切磋（10 技能选 3，逐回合 #释放技能，超时按普攻）'), (f'{CMD_ROB} @道友', '打劫（30 分 CD；胜抢 1/5 灵石+魔道值，败反赔 1/4；隐身水可强行开战）'), (f'{CMD_BIWU} @道友', '比武（6 小时双向 CD；血量须 80%+；双方得血气灵石）'), (CMD_TRIB, '渡劫（无妄真劫境，血量 90%+，双重真劫）'), (CMD_ASCEND, '登仙（渡劫成功后，无妄真劫境 → 地仙）'), (CMD_PROF, '功法参悟（熟练度/档位/感悟值）'), (CMD_COMBAT_SKILLS, '战斗技能配置（攻击≤5 / 防御≤5 / 生机 1；#装备攻击技能 名称）'), (CMD_REFORGE, '回炉重造：人体秘境/仙古今世法/花粉路各退一级，清空极境'), (f'{CMD_PROF_ALLOC} 功法名*数量', '分配感悟 → 熟练度（战斗每场 +2 感悟）'), (CMD_SHOUYUAN, '寿元（每日签到流逝，耗尽轮回转世）'), (CMD_MINGGE, '命格（出生判定词条，战斗/突破/签到/渡劫生效）'), (CMD_MINGGE_REROLL, '改命（10 万灵石重演天机，可洗负面）'), (CMD_MINGGE_EXPAND, '命宫拓碑×1 扩命格槽（上限 3）'), (CMD_MINGGE_EXTRACT, '轮回命签×1 抽附加命格词条'), (f'{CMD_LOCK} 物品名 / {CMD_UNLOCK} 物品名 / {CMD_LOCK_LIST}', '锁定纳戒物品防误卖'), (f'{CMD_REVIVE_SET} 自动|手动', '渡劫复活模式（自动触发；手动于提示后使用 #复活选择 序号/功法名）'), (CMD_RIVER, '遨游时间长河（45 重+，30 分 CD：三帝法身/悟道/拾遗/传道）'), (CMD_RIVER_INFO, '岁月沉淀与传道进度')]}, {'title': '灵市', 'lines': [(CMD_LINGSHI, '全服共享万界灵市行情（8 张灵票，10 分钟一 tick）'), (f'{CMD_LS_BUY} 名称*张数', '买入（30bps 手续费，30 秒 CD）'), (f'{CMD_LS_SELL} 名称*张数', '卖出（*-1 或省略数量清仓）'), (CMD_LS_MY, '持仓/浮盈/已实现盈亏/借款'), (f'{CMD_LS_TREND} 名称', '近 16 tick 走势与商会周期'), (CMD_LS_TIP, '花 1000 灵石向消息贩打听倾向'), (f'{CMD_LS_CHAT} 人物名', '与 8 位灵市人物交谈（各怀心思）'), (f'{CMD_LS_LOAN} 数量', '向钱万三借款（日息 10bps，7 天期，逾期 1.5 倍）'), (CMD_LS_REPAY, '还款结清'), (CMD_LS_RANK, '全服收益榜'), (CMD_BOSS, '世界 Boss 状态与贡献榜'), (CMD_BOSS_FIGHT, '讨伐妖王（气血>10%，按贡献分奖池）'), (CMD_HEAL, '花灵石疗伤回满'), (CMD_SECRET, '秘境列表'), (f'{CMD_ENTER} 名字', '降临秘境（需空闲、气血>30%）'), (CMD_SEARCH, '秘境寻宝一次（怪物/宝箱/灵物）'), (CMD_HUNT_ALL, '全部寻宝地点总览（按类目与口粮排序）'), (f'{CMD_HUNT_MINE} / {CMD_HUNT_LOG} / {CMD_HUNT_FARM}', '寻宝地点：挖矿 / 砍树 / 种植'), (f'{CMD_HUNT_FISH} / {CMD_HUNT_SPECIAL}', '寻宝地点：钓鱼 / 特殊'), (f'{CMD_UNIVERSE_ASCEND} [宇宙名]', '小世界升格为大宇宙（仙王权柄 + 自身之道 + 1000 万修为）'), (f'{CMD_UNIVERSE_VIEW}', '大宇宙面板：法则阶 / 承载 / 灵韵 / 秘境数'), (f'{CMD_UNIVERSE_LAW}*1', '完善宇宙法则（可连升 1~5 阶，耗潜力/修为/灵韵）'), (f'{CMD_UNIVERSE_AURA} 分类*物品名*数量', '炼化物品为宇宙灵韵（按稀有度折算）'), (f'{CMD_UNIVERSE_FORGE} 名*分类*物品', '以物开天（100 灵韵 + 1 物品，上限 12 座）'), (f'{CMD_UNIVERSE_DERIVE} 名', '凭空演绎秘境（权柄 20+，耗修为/血气/源石/灵韵）'), (f'{CMD_UNIVERSE_EDIT} 名*简介|敌人|奖励*内容', '自定义秘境文案（2~60 字）'), (CMD_UNIVERSE_LIST, '秘境列表与可执行操作'), (f'{CMD_UNIVERSE_ENTER} 名', '进入秘境（8 小时冷却，按法则阶卡权柄）'), (f'{CMD_UNIVERSE_OPEN} / {CMD_UNIVERSE_CLOSE}', '接引开关（关闭后他人无法进入）'), (CMD_UNIVERSE_WORLDS, '对外开放的大宇宙列表（界主 / 法则 / 秘境数）'), (f'{CMD_UNIVERSE_VISIT} 宇宙名|界主名|@界主', '进入他人的大宇宙'), (CMD_UNIVERSE_LEAVE, '离开他人的大宇宙'), (f'{CMD_FORBID_GO} [地点]', '禁地：无参列出，带参深入一次（扣灵石+寿元）'), (f'{CMD_FORBID_ADDICT} 地点*次数', '禁地连探 1~10 次'), (f'{CMD_FAIRY_GO} [地点]', '仙境：无参列出，带参深入一次'), (f'{CMD_FAIRY_ADDICT} 地点*次数', '仙境连探 1~10 次'), (f'{CMD_HUNT_GO} 地点名', '前往寻宝（扣寻宝图+口粮，需对应工具）'), (CMD_FLEE, '携带收获撤离')]}, {'title': '宗门', 'lines': [(f'{CMD_SECT_CREATE} 名字', '创建宗门（需第 6 境 + 1 万灵石）'), (f'{CMD_SECT_JOIN} 名字 / {CMD_SECT_QUIT}', '加入与退出'), (f'{CMD_SECT_MINE} / {CMD_SECT_LIST}', '宗门信息'), (f'{CMD_SECT_DONATE} 数量', '捐灵石入宗门基金'), (CMD_SECT_UP, '宗主升级宗门（费用取基金）'), (CMD_SALARY, '每日宗门俸禄（等级×1200，宗主×2）'), (CMD_SECT_SECRET, '宗门秘境（3 级解锁，系数随等级）'), (f'{CMD_SECT_WAR} @对方成员', '宗门挑战（宗门积分战）'), (f'{CMD_SECT_SHOP} / {CMD_SECT_EXCHANGE} 商品 数量', '贡献度兑换')]}, {'title': '炼丹锻造', 'lines': [(CMD_RECIPES, '开放配方（简要）'), ('#丹药配方', '全量丹方总览（出图）'), ('#符道配方', '符方总览；符师可用 #制作符箓 制作'), (f'{CMD_CRAFT} 丹药名 数量', '炼丹'), (CMD_ALCHEMY_LV, '炼丹等级'), ('#丹药效果', '当前生效丹药 buff'), (CMD_FORGE_RECIPES, '锻造图纸'), (f'{CMD_FORGE} 装备名', '锻造（炼器经验制）'), (f'{CMD_IMPERIAL} 帝兵名', '帝兵认主（加成翻倍，不可转让）'), (CMD_IMPERIAL_MY, '查看已认主帝兵')]}, {'title': '交易社交', 'lines': [(f'{CMD_PAY} @道友 数量', '转账（5% 手续费）'), (f'{CMD_LIST_ITEM} 物品 数量 价格', '上架拍卖行'), (f'{CMD_MARKET} 页码', '拍卖行浏览'), (f'{CMD_BUY_LOT} 单号', '竞拍购买'), (f'{CMD_DELIST} 单号 / {CMD_MY_LOTS}', '下架 / 我的挂单'), (f'{CMD_STALL} [类别]', '冲水堂：玩家直购挂单（装备/丹药/…）'), (f'{CMD_STALL_SELL} 物品*单价*数量', '上架到冲水堂'), (f'{CMD_STALL_BUY} 序号*数量 / {CMD_STALL_OFF} 序号', '选购 / 下架自己的挂单'), (f'{CMD_WANTED} [类别]', '聚宝堂：委托悬赏（发布需求，他人接单）'), (f'{CMD_WANTED_POST} 物品*数量*赏金', '发布委托（赏金托管）'), (f'{CMD_WANTED_TAKE} 序号 / {CMD_WANTED_CANCEL} 序号', '接单交付 / 撤销自己的委托'), (CMD_RANK, '修为与灵石排行'), ('#天榜 / #灵榜 / #至尊榜 / #封神榜', '全服修为、灵石与凡人/仙人战力榜'), ('#完美世界榜 / #遮天榜', '仙古战力榜与人体秘境战力榜'), ('#神魄榜 / #魔道榜', '全服神魄段数与魔道值榜'), ('#强化榜 / #洗根榜', '仅统计旧版档案已保存相应加成或洗根次数的道友'), (f'{CMD_BISHI} @道友 / {CMD_DUEL_RANK}', '友谊比试（无战损，胜+3 平+1）与积分榜')]}, {'title': '群运营', 'lines': [(CMD_GROUP_PUSH_JOIN, '群主订阅本群推送'), (f'{CMD_GROUP_PUSH_CATEGORIES} 时代 每日 拍卖 活动', '设置本群推送类别；每日提醒 00:05，其它按事件触发'), (CMD_GROUP_PUSH_LEAVE, '停止本群主动推送'), (f'{CMD_GROUP_GRANT} @玩家 道具名 数量', '仅群主或机器人主人可创建待领取发放单'), (f'{CMD_CLAIM_GRANT} 单号 / {CMD_GROUP_CONFIRM_GRANT} 单号', '私聊申请与领取；必要时目标账号在原群确认')]}, {'title': '仙宠功法', 'lines': [(f'{CMD_PET_GET} 名字 / {CMD_PET_MY}', '领取 / 查看仙宠'), (f'{CMD_PET_FEED} 灵石 / {CMD_PET_FREE}', '喂养 / 放生'), (f'{CMD_PET_DUEL} @道友 / {CMD_PET_RANK}', '宠物对战（+3 成长）与仙宠榜'), (CMD_PET_ADV, '进阶仙宠（品级觉醒暴击）'), (f'{CMD_GONGFA_LEARN} 功法名', '学习功法（提升闭关效率）'), (CMD_GONGFA_MY, '已学功法')]}, {'title': '元神与精神宇宙', 'lines': [(CMD_YS_PANEL, '元神境界 / 强度 / 心神 / 已学法门（别名 #元神）'), (CMD_YS_CONSOLIDATE, '凝练元神（首次 150 万，之后 1500 万×次数）'), (CMD_YS_PILL, '服食天药：元神与上限同增'), (CMD_YS_UNIVERSE, '精神宇宙：9 处位面 / 28 层'), (f'{CMD_YS_ENTER} 位面名', '神游入场（10 心神 + 位面元神）'), (CMD_YS_OBSERVE, '观想：本层异象三选一'), (f'{CMD_YS_CHOOSE} 1|2|3', '镇守心神 / 搜寻机缘 / 参悟道痕'), (CMD_YS_DEEP, '深入：守关元神战'), (CMD_YS_BACK, '归位：保留收获（战败按层折损）'), (CMD_YS_STATUS, '神识云游状态'), (f'{CMD_YS_INNER} [次数]', '内景地修炼：消耗元神换修为/血气'), ('以X修炼元神 / 以X淬炼元神', '恢复元神 / 提升元神上限'), ('以X元神爆发 / 以X元神护体', '5 分钟增伤 / 30 分钟减伤')]}, {'title': '花粉进化路', 'lines': [(CMD_FL_START, '开启第三轨（练气/炼体双轨各达第 16 境，赠花粉×3）'), (CMD_FL_PANEL, '花粉面板：境界/积淀/隐患/污染/道则/渡劫/祖种（别名 #花粉进化路）'), (CMD_FL_LEVELS, '二十五境进化表与各境媒介品阶'), (f'{CMD_FL_PLANE} 位面名', '三级圣墟位面：小阴间 11 / 大阴间 13 / 阳间 17 境上限'), (CMD_FL_SENSE, '每日一次：产进化媒介、净化花露、异果与祖种石罐，积淀 +8'), (f'{CMD_FL_EVOLVE} [媒介名]', '消耗修为/血气与媒介进化；失败损三成，异变累积始祖污染'), (f'{CMD_FL_FRUIT} [异果名]', '服异果换进化积淀，附带隐患/污染/根基损伤'), (CMD_FL_PURIFY, '消耗净化花露/本源圣药洗隐患与污染，清零额外 +50 积淀'), (f'{CMD_FL_RESHAPE} [材料名]', '修复进化根基损伤，满 100 时禁止进化'), (CMD_FL_WUDAO, '每日 3 次悟道，道则圆满方可进化/渡劫'), (CMD_FL_SEED_WUDAO, '祖种共鸣三倍道韵，每轮 3 次（需祖种 + 石罐）'), (CMD_FL_BREED, '祖种孕育 8 小时得超级异果，之后沉寂 24 小时（别名 #祖种孕育）'), (CMD_FL_SUPER, '领取超级异果：修为血气大涨、补满道则、根基与污染清零'), (CMD_FL_TRIB, '逐阶段雷劫，全过方成；失败有下次成功率保护'), (CMD_FL_EXTREME, '极尽蜕变：消耗积淀换成功率/悟道/等效权柄')]}, {'title': '岁云灵根', 'lines': [(CMD_SY_SEEK, '觉醒前入口：1 小时一次、3% 得唯一造化【岁云的残念】'), (CMD_SY_AWAKE, '消耗残念承接月华之体（别名 #使用/#服用/#炼化岁云的残念）'), (CMD_SY_PANEL, '岁云大面板：阶段/月华/本源/岁云之力/套装/封印（别名 #我的岁云）'), (CMD_SY_STAGES, '五阶境界门槛与悟道/减伤/物品倍率/本源上限表'), (CMD_SY_WITNESS, '补领阶段馈赠（霜月套 / 岁云套），幂等不重复'), (CMD_SY_CULTIVATE, '24 小时一次：月华值 +2000~5000'), (f'{CMD_SY_YEARS} [祈愿 X|材料名]', '1 小时一次：产材料或祈愿九秘/单字秘/十凶宝术'), (CMD_SY_LOTUS, '月华养器：每累计 1 点炼化月华，三维各 +20 万'), (f'{CMD_SY_REFINE} [玩家|天骄|灾厄|魔主|邪祟]', '24 小时禁术调息，炼化本源得月华'), (CMD_SY_SOUL, '五阶锁魂：下次炼化必成并搜魂得修为'), (f'{CMD_SY_REDEEM} [解放]', '100 月华复原本源 / 200 月华解放，清渡劫反噬'), (f'{CMD_SY_CREATE} 物品名', '三阶起 10 点岁云之力造 1 件（唯一/专属不可造）'), (f'{CMD_SY_CHANGE} 称号|道韵|命格 名称', '三阶起耗 5/10/20 点岁云之力改写'), (f'{CMD_SY_GRANT} @目标', '五阶赐月华传承，全服 3 席，赠三道战技'), (CMD_SY_FISH, '五阶耗 3 点岁云之力垂钓鱼王'), (CMD_SY_DUNGEON, '五阶免门票探索岁云殿堂'), (f'{CMD_SY_ADDICT} [组数]', '五阶沉迷仙境 1~12 组（每组 10 轮），免钥匙灵石'), (CMD_SY_SHOP, '剑宫商店 22 条名录（别名 #剑宫商店）'), (f'{CMD_SY_BUY} 物品名 [数量]', '宫主兑换，源石价 ÷100 折算灵石'), (CMD_SY_AUTHORITY, '无上天阙枝十三权柄与 9 道封印进度（别名 #无上天阙枝）'), (f'{CMD_SY_UNSEAL} 权柄名', '上交供物解封九印之一'), (f'{CMD_SY_DREAM} 至宝名 权柄名', '24 小时借来一次权柄，战斗增伤 +50%'), (CMD_SY_SWORD, '大地封印：24 小时首击三倍（增伤 +30%）'), (CMD_SY_DESCENT, '九印齐解：24 小时岁云剑雨（增伤 +90%）'), (f'{CMD_SY_ROOT} @目标', '海洋封印：48 小时修复本源、清道伤'), (f'{CMD_SY_PRAY} @目标', '七夜封印：耗 500 万修为，下一场渡劫承伤减半'), (f'{CMD_SY_SKILL} 功法名', '无极封印：功法百分百领悟'), (f'{CMD_SY_GENESIS} 武器|防具|法宝 名称', '创世封印：供物铸器，三维 +500%')]}, {'title': '证道与道伤', 'lines': [(CMD_DZ_PANEL, '道伤大面板：三层惩罚 / 帝号 / 天心印记（别名 #道伤）'), (CMD_DZ_RULES, '道伤累积、自然恢复、硬门槛与全部祛伤途径'), (CMD_DZ_RESHAPE, '5 枚五行本源 + 50 万灵石，道伤 -1'), (CMD_DZ_REPAIR, '八门疗伤功法取最强效率，一次性归零'), (CMD_DZ_PROVE, '准帝九重天证道成帝：三路线 + 9 波雷劫 + 7 古帝'), (CMD_BREAK_KING, '独立路线破王帝劫：30 道枷锁、界海历练 10 次、合道与生命本源门槛'), (f'{CMD_BREAK_KING_REVIVE} 功法名', '破王帝劫濒死时手动选择已掌握的复活功法'), (CMD_DZ_USE_SUPREME, '消耗无上神物，修复一处帝劫道果瑕疵并解除 24 小时冷却'), (CMD_DZ_REPROVE, '路尽级仙帝跌落重证：清修为血气、复归峰值境界'), (CMD_DZ_CHARGE, '仙古冲关：消耗修为血气冲 1 境'), (CMD_MIJING_GUARD, '荒古圣体四极护道：@正在冲关的玩家，护道人消耗修为/血气各 2000 万'), (CMD_DZ_CHARGE_EXTREME, '极境冲关：三种太古遗种真血 + 血气 100 万，冲 2 境'), (f'{CMD_DZ_GUARD} @目标', '为道友立 1 小时护道法阵（帝路断绝的破局口）'), (CMD_DZ_UNGUARD, '撤去自己/目标的护道法阵'), (CMD_DZ_HEART, '天心印记归属、帝榜与护道窗口')]}, {'title': '至尊线', 'lines': [(CMD_SP_PANEL, '至尊大面板：阶段/至尊骨/宝术/仙骨/重瞳/共鸣/试炼进度'), (CMD_SP_RULES, '阶段进阶、试炼、宝术合成、支线与渡劫减伤规则'), (CMD_SP_INHERIT, '耗【至尊骨】×1 承接「天生至尊」灵根（本移植入口）'), (CMD_SP_CHOP, '开「失骨涅槃」9 胜试炼并得【至尊骨】（阶段 2 自动转舍骨入血）'), (CMD_SP_CHOP_NIRVANA, '斩骨涅槃：恒走斩骨线，不被阶段 2 复用'), (CMD_SP_ULTIMATE, '开「血肉铭骨」4 胜试炼并得【涅槃至尊骨】'), (CMD_SP_TRIAL, '打一场试炼战，败不损胜场、无 CD；达标换灵根进阶'), (CMD_SP_LEARN, '耗【至尊骨】参悟《上苍之手》'), (CMD_SP_LEARN_NIRVANA, '耗【涅槃至尊骨】参悟《轮回宝术》；两术齐自动得《轮回天罚》'), (CMD_SP_IMMORTAL, '仙王残魂×3 + 世界石×1 + 五行涅槃法 + 本源满值，孕育仙骨'), (CMD_SP_PUPIL, '第 6 境 + 重瞳本源×1，开启重瞳'), (CMD_SP_MERGE, '阶段≥2 + 重瞳 + 仙骨 → 瞳照上苍·不朽轮回')]}, {'title': '本命法宝', 'lines': [(CMD_BM_HELP, '本命帮助全文（发这一条看全部指令）'), (CMD_BM_PANEL, '三器面板：品质 / 淬炼 / 魂魄 / 器灵 / 共鸣（别名 #我的本命）'), (CMD_BM_RULES, '炼化→淬炼→升华→镶嵌→器灵→共鸣完整规则'), (CMD_BM_MATS, '20 件材料名录与获取途径'), (f'{CMD_BM_REFINE_W} / 护具 / 法宝', '炼化三器：无消耗无 CD，感应满 1000 必成'), (f'{CMD_BM_QUENCH_W}|护具|法宝 材料名 *N', '淬炼：最多 10 件一批，攒淬炼值涨三维（五种异象）'), (f'{CMD_BM_ASCEND_W}|护具|法宝', '升华：淬炼值达门槛 100% 进阶，末两档需魂魄圆满'), (f'{CMD_BM_REPAIR_W} / #修复护具 / #温养法宝 材料名', '回耐久、涨器灵契合与心情'), ('#剑魂/剑魄/护灵核心/护灵辅魂/宝灵灵韵/宝灵灵纹镶嵌 材料名', '六类槽：核心 3 格、辅材 7 格，同名唯一'), (CMD_BM_EMBED_ALL, '一键镶嵌全六槽；另有 #一键剑魂镶嵌 等 9 种定向写法'), ('#召唤剑灵/护灵/宝灵 → #剑灵命名 → #剑灵性别', '魂魄圆满后唤醒器灵，性别觉醒给实数加成'), (f'{CMD_BM_TEMPER_BASE} / #磨合剑灵/护灵/宝灵', '涨契合度（7 阶段），心情影响事件权重'), ('#剑境共鸣 / #护境共鸣 / #宝境共鸣', '契合≥100 触发 1 小时临时三维 + 战斗乘区'), (f'{CMD_BM_SHEATH_ON} / {CMD_BM_SHEATH_OFF}', '武器形态可逆切换：攻 ×0.4 ⇄ ×2.5、防 ×1.6 ⇄ ×0.625'), (f'{CMD_BM_ULT_W}|#玄铁精炼|#法则滋养 *N', '终极强化：成功率随品质/成功次数衰减，失败攒残响'), (f'{CMD_BM_BATTLE} 剑灵|护灵|宝灵', '6 回合器灵对战，胜利随机得 1 件材料')]}, {'title': '先天至宝', 'lines': [(f'{CMD_XT_CATALOG} [名]', f'{len(xt_mod.CATALOG)} 件至宝图鉴 / 单件详情（别名 #先天至宝图鉴）'), (CMD_XT_PANEL, '执掌状态：被动 / 纳戒 / 冷却 / 蓄势 / 全服敕令'), (CMD_XT_HELP, '先天至宝全部指令一览'), (CMD_XT_RULES, '唯一归属 / CD / 蓄势窗口 / 永恒仙图合成规则'), (f'{CMD_REV_BOARD} / {CMD_XB_OPEN} / #夺宝', '位面大事件到达精确坐标后参加 24 小时择主之争；完成三项试炼并立道心'), (f'{CMD_XB_T1} 难度 / {CMD_XB_T2} 答案 / {CMD_XB_T3} 材料*数量 / {CMD_XB_T4}', '四种择主试炼任选三种，每种仅一次'), (f'{CMD_XB_VOW} 道心 / {CMD_XB_BOARD}', '提交道心并查看公开评分；冠军本体、亚季军七日投影'), (f'{CMD_XT_CLAIM} 名', '30 枚先天道痕 + 第 13 境的单人守护灵挑战备用入口'), (f'{CMD_XT_EQUIP} 名', '切换执掌（一人同时只 1 件）'), (f'{CMD_XT_TRANSFER} @人 名', '全服归属移交，CD / 蓄势一并迁移'), (f'{CMD_XT_COPY}|{CMD_XT_EVOLVE}|{CMD_XT_TRANSFORM} 物品*数', '混沌珠三权柄：复制 / 演化 / 变幻'), (f'{CMD_XT_TAIJI} 阴|阳 / {CMD_XT_REVERSE}', '太极图：反击 ⇄ 吸血 / 首死转生'), (f'{CMD_XT_PANGU} / {CMD_XT_ZHUXIAN} / {CMD_XT_DONGHUANG}', '三大蓄势权柄：6 小时内战斗生效'), (f'{CMD_XT_LANDSCAPE} 灵界裂缝|副本 / {CMD_XT_LANDSCAPE_HARVEST}', '山河投影 6 小时，显式领取修为与灵石'), (f'{CMD_XT_DECREE} 修炼|历练 / {CMD_XT_BORROW}', '人皇敕令全服 24h；每人可借 1200 分钟闭关收益'), (f'{CMD_XT_CUT_TIME} / {CMD_XT_GUARD} / {CMD_XT_REINC}', '截断岁月 / 玄黄护道 / 执掌轮回'), (f'{CMD_XT_SHIP_INVITE} @人 / {CMD_XT_SHIP_ACCEPT} / {CMD_XT_SHIP_PANEL}', '虚天舟乘员（≤3 人）'), (f'{CMD_XT_TAICHU}|{CMD_XT_WULIANG}|{CMD_XT_STAR}|{CMD_XT_DINGHAI}', '九宝蓄势：首击 / 减伤 / 护盾 / 反噬'), (f'{CMD_XT_SPRING} / {CMD_XT_FURNACE} / {CMD_XT_BODHI}', '回春祛道伤 / 开炉增炼丹 / 菩提顿悟'), (f'{CMD_XT_CAUSALITY} / {CMD_XT_TEMPER}', '燃灯解因消因果债 / 淬神涨元神上限'), (f'{CMD_XT_ETERNAL} / {CMD_XT_HISTORY} / {CMD_XT_REWRITE} 编号', '九宝合成永恒仙图 / 古史改写')]}, {'title': '大道炼器', 'lines': [(CMD_DT_HELP, '大道炼器全部指令一览'), (CMD_DT_RULES, '五阶段世界年 / 镇守 / 器劫 / 本源 / 改命规则'), (CMD_DT_MATS, '四种文明燃料目标与获取途径'), (f'{CMD_DT_FORGE} / {CMD_DT_OPEN} 名', '熔炉进度 / 炼器师立全服唯一大道炉'), (f'{CMD_DT_FUEL} 材料*数 / {CMD_DT_GUARD}', '献祭四种燃料点炉 / 前四阶段各留道痕（需 3 人）'), (CMD_DT_TRIB, '第五阶段打自身镜像，失败无惩罚、可无限重试'), (f'{CMD_DT_MY}（别名 {CMD_DT_MY_ALIAS}）', '领取成器 + 完整度 / 权柄 / 文明本源面板'), (f'{CMD_DT_RENAME} 名 / {CMD_DT_DECREE} 生死|命运|万法|世界', '改器名 / 定战斗开场权柄'), (f'{CMD_DT_REPAIR} 本体|生死|…', '耗四种燃料补残缺权柄，完整度 +20'), (f'{CMD_DT_LIFE} / {CMD_DT_FATE} 名 / {CMD_DT_APT} 十级天资', '三大改命（耗 6/3/3 本源，改他人需 60 秒同意）'), (CMD_DT_ACCEPT, '被改命者在 60 秒内确认邀请'), (f'{CMD_DT_TECH} 名 类型 / {CMD_DT_WORLD} 名', '耗 8/12 本源，每件至宝各一次')]}, {'title': '锻炉 · 锻造深层', 'lines': [(CMD_FURN_HELP, '锻炉全部指令一览'), (CMD_FURN_RULES, '时序 / 系数 / 完美窗口 / shortcut 说明'), (CMD_FURN_MATS, '可投炉的九维材料一览'), (CMD_FURN_EVAL, '建档：随机天赋 80~119 + 隐藏灵根，赠凡铁炉/凡火'), (f'{CMD_FURN_SHOW_FURNACE} / {CMD_FURN_INSTALL} 炉名', '七阶炉表 / 安装炉阶（需拥有炉道具）'), (f'{CMD_FURN_SHOW_FIRE} / {CMD_FURN_LIGHT_FIRE} 火种名', '六品火种 / 点燃炉火（温养提速）'), (f'{CMD_FURN_SHOW_GONGFA} / {CMD_FURN_LEARN_GONGFA} 功法名', '五部炼器功法 / 修炼（换功法熟练度归零）'), (f'{CMD_FURN_MELT} 材料名*数量 / {CMD_FURN_START}', '投料（容量=炉容纳量+职业等级/2） / 启动温养'), (f'{CMD_FURN_OPEN} / {CMD_FURN_ONECLICK} / {CMD_FURN_PERFECT}', '常规出炉 / 时光令一键 / 时光令+造化本源强制完美'), (f'{CMD_FURN_PANEL} / {CMD_FURN_CLEAR} / {CMD_FURN_CLEAR_ALL}', '炉内明细与完美窗口 / 清炉 / 管理员全服清炉'), (f'{CMD_FURN_NAME} 原名*新名 / {CMD_FURN_BOARD}', '8 字赋名刻谱（一件一次） / 全服 Top20 神兵榜'), (f'{CMD_FURN_RECIPE} / {CMD_FURN_SYNTH} 数量', '参悟时光令配方 / 合成时光令'), ('⚠️ #大道权柄 开铸', '需混沌炉或造化仙炉 + 道火 + 无上炼器道熟练度 100')]}, {'title': '星阁 · 竞价拍卖', 'lines': [(f'{CMD_XG_HELP} / {CMD_XG_RULES}', '全部指令 / 数值口径（无手续费、无撤拍）'), (f'{CMD_XG_LIST} 物品名*起拍价*数量', '寄售（24h CD、全服仅 1 场、私密产物禁售）'), (f'{CMD_XG_SHOW} / {CMD_XG_BID} 金额', '看玩家外场 / 出价（留空自动 +10%）'), (f'{CMD_XG_HALL} / {CMD_XG_OFFICIAL_BID} 金额', '官方星阁拍品（灵石） / 出价'), (f'{CMD_XG_OPEN} / {CMD_XG_CANCEL} / {CMD_XG_CLOSE}', '管理员：开启 / 取消本群 / 全服关闭'), (CMD_XG_VERIFY, '1200 万源石验资，扣 500 万买断永久内场身份'), (f'{CMD_XG_INNER_HALL} / {CMD_XG_INNER_SHOW}', '星阁内场拍品（源石）'), (f'{CMD_XG_INNER_BID} 金额', '内场出价（别名 #内场竞价，NPC 有概率抬价）'), (f'{CMD_XG_INNER_OPEN} / {CMD_XG_INNER_CANCEL} / {CMD_XG_INNER_CLOSE}', '管理员：内场三开关'), ('⚠️ 2 分钟无人加价即成交', '本移植无 cron，结算挂在每个星阁指令入口惰性执行')]}, {'title': '诡异大祭 · 厄土高原', 'lines': [(f'{CMD_SS_HELP} / {CMD_SS_RULES}', '全部指令 / 纪年、门槛、回滚完整口径'), (f'{CMD_SS_STATUS} / {CMD_SS_ANCESTOR} / {CMD_SS_SLASH}', '祭礼纪年 / 始祖本源 / 个人天意一刀'), (f'{CMD_SS_FIGHT_SMALL} / {CMD_SS_FIGHT_BIG}', '镜像迎战（别名 #迎战厄土高原，5 分钟 CD）'), (f'{CMD_SS_OPEN_SMALL} / {CMD_SS_OPEN_BIG}', '管理员：强制开启小祭 / 大祭'), (f'{CMD_SS_CLOSE_SMALL} / {CMD_SS_CLOSE_BIG} / {CMD_SS_SETTLE}', '管理员：关闭 / 结算祭礼'), (f'{CMD_SS_RANK} / {CMD_SS_PLANES} / {CMD_SS_YONGJI}', '贡献榜 / 界门毁灭状态 / 永寂名单（只读）'), (CMD_SS_REPAIR_ALL, '管理员：修复全部界门 + 清空永寂名单'), (CMD_SS_RESTORE, '管理员：唯一解除高原永久覆灭、重置祭礼纪年'), ('⚠️ 位面后果不可逆', '大祭守界失败会永久封闭 2 处界门，靠上面两条回滚')]}, {'title': '组队迎战帝尊 · 团本', 'lines': [(f'{CMD_TB_HELP} / {CMD_TB_RULES}', '全部指令 / 门槛、CD、二阶段、回滚完整口径'), (f'{CMD_TB_CREATE} / {CMD_TB_JOIN} 队伍码', '建帝尊队（权柄 16 档）/ 入队（5 人上限）'), (CMD_TB_START, '队长开战：多人回合 + 者字秘复活 + 伤害榜 + 战报'), (f'{CMD_TB_LEAVE} / {CMD_TR_DISMISS} / {CMD_TR_INFO}', '退队 / 解散 / 复用 B7 队伍面板（两类队伍通用）'), (f'{CMD_TB_STATUS} / {CMD_TB_SYSTEM}', '个人权柄沉眠 / 全服开关与留痕'), (f'{CMD_TB_DPS} [队伍码] / {CMD_TB_LOG}', 'DPS 占比榜（补原版缺失账本）/ 最近 10 场战报'), (f'{CMD_TB_MOJUN} / {CMD_TB_SETTLE}*N / {CMD_TB_LOOT}', '魔君周额度 / 批量结算（N ≤ 999）/ 41 组奖励池'), (f'{CMD_TB_ENABLE} / {CMD_TB_DISABLE} / {CMD_TB_RESET_CD} / {CMD_TB_SHUTDOWN}', '管理员：系统开关 / 重置全服 CD / 关闭所有讨伐'), (f'{CMD_TB_AWAKEN} reclaim|confront / {CMD_TB_REVIVE}', '管理员：切感知 / 复苏帝尊（回滚永久击杀）'), ('⚠️ 帝尊无奖励不占 CD', '普通团本仍走 #创建讨伐队伍 / #讨伐出手；跨服三指令不做')]}, {'title': '若陀龙王 · 竞价团', 'lines': [(f'{CMD_DR_HELP} / {CMD_DR_RULES} / {CMD_DR_SYSTEM}', '全部指令 / 完整规则口径 / 全服开关与管理员留痕'), (f'{CMD_DR_LIST} / {CMD_DR_JOIN} 编号 / {CMD_DR_LEAVE}', '列团本 / 入团（5 人上限）/ 退团（每团一次机会）'), (f'{CMD_DR_FIGHT} / {CMD_DR_STATUS} / {CMD_DR_RANK}', '单挑镜像幻影折算共享血条 / 攻防打码面板 / 伤害榜前 20'), (f'{CMD_DR_LOOT} / {CMD_DR_BID} 编号*价格 / {CMD_DR_ASSIGN} 编号', '5 件掉落 / 加价 ≥30%（填 1 自动）/ 团长分配并平分灵石'), (f'{CMD_DR_OPEN} / {CMD_DR_CLOSE}', '管理员：唤醒新团本（建团即抽定掉落）/ 清空全部并重置退团锁'), ('⚠️ 与帝尊团本不互通', '本团各自单挑 + 竞价；掉落池是 GroupBoss.json 36 条；终结者得起死回生丹 ×5')]}, {'title': '复活地球 · 平行开局', 'lines': [(f'{CMD_RV} / {CMD_RV_ALIAS}', '单入口：空格后接子命令，空参 = 状态；别名等价状态'), (f'{CMD_RV_SUB_ENTER} 确认 / {CMD_RV_SUB_ABANDON} 确认', '二次确认入界（存主线快照）/ 移植补位：随时放弃并恢复快照'), (f'{CMD_RV_SUB_HELP} / {CMD_RV_SUB_RULES} / {CMD_RV_SUB_SETTLE}', '全部子命令 / 完整规则与三处移植差异 / 手动结算到期行动'), (f'{CMD_RV_SUB_TOWER} / {CMD_RV_SUB_OBSERVE} 规章|读数|名册 / {CMD_RV_SUB_CHOOSE} 选项 确认', '第一幕塔监狱：线索永久保留，观察会触发死亡重塑'), ('#复活地球 交谈 / 推演 / 候时', '狱友事件 → 协作 → 粗校窗口（失败率 25%）→ 精校（5%）'), (f'{CMD_RV_SUB_ESCAPE} 确认', '越狱必经死亡重塑；成功后抵达空间站并领 120 积分安置费'), (f'{CMD_RV_SUB_STATION} / {CMD_RV_SUB_WORK} 岗位 轮数 确认 / {CMD_RV_SUB_CONTRACT}', '第二幕空间站：3 岗位 / 1~10 轮连续工作 / 2 种委托'), (f'{CMD_RV_SUB_STUDY} / #复活地球 修炼 / {CMD_RV_SUB_BREAK}', '研读功法 / 修为积累 / 独立六境（结婴 65% 死亡风险）'), (f'{CMD_RV_SUB_CRAFT} / 蕴养 / {CMD_RV_SUB_PREP}', '6 配方与 3 设施 / 筑基五行 / 只读筹备汇总'), (f'{CMD_RV_SUB_EXPEDITION} 目标 确认 / {CMD_RV_SUB_FIELD} / {CMD_RV_SUB_SIGNAL} 信号 确认', '第三幕地表：8 目标 / 应对深入撤离 / 四类信号先取证再处置'), (f'{CMD_RV_SUB_ARCHIVE} / {CMD_RV_SUB_CHRONICLE} / 履历 / 死亡记录', '永久档案（死亡保留）/ 只读复盘 / 本世关键选择'), (f'{CMD_RV_SUB_CRISIS} / 参与危机 / 公议 / {CMD_RV_SUB_PERMIT} / 透支', '单人公共危机 3 段 / 配给居住接应资格 / 债务与清退审查'), (f'{CMD_RV_SUB_PATH} 化凡|信仰 / 立愿 / {CMD_RV_SUB_ASCEND} 确认', '化神分路 → 化神 + 离界坐标 + 接引装置 + 无欠款 → 飞升（只升不降）')]}, {'title': '剑与魔法 · 艾瑟兰', 'lines': [(f'{CMD_SM} / {CMD_SM_HELP_ALIAS} / {CMD_SM_DRAW}', '单入口（空参=状态）/ 无空格帮助 / 抽取双天赋快捷指令'), (f'{CMD_SM_SUB_ENTER} 确认 / {CMD_SM_SUB_ABANDON} 确认', '二次确认入界（存主线快照）/ 移植补位：放弃并恢复快照'), (f'{CMD_SM_SUB_HELP} / {CMD_SM_SUB_RULES} / {CMD_SM_SUB_LORE}', '全部子命令 / 完整规则与移植差异 / 世界观母本浓缩'), (f'{CMD_SM_SUB_DRAW} / {CMD_SM_SUB_JOB} 职业 / {CMD_SM_SUB_TRAITS}', '8 天赋加权 8 选 2（仅一次）→ 剑士|魔法师|僧侣|游侠 → 主熟练度 5'), (f'{CMD_SM_SUB_TRAIN} / {CMD_SM_SUB_WORK} / {CMD_SM_SUB_REST} / {CMD_SM_SUB_FORGE}', '4 熟练度 / 帮工 15 铜币 / 休养解重伤 / 古代晶片×4 造职业武装'), (f'{CMD_SM_SUB_SHOP} / {CMD_SM_SUB_BUY} / {CMD_SM_SUB_STORE} / {CMD_SM_SUB_USE} / {CMD_SM_SUB_BAG}', '3 件有价商品 / 存取出 / 疗伤药魔力药 / 12 格背包上限'), (f'{CMD_SM_SUB_MAP} / {CMD_SM_SUB_EXPLORE} 地区 / {CMD_SM_SUB_CHOOSE} 选项 / {CMD_SM_SUB_RETREAT}', '六地区真实时间计时冒险，探索→抉择分段结算，可 3 分钟撤回'), (f'{CMD_SM_SUB_BAG} / {CMD_SM_SUB_LORE_VIEW} / {CMD_SM_SUB_REVIEW} / {CMD_SM_SUB_STATUS} / {CMD_SM_SUB_SETTLE}', '只读面板与履历；结算 = 手动推进到期行动（无 cron）'), (f'{CMD_SM_SUB_ASCEND} 确认', '六地区 + 终局 + 武装 + Lv8 → 39 境（只升不降）、灵石 ×100、命格 +2、信物入纳戒'), ('#我 / #我的练气 / #背包', '原版通用别名：平行开局进行中自动路由到本局状态 / 异界背包，否则回主线状态 / 纳戒'), ('#我的纳戒 / #纳戒', 'E2 进行中被劫持为异界背包；其余情况仍是主线纳戒')]}, {'title': '超级管理员', 'lines': [(f'{CMD_AD_RELIEVE} @道友', '解除进行中的行动（原版语义是结算行动，不是解封封禁）'), (f'{CMD_AD_RELIEVE_ALL} / {CMD_AD_RELIEVE_FS}', '全服结算所有行动 / 全服清空法身行动'), (f'{CMD_AD_REBIRTH} @道友', '送入轮回（立即转世：境界归 1、灵石折半）'), (f'{CMD_AD_KNOCK} @道友', '打落凡间（位面位置回凡间，不是境界打落）'), (f'{CMD_AD_JAIL} @道友 分钟', '打入天牢（限时封禁，期满自动赦免）'), (f'{CMD_AD_HELL} @道友 确认', '打入地狱 = 彻底删档，必须二次确认'), (f'{CMD_AD_LEVEL} @道友 级', '补发副职业等级（原版 occupation_level，不是境界）'), (f'{CMD_AD_DIVORCE} @道友', '拆散道侣（双向清 daolv）'), (f'{CMD_AD_INVITE} 档位 @道友', '拉新奖励档 1-4（原版定灵仙符为幽灵物品，替换为锁灵仙符）'), (f'{CMD_AD_EPOCH} 数量 @道友', '发放纪元积累（封顶写入）'), (f'{CMD_AD_WENXIAN} @道友', '强制激活问仙令（补齐线索 + 探索步数）'), (f'{CMD_AD_CLEAR_EXCHANGE}', '清除冲水堂：星阁挂单全部原物退还'), (f'{CMD_AD_DISSOLVE} 宗门名', '解散宗门并清空成员宗门字段'), (f'{CMD_AD_WIPE_ITEM} 物品名 / {CMD_AD_SWAP_ITEM} 旧名 新名', '全服纳戒抹除 / 全服替换物品'), (f'{CMD_AD_NAJIE_FIX} 预览', '全服纳戒字段修复（删非法数量，未知物品仅报告）'), (f'{CMD_AD_PUSH_ADD} 群号 / {CMD_AD_PUSH_DEL} 群号 / {CMD_AD_PUSH_VIEW} / {CMD_AD_NOTIFY}', '公告群名单维护（不是发消息）'), (f'{CMD_AD_MASTER} @道友', '任免修仙管理员（仅机器人管理员可执）'), (f'{CMD_AD_LOG}', '最近 60 条管理操作日志'), (f'{CMD_AD_DIFFICULTY} 简单|普通|困难', '诸天往生难度：寿元是否流逝 / 耗尽是否强制轮回'), (f'{CMD_AD_INIT} → {CMD_AD_INIT_OK} 确认码', '诸天初始化：60 秒二次确认 + 自动备份 + 清空全服数据')]}, {'title': '时间线权柄 · 因果债', 'lines': [(f'{CMD_WL} / {CMD_WL_ALIAS} / {CMD_WL_ALIAS2}', '面板：权柄档位 / 因果债四档 / 封锁剩余 / 六条古史线 / 最近古史'), (f'{CMD_WL_TAKE} 类别*物品名', '把「别的时间线里你曾拥有的东西」提前取出（须先真的拥有它作锚点）'), (f'{CMD_WL_TAKE_OK} 1,3 / {CMD_WL_TAKE_NO}', '10 分钟内确认；42 档只能取 1 条线且线号不可见'), (f'{CMD_WL_REDUCE} N / {CMD_WL_REDUCE_ALIAS} N', '花纪元积累降债：倍率 1.5 / 3 / 5 / 免费，按权柄档位提升'), (f'{CMD_WL_STRIKE} 类型*名称 @道友', '改写他人既定事实；类型 证道/创道/造化/功法/物品/至宝/关系'), (f'{CMD_WL_REBUILD} @道友', '救回形神俱灭者（血气恢复 20%），施术者债 +60'), (f'{CMD_WL_RETRY}', '补结算挂起的众生代偿（同一事件不二次受罚）'), ('⚠️ 债过 200 → 因果雷劫', '20 道 ×血量上限 120% = 必死，道伤 +2，支取封锁 12 小时（每次再叠 5 小时）'), ('⚠️ 债 ≥300 → 众生代偿', '道侣/师父/弟子/同宗门分摊伤害与道伤；不在场者挂起')]}, {'title': '超维造物 · 超维之力', 'lines': [(CMD_SD, '面板：力量点数 / 产出速率 / 消耗 / 全部权柄入口（未觉醒显示前置）'), (CMD_SD_REFINE, '觉醒：权柄 ≥48 档 + 已开辟小世界，炼化 480 分钟真实时间'), ('觉醒奖励', '三功法 + 神慧者灵根 + 无演无尽天资 + 小世界升华为超维星界'), (f'{CMD_SD_CREATE} 物品名', '造一件稀有度 <8 的物品（每次一件，耗 5 点）'), (CMD_SD_REPAIR, '修复全服破碎位面与每人档内的毁灭记录（耗 5 点）'), (CMD_SD_EVENT, '强行推演一场域外灾劫（耗 5 点）'), (f'{CMD_SD_ERA} 时代名', '神话 / 太古 / 天命 / 末法 / 绝灵（耗 5 点）'), (f'{CMD_SD_FATE} 命格名 [@道友]', '命格整条快照替换（耗 5 点，可改写他人）'), (f'{CMD_SD_APT} 天资名 [@道友]', '十级天资表，三维乘区同源（耗 5 点）'), (f'{CMD_SD_LG} 灵根名 [@道友]', '拒绝唯一灵根 / 不可随机获取（岁云一脉）')]}, {'title': '场域圣墟 · 花粉进化路', 'lines': [(CMD_SX_DUNGEONS, '12 处副本（地球9/星路1/阳间1/诡异1）与成本；后两篇需在阳间'), (f'{CMD_SX_EXPLORE} 副本名 / {CMD_SX_EXPLORE}', '带名起一次探索；不带参=结算到期/看副本表'), (f'{CMD_SX_ADDICT} 副本名*次数', '连探 1~12 次，逐次判胜负'), (f'{CMD_SX_FACTIONS} / {CMD_SX_SALARY}', '三大势力与每日俸禄（菩提基因2/大梦净土8/阳间第一山12 阶）'), (f'{CMD_SX_JAR} / {CMD_SX_JAR_CLAIM}', '石罐条件（11阶+6处+9线索+两极限+隐患≤50）与认主'), (f'{CMD_SX_BREATH} 名称', '5 张同种残页合成呼吸法（已掌握则折现积淀 +5）'), (f'{CMD_SX_SKILLS}', '已参悟 28 种神术与七妙宝术 7/7 进度'), (f'{CMD_SX_FIELD} / {CMD_SX_FIELD_UP}', '场域九重天：残图 5 张升一重，上限 9 重'), (f'{CMD_SX_RANK} [N]', '花粉路榜单：境界＞场域＞通关数＞极境＞积淀')]}, {'title': '上苍之上 · 两处禁地', 'lines': [(CMD_SC, '面板 / 结算到期历练；两处禁地 魂河、天帝葬坑'), (f'{CMD_SC} 魂河', '起一次历练（仙帝权柄 50 档；60 分钟 − 行字秘/天璇步法/道法仙术）'), (f'{CMD_SC_ADDICT} 魂河*3', '连探 1~12 次，成本与时长叠加'), ('成本（原值 → 本移植）', '灵石 100 亿照原值｜源石 20 亿 ÷1000=200 万｜修为/血气 3 亿照原值｜寿元 2000 万 ÷1000=2 万｜元神不实现'), ('胜负', '胜率 = 0.55 + (权柄−50)×0.02，钳 25%~90%；失败血量降至 1 且不掉落'), ('掉落 / 纪元', '四档池 guaranteed 必得 1~3 份 + chance 判定；每胜进度 +1，满 3 换 5 点纪元积累')]}, {'title': '人傀 · 外来道果', 'lines': [(CMD_PUP_CRAFT, '待炼遗蜕 + 阴魂木×3 + 神魂结晶×1 + 5000 万灵石 → 人傀（三维遗蜕 ×30%）'), (CMD_PUP_MY, '人傀三维 / 耐久 / 外来道果 / 杂质 / 闭关与裂痕状态'), (CMD_PUP_SUMMON, '每日一次，耐久 ≥20 扣 20，6 小时内三维 +10%'), (CMD_PUP_REPAIR, '阴魂木×1 + 1000 万灵石 → 耐久 +40（上限 100）'), (f'{CMD_PUP_DESTROY} 确认', '彻底毁去人傀，材料不返还（需二次确认）'), (CMD_PUP_REFINE, '待炼道果 → 外来道果槽（全属性 +3%，杂质 +15/60）'), (CMD_PUP_MELT, '熔去外来道果（杂质 -10）'), (CMD_PUP_RETREAT, '闭关 6 小时化解杂质 -30（惰性到期结算）'), ('前置', '「#镇魂 @目标」取胜 →「#处置 灭魂」得遗蜕 /「#处置 夺果」得道果（目标境界 ≥40，道果裂痕 6h -5%）')]}, {'title': '宗门深化 · 洞天与运营', 'lines': [(CMD_SEC_BLESS_LIST, '15 处洞天福地（2~5 阶）与归属，宗主可占地/抢夺'), (f'{CMD_SEC_SETTLE} 洞天名', '无主直接入驻；有主按成员战力 + 建设度×100 + 大阵血量比拼'), (CMD_SEC_VEIN, '每日一次：1200 × 洞天阶 × 境界数，玩家与宗门灵石池双份入账'), (CMD_SEC_BUILD, '宗主：扣建设度×1 万灵石，建设度 +境界÷7+1'), (CMD_SEC_ARRAY, '驻地/建设度/大阵血量/维护/门槛/弟子/仓库总面板（附规则）'), (f'{CMD_SEC_ARRAY_FIX} 数量', '宗主：池扣 X 灵石 → 大阵 +5X 血量（宗门挑战守方战力）'), (CMD_SEC_UPKEEP, '宗主：7 日一次，扣 宗门等级×5 万灵石'), (f'{CMD_SEC_GATE} 境数', '宗主：设最低加入境界，0 取消（「#加入宗门」消费）'), (CMD_SEC_RECRUIT, '宗主：招弟子，容量 3×等级，费 1 万+5 千×等级，灵根取 139 条表'), (f'{CMD_SEC_ROSTER} / {CMD_SEC_TRAIN} 序号', '弟子名册 / 培养（1 万×(培养+1)，上限 5）'), (f'{CMD_SEC_ASSIGN} 序号 专长', '任「采药/炼丹/炼器/阵法/护山/外务」，任职才参与运营'), (CMD_SEC_OPERATE, '惰性每日结算（最多补 7 日）：维护 (1000×等级+任职×500)，产出入仓库'), (CMD_SEC_CONTRIB, '个人贡献度（沿用「#宗门商店」的 sect_contrib）+ 当日灵脉状态')]}, {'title': '天地榜 · 积分赛与天地堂', 'lines': [(CMD_TDB_JOIN, '报名入榜，冻结当前三维为战斗快照（报名后「#更新属性」可刷新）'), (f'{CMD_TDB_PK} / {CMD_TDB_PK_ALIAS}', '每日免费 3 次，挑战紧邻前一名；榜首/前排全高阶则打「灵修兽」'), (CMD_TDB_BOARD, '积分前十 + 我的名次/剩余次数/累计灵石，附下周结算日'), (CMD_TDB_SYNC, '把实时三维刷回榜单档案并显示个人面板'), (CMD_TDB_SHOP, '天地堂 13 件商品（「摘榜令」5100 分等），仅周日开放兑换'), (f'{CMD_TDB_BUY} 名称*数量', '周日限定，扣积分发物品；次数用光时自动消耗「摘榜令」追 1 次'), (CMD_TDB_RESET, '超管：清空全榜积分并把次数补满 3'), (CMD_TDB_SETTLE, '超管：结算上一周前三名（1750/1300/920 万灵石 + 5/3/1 超越宝盒）'), ('规则', tdb_mod.rules_text())]}, {'title': '位面大事件 · 诸天异象', 'lines': [(CMD_REV_BOARD, '当前事件 / 最近 10 条记录 / 累计统计（惰性触发与世界年冷却）'), (CMD_REV_HISTORY, '最近 20 条大事件记录（类型、位面坐标、参与人数）'), (f'{CMD_REV_JOIN} / #夺宝', '抵达事件精确坐标后参与；先天至宝出世转入 24 小时择主竞赛，其余事件领取对应奖励'), (f'{CMD_REV_SPAWN} [类型名]', '超管：绕过 2000 年冷却与 0.35 概率强制引动异象'), (f'{CMD_REV_CLEAR} 确认', '超管：清空当前活跃事件（历史保留）'), ('规则', rev_mod.rules_text())]}, {'title': '异域叩击帝关 · 全服防守', 'lines': [(CMD_IP_BOARD, '战况：士气 / 斩敌 / 应援 / 防守期限 + 威名榜前 5（别名「#异域叩关」）'), (CMD_IP_SORTIE, '出战（10 分钟 CD，须身处遮天位面或九天十地；别名「#迎战异域」）'), (CMD_IP_FUSE, '第三波帝血决战：需参战且持有「帝血」，独战安澜/俞陀'), (CMD_IP_RANK, '帝关威名榜前 20（威名 = 累计斩敌数）'), (CMD_IP_FORCE, '超管：直接点燃帝关烽火 / 推进下一波'), ('规则', rev_mod.pass_rules_text())]}]
 
     # 源版帮助目录（config/help/*.yaml 1:1 迁移至 data/help/*.json）
     HELP_CATALOGS = {
@@ -3659,6 +3893,25 @@ class ZhutianPlugin(Star):
             return res
         return event.plain_result(text + (f"\n\n{fallback}" if fallback else ""))
 
+    async def _help_progress(self, event: AstrMessageEvent) -> str:
+        raw = await self.db.get_player(event.get_sender_id())
+        if not raw:
+            return "尚未创建角色。建议先踏入仙途，再从每日签到、任务和双轨修炼开始。"
+        try:
+            doc = PlayerDoc(**raw)
+            era_state = await self._era_state()
+            era_name = str(era_state.get("name") or "天命时代")
+            extra = next((label for key, label in (("daolu", "秘境"),
+                                                    ("xian_gu", "仙古"),
+                                                    ("flower", "花粉"))
+                          if doc.ext.get(key)), "")
+            advice = as_mod.advice(doc, era_name, extra).splitlines()
+            body = [line for line in advice[1:] if line.strip() and not line.startswith("以本服回执")]
+            return (f"当前进度：练气第 {int(doc.realm_index) + 1} 境 · 炼体第 {int(doc.physique_index) + 1} 境\n"
+                    + "\n".join(body[:3]))
+        except Exception:
+            return "角色已建立。点击帮助分类查看玩法，或发送 #修仙助手 查看当前阶段建议。"
+
     def _help_groups_text(self, groups: list[dict], title: str) -> str:
         lines = [f"**{title}**"]
         for group in groups:
@@ -3666,6 +3919,31 @@ class ZhutianPlugin(Star):
             for command, desc in group.get("lines", []):
                 lines.append(f"`{command}` · {desc}")
         return "\n".join(lines)
+
+    def _help_section_groups(self, key: str, groups: list[dict]) -> list[dict]:
+        by_title = {str(group.get("title") or ""): group for group in groups}
+        if key == "炼体":
+            result = []
+            for title in ("基础修炼", "灵根天资", "至尊线"):
+                group = by_title.get(title)
+                if not group:
+                    continue
+                lines = group.get("lines", [])
+                if title == "至尊线":
+                    selected = lines
+                else:
+                    terms = ("炼体", "肉身", "血气", "圣体", "霸体", "妖体", "至尊骨", "体质", "破体")
+                    selected = [(cmd, desc) for cmd, desc in lines
+                                if any(term in f"{cmd} {desc}" for term in terms)]
+                if selected:
+                    result.append({"title": "炼体成长" if title == "基础修炼" else title,
+                                   "lines": selected})
+            return result
+        if key in self.HELP_MENU_SECTIONS:
+            titles = self.HELP_MENU_SECTIONS[key]
+            return [by_title[title] for title in titles if title in by_title]
+        group = by_title.get(key)
+        return [group] if group else []
 
     @staticmethod
     def _help_catalog_pages(groups: list[dict], max_chars: int = 3500) -> list[list[dict]]:
@@ -3693,31 +3971,6 @@ class ZhutianPlugin(Star):
         if current:
             pages.append(current)
         return pages
-
-    def _help_section_groups(self, key: str, groups: list[dict]) -> list[dict]:
-        by_title = {str(group.get("title") or ""): group for group in groups}
-        if key == "炼体":
-            result = []
-            for title in ("基础修炼", "灵根天资", "至尊线"):
-                group = by_title.get(title)
-                if not group:
-                    continue
-                lines = group.get("lines", [])
-                if title == "至尊线":
-                    selected = lines
-                else:
-                    terms = ("炼体", "肉身", "血气", "圣体", "霸体", "妖体", "至尊骨", "体质", "破体")
-                    selected = [(cmd, desc) for cmd, desc in lines
-                                if any(term in f"{cmd} {desc}" for term in terms)]
-                if selected:
-                    result.append({"title": "炼体成长" if title == "基础修炼" else title,
-                                   "lines": selected})
-            return result
-        if key in self.HELP_MENU_SECTIONS:
-            titles = self.HELP_MENU_SECTIONS[key]
-            return [by_title[title] for title in titles if title in by_title]
-        group = by_title.get(key)
-        return [group] if group else []
 
     async def _help_home(self, event: AstrMessageEvent):
         groups = self.content.table("help/help")
@@ -3754,18 +4007,21 @@ class ZhutianPlugin(Star):
             if topic != current
         ]]
 
+    async def _help_directory(self, event: AstrMessageEvent):
+        entries = [(label, topic) for label, topic in (
+            ("基础修炼", "基础修炼"), ("灵修", "灵修"), ("炼体", "炼体"),
+            ("秘境", "秘境"), ("职业", "职业"), ("装备战斗", "装备战斗"),
+            ("社交宗门", "社交宗门"), ("诸天进阶", "诸天进阶"),
+            ("更多目录", "更多目录"))]
+        text = "**修仙帮助 · 分类**\n\n" + await self._help_progress(event)
+        rows = self._help_rows(entries)
+        rows += self._help_rows([("返回首页", "首页")])
+        yield self._help_result(event, text, rows,
+                                "分类：" + " / ".join(f"#修仙帮助 {topic}" for _, topic in entries))
+
     async def _help_topic(self, event: AstrMessageEvent, key: str):
-        key = (key or "").strip()
-        if key in {"首页", "目录", "更多目录", "全部玩法"}:
-            async for result in self._help_home(event):
-                yield result
-            return
-        catalog_alias = key.endswith("帮助") and key[:-2] in self.HELP_CATALOGS
-        if catalog_alias:
-            key = key[:-2]
         groups = self._help_groups()
-        if (not catalog_alias and key in self.HELP_MENU_SECTIONS
-                and key not in ("基础修炼", "炼体")):
+        if key in self.HELP_MENU_SECTIONS and key not in ("基础修炼", "炼体"):
             subt = [(self.HELP_TOPIC_LABELS.get(title, title), title)
                     for title in self.HELP_MENU_SECTIONS[key]]
             text = f"**修仙帮助 · {key}**\n\n选择一个篇章查看指令与玩法。"
@@ -3775,7 +4031,7 @@ class ZhutianPlugin(Star):
                                     "篇章：" + " / ".join(f"#修仙帮助 {title}" for title, _ in subt))
             return
 
-        selected = [] if catalog_alias else self._help_section_groups(key, groups)
+        selected = self._help_section_groups(key, groups)
         if selected:
             text = self._help_groups_text(selected, f"修仙帮助 · {key}")
             action_entries = list(self.HELP_MENU_ACTIONS.get(key, ()))
@@ -3787,10 +4043,15 @@ class ZhutianPlugin(Star):
             yield self._help_result(event, text, rows, fallback)
             return
 
+        if key in {"首页", "目录", "更多目录"}:
+            async for result in self._help_topic(event, "世界"):
+                yield result
+            return
+
         fname = self.HELP_CATALOGS.get(key)
         if not fname:
             names = "、".join((*self.HELP_CATALOGS, *self.HELP_MENU_SECTIONS))
-            yield event.plain_result(f"查无帮助目录「{key}」。可用：{names}")
+            yield event.plain_result(f"查无帮助目录「{key}」。可用：{names}、更多目录")
             return
         source_groups = self.content.table("help/" + fname)
         if not isinstance(source_groups, list) or not source_groups:
@@ -3806,7 +4067,8 @@ class ZhutianPlugin(Star):
                 nav = self._help_rows(entries)
                 if nav:
                     fallback = "其他帮助：" + " / ".join(
-                        f"{CMD_HELP} {target}" for _label, target in entries)
+                        CMD_HELP if target == "世界" else f"{CMD_HELP} {target}"
+                        for _label, target in entries)
                     yield self._help_result(event, "", nav, fallback)
                 return
         lines = [f"**{key}帮助**"]
@@ -3820,7 +4082,8 @@ class ZhutianPlugin(Star):
         nav = self._help_rows(entries)
         if nav:
             fallback = "其他帮助：" + " / ".join(
-                f"{CMD_HELP} {target}" for _label, target in entries)
+                CMD_HELP if target == "世界" else f"{CMD_HELP} {target}"
+                for _label, target in entries)
             yield self._help_result(event, "", nav, fallback)
 
     @filter.command(CMD_HELP, "修仙帮助")
@@ -3872,8 +4135,13 @@ class ZhutianPlugin(Star):
         if ok:
             lost, dead = lifespan.daily_decay(
                 d, time.time(), decay=bool(self._adm_flags.get("decay", True)))   # 寿元流逝（W2-2 / F1 难度）
-            if dead:
-                msg = lifespan.mark_death(d, time.time())        # W7-4：先进 24h 救援窗口
+            if dead or (int(lifespan.shouyuan_of(d)) <= 0 and not lifespan.pending(d)):
+                # 原版 shouyuantask：hasReincarnationProtection 时不强制往生
+                world = xt_mod.world_of(await self.db.get_calamity())
+                if xt_mod.reincarnation_protected(d, d.uid, time.time(), world):
+                    msg += "\n【轮回庇护】六道轮回盘护持之下，强制往生被挡下。"
+                else:
+                    msg = lifespan.mark_death(d, time.time())        # W7-4：先进 24h 救援窗口
             elif lost:
                 msg += f"\n岁月无声，寿元 -{lost}（剩余 {int(d.ext['shouyuan']):,}）"
             async with self.db.transaction():
@@ -3986,6 +4254,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(daofa.status_text(doc, time.time()))
 
     @filter.command(CMD_CLOSED, "闭关修炼")
+    @_serialized_player_command
     async def handle_closed(self, event: AstrMessageEvent, minutes: str = ""):
         if not self._allowed(event):
             return
@@ -4012,6 +4281,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_OPEN, "出关结算")
+    @_serialized_player_command
     async def handle_open(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -4019,11 +4289,42 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        rate = int(self._val("CULTIVATE_EXP_PER_MIN", 20))
+        now = time.time()
+        rate = await self._cultivation_exp_per_min(doc, now)
+        inventory = await self.db.get_inventory(doc.uid)
+        calamity_state = await self.db.get_calamity()
+        xt_world = xt_mod.world_of(calamity_state)
+        decree = xt_world.get("decree") if isinstance(xt_world.get("decree"), dict) else None
+        current_plane = plane.current(plane.state_of(doc))
+        decree_active = bool(
+            decree and decree.get("type") == "修炼"
+            and str(decree.get("plane") or "") == current_plane
+            and float(decree.get("expires", 0) or 0) > now
+        )
+        extra_cultivation_multiplier = await self._sect_kongtong_multiplier(doc, xt_world)
+        ok, msg, d, item_deltas = cultivate.end_cultivate_with_treasures(
+            doc, now, rate, int(self._val("CULTIVATE_MAX_MINUTES", 7200)),
+            inventory, extra_cultivation_multiplier=extra_cultivation_multiplier,
+            decree_active=decree_active)
+        if ok:
+            self._wxl_track(d, "seclusion")  # 问仙令每日任务
+            async with self.db.transaction():
+                for item, delta in item_deltas.items():
+                    if delta < 0 and not await self.db.remove_item(doc.uid, item, -delta):
+                        raise RuntimeError(f"出关结算时「{item}」库存已变化，事务已回滚")
+                await self.db.save_player(d.model_dump())
+        yield event.plain_result(msg)
+
+    async def _cultivation_exp_per_min(self, doc: PlayerDoc, now: float | None = None) -> int:
+        """闭关每分钟修为底值（原版修炼效率乘区），共用于正常结算与人皇借气运。"""
+        now = time.time() if now is None else float(now)
         # 原版效率等式：加法聚合灵根、功法、命格与辟谷丹加成。
+        calamity = await self.db.get_calamity()
+        dao_world = dt_mod.world_of(calamity)
+        dynamic_gongfa = gft_mod.dynamic_gongfa_index(dao_world)
         gongfa_bonus = 0
         for gname in (doc.ext.get("gongfa") or []):
-            g = self.item_index.get(gname) or {}
+            g = dynamic_gongfa.get(str(gname)) or self.item_index.get(gname) or {}
             try:
                 gongfa_bonus += float(g.get("修炼加成") or 0)
             except (TypeError, ValueError):
@@ -4035,26 +4336,43 @@ class ZhutianPlugin(Star):
         biguan_bonus = float(big.get("bonus", 0) or 0)
         # 对齐原版 biguan_jiesuan：每周期基础修为 = size(默认10) × 境界id × 效率乘区
         base_per_min = int(self._val("CULTIVATE_EXP_PER_REALM", 10)) * (max(0, doc.realm_index) + 1)
-        eff_rate = max(1, int(base_per_min * (1 + ling_bonus + gongfa_bonus
-                                               + mingge_bonus + biguan_bonus)))
+        efficiency = (1 + ling_bonus + gongfa_bonus + mingge_bonus + biguan_bonus
+                      + pet.ability_bonus(doc.ext.get("pet"), "修炼"))
+        sect_name = str(doc.ext.get("sect") or "")
+        if sect_name:
+            sect_row = await self.db.get_sect(sect_name)
+            if sect_row:
+                efficiency += int(sect_row.get("level", 0) or 0) * 0.05
+                calamity = await self.db.get_calamity()
+                place_name = str(((calamity.get("sect_deep") or {}).get(sect_name) or {}).get("place") or "")
+                if place_name:
+                    place = sec_mod.find_bless(self._sec_rows(), place_name)
+                    efficiency += float(place.get("efficiency", 0) or 0) if place else 0.5
+        eff_rate = max(1, int(base_per_min * efficiency
+                              * pup_mod.cultivation_multiplier(doc, now)))
         # 魔头禁术：魂印缠身 → 闭关效率 -30%
-        brand_mult = motou.brand_penalty(motou.state_of(doc), time.time())
+        brand_mult = motou.brand_penalty(motou.state_of(doc), now)
         if brand_mult < 1.0:
             eff_rate = max(1, int(eff_rate * brand_mult))
-        ok, msg, d = cultivate.end_cultivate(
-            doc, time.time(), eff_rate,
-            int(self._val("CULTIVATE_MAX_MINUTES", 7200)),
-        )
-        if ok:
-            self._wxl_track(d, "seclusion")  # 问仙令每日任务
-            await self.db.save_player(d.model_dump())
-        yield event.plain_result(msg)
+        return eff_rate
 
-    def _work_stones_per_min(self, doc: PlayerDoc) -> int:
+    async def _sect_kongtong_multiplier(self, doc: PlayerDoc, world: dict[str, Any]) -> float:
+        """崆峒印的宗门共享修炼加成；执掌者的被动由 yield_mult 计算。"""
+        if not xt_mod.owner_or_sect_equipped(doc, "崆峒印", world):
+            return 1.0
+        owner = (world.get("equipped") or {}).get("崆峒印") or {}
+        return (1.0 if str(owner.get("uid") or "") == str(doc.uid)
+                and xt_mod.current(doc) == "崆峒印" else 2.0)
+
+    async def _work_stones_per_min(self, doc: PlayerDoc, now: float | None = None) -> int:
         """原版 dagong_jiesuan：每分钟灵石 = work.size(15) × 境界id × 效率乘区 × 0.5。"""
+        now = time.time() if now is None else float(now)
+        calamity = await self.db.get_calamity()
+        dao_world = dt_mod.world_of(calamity)
+        dynamic_gongfa = gft_mod.dynamic_gongfa_index(dao_world)
         gongfa_bonus = 0
         for gname in (doc.ext.get("gongfa") or []):
-            g = self.item_index.get(gname) or {}
+            g = dynamic_gongfa.get(str(gname)) or self.item_index.get(gname) or {}
             try:
                 gongfa_bonus += float(g.get("修炼加成") or 0)
             except (TypeError, ValueError):
@@ -4063,8 +4381,21 @@ class ZhutianPlugin(Star):
         big = buffs.get("biguan") if isinstance(buffs.get("biguan"), dict) else {}
         biguan_bonus = float(big.get("bonus", 0) or 0)
         base_per_min = int(self._val("WORK_STONES_PER_REALM", 15)) * (max(0, doc.realm_index) + 1)
-        efficiency = (1 + linggen.eff_of(doc) + gongfa_bonus
-                      + mingge.signed_bonus(doc, "修炼加成") + biguan_bonus)
+        efficiency = (1 + linggen.eff_of(doc) + gongfa_bonus + biguan_bonus
+                      + mingge.signed_bonus(doc, "修炼加成")
+                      + pet.ability_bonus(doc.ext.get("pet"), "修炼"))
+        sect_name = str(doc.ext.get("sect") or "")
+        if sect_name:
+            sect_row = await self.db.get_sect(sect_name)
+            if sect_row:
+                efficiency += int(sect_row.get("level", 0) or 0) * 0.05
+                calamity = await self.db.get_calamity()
+                place_name = str(((calamity.get("sect_deep") or {}).get(sect_name) or {}).get("place") or "")
+                if place_name:
+                    place = sec_mod.find_bless(self._sec_rows(), place_name)
+                    efficiency += float(place.get("efficiency", 0) or 0) if place else 0.5
+        efficiency *= pup_mod.cultivation_multiplier(doc, now)
+        efficiency *= motou.brand_penalty(motou.state_of(doc), now)
         income = max(0.0, 1 + mingge.signed_bonus(doc, "灵石收益"))
         return max(1, int(base_per_min * efficiency * income * 0.5))
 
@@ -4107,6 +4438,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORK_END, "降妖归来结算")
+    @_serialized_player_command
     async def handle_work_end(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -4114,12 +4446,9 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        # 魔头禁术：魂印缠身 → 降妖效率同步受抑（对齐出关处理）
-        brand_mult = motou.brand_penalty(motou.state_of(doc), time.time())
-        spm = self._work_stones_per_min(doc)
-        if brand_mult < 1.0:
-            spm = max(1, int(spm * brand_mult))
-        ok, msg, d = cultivate.end_work(doc, time.time(), spm)
+        now = time.time()
+        spm = await self._work_stones_per_min(doc, now)
+        ok, msg, d = cultivate.end_work(doc, now, spm)
         if ok:
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
@@ -4141,7 +4470,7 @@ class ZhutianPlugin(Star):
         inv = await self.db.get_inventory(doc.uid)
         rows = []
         for name, qty in inv.items():
-            item = self.item_index.get(name, {})
+            item = self._item_card(doc, name) or {}
             try:
                 rar = int(float(item.get("稀有度") or 0))
             except (TypeError, ValueError):
@@ -4413,6 +4742,58 @@ class ZhutianPlugin(Star):
         async for r in self._trade(event, item_name, qty, "use"):
             yield r
 
+    async def _synthesize_recipe(self, event: AstrMessageEvent, item_name: str, qty: int):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import recipe_synthesis
+        name = str(item_name or "").strip()
+        quantity_match = re.fullmatch(r"(.+?)\s*[*xX×]\s*(\d+)", name)
+        if quantity_match:
+            name, qty = quantity_match.group(1).strip(), int(quantity_match.group(2))
+        if not name:
+            yield event.plain_result("用法：#合成 物品名*数量，例如 #合成 劫光令*2。")
+            return
+        recipe = next((row for row in (self.content.table("item/合成列表") or [])
+                       if isinstance(row, dict) and row.get("name") == name), None)
+        if recipe is None:
+            yield event.plain_result(f"尚无【{name}】的合成配方，请查看 #合成图鉴。")
+            return
+        message = ""
+        async with self.db.transaction(immediate=True):
+            latest = await self.db.get_player(doc.uid)
+            if latest is None:
+                message = "角色档案已变化，请重新踏入仙途。"
+            else:
+                current = PlayerDoc(**latest)
+                inventory = await self.db.get_inventory(current.uid)
+                ok, message, updated, debits, credits = recipe_synthesis.plan(
+                    current, recipe, inventory, qty)
+                if ok:
+                    for material_name, amount in debits.items():
+                        if not await self.db.remove_item(current.uid, material_name, amount):
+                            raise RuntimeError("合成材料库存已变化，事务已回滚")
+                    await self.db.add_items(current.uid, credits)
+                    await self.db.save_player(updated.model_dump())
+        yield event.plain_result(message)
+
+    @filter.command(CMD_SYNTH_ITEM, "依原版配方合成物品")
+    @_serialized_player_command
+    async def handle_synthesize_item(self, event: AstrMessageEvent,
+                                     item_name: str = "", qty: int = 1):
+        async for result in self._synthesize_recipe(event, item_name, qty):
+            yield result
+
+    @filter.regex(r"^#合成劫光令(?:\s*[*xX×]\s*\d+)?$")
+    @_serialized_player_command
+    async def handle_synthesize_jieguang(self, event: AstrMessageEvent):
+        argument = self._msg_of(event).strip()[len("#合成"):].strip()
+        async for result in self._synthesize_recipe(event, argument, 1):
+            yield result
+
     @filter.command(CMD_BREAK, "境界突破")
     async def handle_break(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -4577,7 +4958,6 @@ class ZhutianPlugin(Star):
 
     # ---- 装备 / 切磋 ----
 
-    @_serialized_player_command
     @filter.command(CMD_LEARN_ALL, "一键学习：参悟纳戒中全部未学功法")
     @_serialized_player_command
     async def handle_learn_all(self, event: AstrMessageEvent):
@@ -4588,13 +4968,28 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        await self._sync_dynamic_emperor_sutra(doc, time.time())
         inv = await self.db.get_inventory(doc.uid)
         learned = {str(x) for x in (doc.ext.get("gongfa") or [])}
         cost = int(self._val("GONGFA_COST", 1000))
-        names = [n for n, q in inv.items() if q > 0
-                 and (self.item_index.get(n) or {}).get("class") == "功法" and n not in learned]
+        from .core import gongfa_teaching as gt_mod
+        names, blocked = [], []
+        aptitude = ac_mod.aptitude_of(doc)
+        root = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), Mapping) else {}
+        for item_name, quantity in inv.items():
+            item = self._gongfa_data(item_name) or {}
+            if quantity <= 0 or item.get("class") != "功法" or item_name in learned:
+                continue
+            gate = gt_mod.check_teaching_requirement(
+                item_name, str(item.get("type") or item.get("class") or ""), aptitude,
+                target=doc, gongfa_data=item, target_root=root, batch=True)
+            if gate["ok"]:
+                names.append(item_name)
+            else:
+                blocked.append(item_name)
         if not names:
-            yield event.plain_result("纳戒里没有可参悟的新功法。")
+            reason = f"天资或灵根不符：{'、'.join(blocked[:8])}" if blocked else "纳戒里没有可参悟的新功法。"
+            yield event.plain_result(reason)
             return
         total_cost = cost * len(names)
         if doc.stones < total_cost:
@@ -4609,7 +5004,8 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d.model_dump())
         yield event.plain_result(
             f"【一键参悟】新参悟 {len(names)} 门：{'、'.join(names[:8])}"
-            + (f" 等" if len(names) > 8 else "") + f"｜静室灵石 -{total_cost:,}。")
+            + (f" 等" if len(names) > 8 else "") + f"｜静室灵石 -{total_cost:,}。"
+            + (f"\n天资或灵根不符，跳过：{'、'.join(blocked[:8])}" if blocked else ""))
 
     @filter.command(CMD_EQUIP_ALL, "一键装备：穿上纳戒中全部装备")
     async def handle_equip_all(self, event: AstrMessageEvent):
@@ -4622,13 +5018,13 @@ class ZhutianPlugin(Star):
             return
         inv = await self.db.get_inventory(doc.uid)
         names = [n for n, q in inv.items() if q > 0
-                 and (self.item_index.get(n) or {}).get("class") == "装备"]
+                 and (self._item_card(doc, n) or {}).get("class") == "装备"]
         if not names:
             yield event.plain_result("纳戒里没有可穿戴的装备。")
             return
         worn, swapped, failed = [], [], []
         for n in names[:12]:
-            item = self.item_index.get(n)
+            item = self._item_card(doc, n)
             ok, msg, old = equipment.wear(doc, item)
             if not ok:
                 failed.append(f"{n}（{msg}）")
@@ -4651,6 +5047,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_YC_EXCHANGE, "瑶池兑换（职位门槛，源石支付）", alias={CMD_YG_EXCHANGE})
+    @_serialized_player_command
     async def handle_faction_exchange(self, event: AstrMessageEvent, arg: str = ""):
         """原版 Buy_yaochi/Buy_yaoguang：本命势力专属商店，圣子/圣女免门槛。"""
         if not self._allowed(event):
@@ -4662,9 +5059,9 @@ class ZhutianPlugin(Star):
         from .core import faction as fc_mod
         cmd_raw = (event.get_message_str() or "").strip()
         faction_name = "瑶池圣地" if cmd_raw.startswith(CMD_YC_EXCHANGE) else "摇光圣地"
-        st = fc_mod.state_of(doc)
+        st = await self._faction_state()
         member = fc_mod.member_of(st, faction_name, doc.uid)
-        if not member:
+        if not member or faction.canonical_name(str(doc.ext.get("势力") or "")) != faction_name:
             yield event.plain_result(
                 f"此乃{faction_name}秘藏，非本门弟子不得兑换（先 #加入{'瑶池' if faction_name == '瑶池圣地' else '摇光'}）。")
             return
@@ -4680,22 +5077,38 @@ class ZhutianPlugin(Star):
                 yield r
             return
         name, _, qty_txt = spec.partition("*")
-        y = yuanshi.system_of(doc)
-        elite = str(member.get("position") or "") in fc_mod.ELITE_POSITIONS
-        price = next((int(r.get("出售价", 0) or 0) for r in shop_rows
-                      if isinstance(r, dict) and str(r.get("name")) == name.strip()), 0)
-        ok, msg, gains = fc_mod.shop_buy(
-            shop_rows, str(member.get("position") or ""), faction_name,
-            name.strip(), 1, int(y.get("amount", 0) or 0), elite=elite)
-        if not ok:
-            yield event.plain_result(msg)
-            return
-        y["amount"] = int(y.get("amount", 0) or 0) - price
-        d = doc.model_copy(deep=True)
-        d.ext["yuanshi"] = y
-        async with self.db.transaction():
+        try:
+            qty = max(1, min(10, int(qty_txt or 1)))
+        except ValueError:
+            qty = 1
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if not raw:
+                yield event.plain_result("玩家档案已变化，请重新操作。")
+                return
+            d = PlayerDoc(**raw)
+            st = await self._faction_state()
+            member = fc_mod.member_of(st, faction_name, d.uid)
+            if (not member
+                    or faction.canonical_name(faction.faction_of(st, d.uid) or "") != faction_name
+                    or faction.canonical_name(str(d.ext.get("势力") or "")) != faction_name):
+                yield event.plain_result(f"此乃{faction_name}秘藏，非本门弟子不得兑换。")
+                return
+            d.ext["势力"], d.ext["势力职位"] = faction_name, str(member.get("position") or "")
+            y = yuanshi.system_of(d)
+            elite = str(member.get("position") or "") in fc_mod.ELITE_POSITIONS
+            ok, msg, gains = fc_mod.shop_buy(
+                shop_rows, str(member.get("position") or ""), faction_name,
+                name.strip(), qty, int(y.get("amount", 0) or 0), elite=elite)
+            if not ok:
+                yield event.plain_result(msg)
+                return
+            unit_price = next((int(r.get("出售价", 0) or 0) for r in shop_rows
+                               if isinstance(r, dict) and str(r.get("name")) == name.strip()), 0)
+            y["amount"] = int(y.get("amount", 0) or 0) - unit_price * qty
+            d.ext["yuanshi"] = y
             await self.db.save_player(d.model_dump())
-            await self.db.add_items(doc.uid, gains)
+            await self.db.add_items(d.uid, gains)
         yield event.plain_result(msg)
 
     @filter.command(CMD_EQUIP, "穿戴装备")
@@ -4710,30 +5123,42 @@ class ZhutianPlugin(Star):
         if not name:
             yield event.plain_result(f"格式：{CMD_EQUIP} 装备名。先发「{CMD_BAG}」查看纳戒中的装备，装备槽位按物品类型自动判断。")
             return
-        w = dibing.system_of(doc)
-        is_own_dibing = bool(w and name == w.get("name"))
-        item = dibing.item_card(w) if is_own_dibing else self.item_index.get(name)
-        if not item:
-            yield event.plain_result(f"物品索引中找不到「{item_name}」。")
-            return
-        ok, msg, old = equipment.wear(doc, item)
-        if not ok:
-            yield event.plain_result(msg)
-            return
-        async with self.db.transaction():
-            if not is_own_dibing:
-                if not await self.db.remove_item(doc.uid, item["name"], 1):
-                    raise RuntimeError("INSUFFICIENT")
-            if old and not (w and old == w.get("name")):
-                await self.db.add_items(doc.uid, {old: 1})
-            await self.db.save_player(doc.model_dump())
+        msg = ""
+        async with self._pl_lock(doc.uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        latest = await self.db.get_player(doc.uid)
+                        if latest is None:
+                            yield event.plain_result("角色档案已变化，请重新踏入仙途。")
+                            return
+                        doc = PlayerDoc(**latest)
+                        w = dibing.system_of(doc)
+                        is_own_dibing = bool(w and name == w.get("name"))
+                        item = dibing.item_card(w) if is_own_dibing else self._item_card(doc, name)
+                        if not item:
+                            yield event.plain_result(f"物品索引中找不到「{name}」。")
+                            return
+                        ok, msg, old = equipment.wear(doc, item)
+                        if not ok:
+                            yield event.plain_result(msg)
+                            return
+                        cal = await self.db.get_calamity()
+                        xt_world = xt_mod.world_of(cal)
+                        xt_mod.sync_equipped_world(doc, xt_world)
+                        xt_mod.set_world(cal, xt_world)
+                        if not is_own_dibing and not await self.db.remove_item(doc.uid, item["name"], 1):
+                            raise RuntimeError("装备库存已变化，操作已回滚")
+                        if old and not (w and old == w.get("name")):
+                            await self.db.add_items(doc.uid, {old: 1})
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(cal)
         st = self._stats(doc)
         yield event.plain_result(
             f"{msg}\n当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}"
             + (f" · 暴击 {st.bao:.0%}" if st.bao else "")
         )
 
-    @_serialized_player_command
     @filter.command(CMD_UNEQUIP, "卸下装备")
     async def handle_unequip(self, event: AstrMessageEvent, slot: str = ""):
         if not self._allowed(event):
@@ -4742,15 +5167,28 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg, old = equipment.unequip(doc, (slot or "").strip())
-        if not ok:
-            yield event.plain_result(msg)
-            return
-        w = dibing.system_of(doc)
-        async with self.db.transaction():
-            if not (w and old == w.get("name")):  # 本命帝兵卸下回 ext 私有档，不进纳戒
-                await self.db.add_items(doc.uid, {old: 1})
-            await self.db.save_player(doc.model_dump())
+        async with self._pl_lock(doc.uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        latest = await self.db.get_player(doc.uid)
+                        if latest is None:
+                            yield event.plain_result("角色档案已变化，请重新踏入仙途。")
+                            return
+                        doc = PlayerDoc(**latest)
+                        ok, msg, old = equipment.unequip(doc, (slot or "").strip())
+                        if not ok:
+                            yield event.plain_result(msg)
+                            return
+                        w = dibing.system_of(doc)
+                        cal = await self.db.get_calamity()
+                        xt_world = xt_mod.world_of(cal)
+                        xt_mod.sync_equipped_world(doc, xt_world)
+                        xt_mod.set_world(cal, xt_world)
+                        if not (w and old == w.get("name")):
+                            await self.db.add_items(doc.uid, {old: 1})
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(cal)
         yield event.plain_result(msg)
 
     def _equip_text(self, doc: PlayerDoc) -> str:
@@ -4764,7 +5202,7 @@ class ZhutianPlugin(Star):
             if not name:
                 lines.append(f"· {slot}：（空）")
                 continue
-            item = self.item_index.get(name, {})
+            item = self._item_card(doc, str(name)) or {}
             lines.append(
                 f"· {slot}：{name}"
                 f"（攻 {item.get('atk', 0)} · 防 {item.get('def', 0)} · 血 {item.get('HP', 0)}"
@@ -4829,12 +5267,7 @@ class ZhutianPlugin(Star):
                     body_table[min(int(p.physique_index), len(body_table) - 1)])
 
         def _skill_tables():
-            return {
-                "atk": self.content.table("item/技能组/攻击技能") or [],
-                "def": self.content.table("item/技能组/防御技能") or [],
-                "heal": self.content.table("item/技能组/治疗技能") or [],
-                "boost": self.content.table("item/技能组/灵根增幅技能") or [],
-            }
+            return self._battle_skill_tables()
 
         sa, sb = self._stats(doc), self._stats(foe)
         fa = build_fighter(doc, name_a, sa.atk, sa.defense, sa.hp, sa.bao, lookup,
@@ -4843,7 +5276,7 @@ class ZhutianPlugin(Star):
                            base_rows=_base_rows(foe, table_b), skill_tables=_skill_tables())
         # 功法熟练度三乘区（combat/trigger/numeric）已在 build_fighter →
         # apply_proficiency 内统一装配（W7-0：PvE 同源，勿在此重复乘）。
-        # 命格加成（W2-3）：攻击/防御/生命加成 + 暴击加成
+        # 命格加成（W2-3）：攻击/防御/生命加成；暴击加成已在 equipment.aggregate 内统一计入
         for f_, d_ in ((fa, doc), (fb, foe)):
             atk_b = mingge.bonus(d_, "攻击加成")
             def_b = mingge.bonus(d_, "防御加成")
@@ -4855,8 +5288,8 @@ class ZhutianPlugin(Star):
             if hp_b:
                 f_.hp_max = max(1, int(f_.hp_max * (1 + hp_b)))
                 f_.hp = min(f_.hp_max, max(1, int(f_.hp * (1 + hp_b))))
-            f_.bao = min(1.0, f_.bao + mingge.bonus(d_, "暴击加成"))
         opening_log: list[str] = []
+        opening_log += opening.dao_treasure_opening(fa, fb)
         # 1) 岁云同境裁决（先于镇杀）
         opening_log += opening.suiyun_verdict(fa, fb, table_a, body_table)
         # 2) 高境镇杀
@@ -4978,11 +5411,7 @@ class ZhutianPlugin(Star):
     # ---- 战斗技能配置（原版 combatSkillLoadout.js）----
 
     def _combat_skill_pools(self) -> dict[str, list]:
-        return {
-            "atk": self.content.table("item/技能组/攻击技能") or [],
-            "def": self.content.table("item/技能组/防御技能") or [],
-            "heal": self.content.table("item/技能组/治疗技能") or [],
-        }
+        return self._battle_skill_tables()
 
     @filter.regex(r"^#(?:我的)?战斗技能$")
     async def handle_combat_skills(self, event: AstrMessageEvent):
@@ -5483,7 +5912,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        async for r in self._smart(event, trib.prof_text(doc), "功法参悟"):
+        async for r in self._smart(event, trib.prof_text(doc, self._combat_skill_pools()), "功法参悟"):
             yield r
 
     @filter.command(CMD_PROF_ALLOC, "分配功法感悟")
@@ -5509,64 +5938,1037 @@ class ZhutianPlugin(Star):
 
     # ---- W3-1：时间长河（单人遨游轻量版） ----
 
-    @filter.command(CMD_RIVER, "遨游时间长河")
+    async def _recover_world_action_deadlines(self) -> None:
+        try:
+            await self._advance_time_river()
+            await self._settle_due_dungeon_actions()
+        except Exception as exc:
+            logger.warning(f"[zhutian] 世界行动到期恢复失败: {exc}")
+
+    async def _world_action_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(15)
+                try:
+                    await self._settle_due_dungeon_actions()
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 原版副本行动结算失败: {exc}")
+        except asyncio.CancelledError:
+            pass
+
+    def _plane_addiction_battle(self, doc: PlayerDoc, row: dict,
+                                rng: random.Random, now: float | None = None) -> dict:
+        from .core.combat import run_1v1
+        from .core.combat.engine import Fighter
+        from .core.combat.loadout import build_fighter
+        from .core import secret as secret_mod
+
+        place = secret_mod.original_monster(
+            str(row.get("name") or ""), rng, self.content.table,
+            int(row.get("_sect_xianfu_tier", -1)
+                if row.get("_sect_xianfu_tier") is not None else -1))
+        if not isinstance(place, dict):
+            return {"winner": 1, "hp": 1, "log": ["地点守卫配置缺失，历练失败。"],
+                    "_enemy": None, "_battle_result": None}
+        st = self._stats(doc)
+        hp, hp_max = self._hp_pair(doc)
+        player = build_fighter(doc, doc.name or "道友", st.atk, st.defense,
+                               max(1, hp), st.bao, self.item_index.get)
+        player.hp_max = max(1, int(hp_max))
+        player.hp = max(1, min(player.hp_max, int(hp)))
+        foe_hp = max(1, int(place.get("当前血量", place.get("血量", 1)) or 1))
+        foe = Fighter(
+            name=str(place.get("名号") or row.get("name") or "副本守关者"),
+            atk=max(1, int(place.get("攻击", 1) or 1)),
+            defense=max(1, int(place.get("防御", 1) or 1)),
+            hp=foe_hp, hp_max=foe_hp,
+            bao=float(place.get("暴击率", 0) or 0),
+            speed=max(1, int(place.get("速度", 100) or 100)),
+        )
+        self._prepare_original_dungeon_battle(doc, player, foe)
+        result = run_1v1(player, foe, rng,
+                         skip_first=(1,) if foe.effects.pop("_困龙封印", False) else (),
+                         opening_log=player.tags.pop("opening_log", ()))
+        doc.ext["hp"] = max(0, int(result.a_hp))
+        fashan_state = doc.ext.get("fashan") if isinstance(doc.ext.get("fashan"), dict) else {}
+        fashan_action = fashan_state.get("action")
+        if isinstance(fashan_action, dict) and fashan_action.get("kind") == "原版地点":
+            body_max = max(1, int(fashan_state.get("hp_max", 1) or 1))
+            fashan_state["hp"] = min(
+                body_max,
+                int(body_max * max(0, int(result.a_hp)) / max(1, int(player.hp_max))))
+        result_log = list(result.log)
+        return {"winner": result.winner, "hp": result.a_hp,
+                "log": result_log, "enemy_hp": result.b_hp,
+                "a_hp": result.a_hp, "a_hp_max": player.hp_max,
+                "_enemy": foe, "_battle_result": result,
+                "loot_multiplier_state": (dict(row["_loot_multiplier_state"])
+                                           if isinstance(row.get("_loot_multiplier_state"), Mapping)
+                                           else None),
+                "gongfa_triggers": list(player.tags.get("gongfa_triggers") or ()),
+                "battle_notes": result_log}
+
+    def _fashan_named_place_battle(self, doc: PlayerDoc, row: dict,
+                                   rng: random.Random,
+                                   now: float | None = None) -> dict:
+        from .core.combat import run_1v1
+        from .core.combat.engine import Fighter
+        from .core.combat.loadout import build_fighter
+        from .core import fashan as fashan_mod
+        from .core import secret as secret_mod
+
+        place_name = str(row.get("name") or row.get("place") or "")
+        tier_raw = row.get("XF", row.get("_sect_xianfu_tier", -1))
+        try:
+            xianfu_tier = int(tier_raw) if tier_raw is not None else -1
+        except (TypeError, ValueError):
+            xianfu_tier = -1
+        place_id = row.get("id")
+        try:
+            place_id = int(place_id) if place_id is not None else None
+        except (TypeError, ValueError):
+            place_id = None
+        place = secret_mod.original_monster(
+            place_name, rng, self.content.table, xianfu_tier, place_id)
+        state = fashan_mod.state_of(doc)
+        st = self._stats(doc)
+        hp_max = max(1, int(state.get("hp_max", st.hp) or st.hp))
+        hp = max(0, min(hp_max, int(doc.ext.get("hp", hp_max) or 0)))
+        if not isinstance(place, Mapping):
+            return {"winner": 1, "hp": hp, "a_hp": hp, "a_hp_max": hp_max,
+                    "log": ["地点守卫配置缺失，法身代行失败。"],
+                    "state_updates": {"fashan": {"hp": hp}}}
+        player = build_fighter(doc, doc.name or "道友", st.atk, st.defense,
+                               max(1, hp), st.bao, self.item_index.get,
+                               skill_tables={
+                                   "atk": self.content.table("item/技能组/攻击技能") or [],
+                                   "def": self.content.table("item/技能组/防御技能") or [],
+                                   "heal": self.content.table("item/技能组/治疗技能") or [],
+                                   "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+                               })
+        player.hp_max = hp_max
+        player.hp = max(1, hp)
+        foe_hp = max(1, int(place.get("当前血量", place.get("血量", 1)) or 1))
+        foe = Fighter(
+            name=str(place.get("名号") or place_name or "副本守关者"),
+            atk=max(1, int(place.get("攻击", 1) or 1)),
+            defense=max(1, int(place.get("防御", 1) or 1)),
+            hp=foe_hp, hp_max=foe_hp,
+            bao=float(place.get("暴击率", 0) or 0),
+            speed=max(1, int(place.get("速度", 100) or 100)),
+        )
+        self._prepare_original_dungeon_battle(doc, player, foe)
+        result = run_1v1(player, foe, rng,
+                         skip_first=(1,) if foe.effects.pop("_困龙封印", False) else (),
+                         opening_log=player.tags.pop("opening_log", ()))
+        fashan_hp = max(0, min(hp_max, int(result.a_hp)))
+        return {"winner": result.winner, "hp": fashan_hp,
+                "a_hp": fashan_hp, "a_hp_max": hp_max,
+                "log": list(result.log), "enemy_hp": max(0, int(result.b_hp)),
+                "_enemy": foe, "_battle_result": result,
+                "gongfa_triggers": list(player.tags.get("gongfa_triggers") or ()),
+                "battle_notes": list(result.log),
+                "state_updates": {"story": copy.deepcopy(doc.ext.get("story")),
+                                  "legacy_source": copy.deepcopy(
+                                      doc.ext.get("legacy_source")),
+                                  "fashan": {"hp": fashan_hp}}}
+
+    def _prepare_original_dungeon_battle(self, doc: PlayerDoc, player,
+                                        enemy) -> None:
+        """Consume one source-shaped PVE formation on the staged actor."""
+        ext = doc.ext if isinstance(doc.ext, dict) else {}
+        legacy = ext.get("legacy_source")
+        legacy = legacy if isinstance(legacy, dict) else {}
+        story_raw = ext.get("story")
+        story_raw = story_raw if isinstance(story_raw, dict) else {}
+        story = story_npc.state_of(doc)
+        arrays_off = (bool(story_raw["arrays_off"])
+                      if "arrays_off" in story_raw else bool(legacy.get("PVE阵法停用")))
+        if arrays_off:
+            ext["story"] = story
+            return
+
+        learned = ext.get("gongfa")
+        if learned is None:
+            learned = legacy.get("学习的功法", [])
+        if isinstance(learned, Mapping):
+            learned_names = {str(name) for name in learned}
+        elif isinstance(learned, (list, tuple, set)):
+            learned_names = {
+                str(item.get("name") or "") if isinstance(item, Mapping) else str(item)
+                for item in learned
+            }
+        else:
+            learned_names = set()
+        formation_boost = 0.15 if "组字秘" in learned_names else 0.0
+
+        source_lists = [
+            ("self", "自刻PVE阵纹", legacy.get("自刻PVE阵纹")),
+            ("emperor", "黑皇PVE阵纹", legacy.get("黑皇PVE阵纹")),
+        ]
+        active = None
+        selected = str(legacy.get("当前PVE阵法") or "")
+        if selected:
+            for source, key, rows in source_lists:
+                if isinstance(rows, list):
+                    active = next((row for row in rows
+                                   if isinstance(row, dict)
+                                   and str(row.get("名称") or "") == selected
+                                   and int(row.get("剩余次数", 0) or 0) > 0), None)
+                    if active:
+                        active_source, active_list_key = source, key
+                        break
+            if not active:
+                legacy.pop("当前PVE阵法", None)
+        if not active:
+            for source, key, rows in source_lists:
+                if not isinstance(rows, list):
+                    continue
+                active = next((row for row in rows if isinstance(row, dict)
+                               and int(row.get("剩余次数", 0) or 0) > 0), None)
+                if active:
+                    active_source, active_list_key = source, key
+                    break
+        if not active:
+            arrays = story.get("arrays") if isinstance(story.get("arrays"), list) else []
+            active = next((row for row in arrays if isinstance(row, dict)
+                           and int(row.get("left", 0) or 0) > 0), None)
+            if active:
+                active_source, active_list_key = "emperor", "story"
+        if not active:
+            ext["story"] = story
+            return
+
+        name = str(active.get("名称" if active_list_key != "story" else "name")
+                   or active.get("name") or active.get("名称") or "")
+        remaining_key = "剩余次数" if active_list_key != "story" else "left"
+        remaining = max(0, int(active.get(remaining_key, 0) or 0))
+        if name == "山河困龙阵":
+            enemy.atk = max(1, math.floor(max(0, int(enemy.atk)) * (0.85 - formation_boost)))
+            enemy.defense = max(0, math.floor(max(0, int(enemy.defense)) * (0.55 - formation_boost)))
+            enemy.effects["_困龙封印"] = True
+        elif name == "无始杀阵":
+            player.atk = max(1, math.floor(max(0, int(player.atk)) * (2 + formation_boost * 2)))
+            player.bao = min(1.0, round(float(player.bao or 0.0) + 0.2
+                                        + formation_boost / 2, 4))
+        else:
+            ext["story"] = story
+            return
+
+        if formation_boost:
+            player.tags.setdefault("gongfa_triggers", []).append("组字秘")
+
+        active[remaining_key] = remaining - 1
+        if active[remaining_key] <= 0:
+            if active_list_key == "story":
+                story["arrays"] = [item for item in story["arrays"] if item is not active]
+            else:
+                legacy[active_list_key] = [item for item in legacy[active_list_key]
+                                           if item is not active]
+        chars = story.get("chars") if isinstance(story.get("chars"), dict) else {}
+        emperor = chars.get("黑皇") if isinstance(chars.get("黑皇"), dict) else None
+        if emperor is not None:
+            story_npc._event(emperor, f"{name}激活（剩{remaining - 1}次）")
+        ext["story"] = story
+        player.tags.setdefault("opening_log", []).append(
+            f"【黑皇阵纹·{name}】阵纹复苏，覆盖战场。"
+            + ("敌方首回合无法出手。" if name == "山河困龙阵"
+               else f"攻击 ×{2 + formation_boost * 2:g}，暴击 +{0.2 + formation_boost / 2:.1%}。"))
+
+    def _resolve_original_npc_protector(self, doc: PlayerDoc,
+                                        battle_result: Mapping[str, Any],
+                                        rng: random.Random, log: list[str], now: float
+                                        ) -> dict[str, Any]:
+        if int(battle_result.get("winner", 0)) != 1:
+            return {"triggered": False, "saved": False,
+                    "resource_base_override": None,
+                    "hp": max(0, int(battle_result.get("hp", 0) or 0))}
+        story = story_npc.state_of(doc)
+        protector = story_npc.begin_travel_protector(doc, story, now)
+        if not protector:
+            return {"triggered": False, "saved": False,
+                    "resource_base_override": None,
+                    "hp": max(0, int(battle_result.get("hp", 0) or 0))}
+        doc.ext["story"] = story
+        enemy = battle_result.get("_enemy")
+        if enemy is None:
+            return {"triggered": True, "saved": False,
+                    "resource_base_override": {"exp": 800, "xueqi": 0},
+                    "hp": max(0, int(battle_result.get("hp", 0) or 0)),
+                    "state_updates": {"story": copy.deepcopy(story)}}
+        name = str(protector.get("name") or "护道人")
+        combatant = protector.get("combatant")
+        combatant = combatant if isinstance(combatant, Mapping) else {}
+        level = int(combatant.get("mijinglevel_id") or {
+            "柳神": 18, "苏灵": 24, "狠人大帝": 20,
+        }.get(name, 0))
+        config = story_npc.TRAVEL_PROTECTORS.get(name) or {}
+        log.extend([str(config.get("intro") or f"【护道人·{name}】及时现身。"),
+                    f"{name}道：「既已应下护道之约，此劫便不该落在你身上。」"])
+        if level >= 19:
+            won = True
+            log.append(f"{name}一念落下，{enemy.name}被护道法则抹去。")
+        else:
+            from .core.combat import run_1v1
+            from .core.combat.loadout import build_xijie_npc_fighter
+            protector_fighter = build_xijie_npc_fighter(
+                combatant, self.item_index,
+                {"atk": self.content.table("item/技能组/攻击技能") or [],
+                 "def": self.content.table("item/技能组/防御技能") or [],
+                 "heal": self.content.table("item/技能组/治疗技能") or [],
+                 "boost": self.content.table("item/技能组/灵根增幅技能") or []})
+            result = run_1v1(protector_fighter, copy.deepcopy(enemy), rng)
+            log.extend(result.log)
+            won = result.winner == 0
+        if won:
+            fashan_state = (doc.ext.get("fashan")
+                            if isinstance(doc.ext.get("fashan"), dict) else {})
+            fashan_action = fashan_state.get("action")
+            max_hp = (max(1, int(fashan_state.get("hp_max", 1) or 1))
+                      if isinstance(fashan_action, dict)
+                      and fashan_action.get("kind") == "原版地点"
+                      else max(1, int(self._hp_pair(doc)[1])))
+            exp, xueqi = 1600, 1200
+            log.append(f"【护道成功】{name}击退来敌，修为 +{exp:,}，血气 +{xueqi:,}。")
+            hp = max_hp
+            return {"triggered": True, "saved": True,
+                    "resource_base_override": {"exp": exp, "xueqi": xueqi},
+                    "hp": hp,
+                    "state_updates": {"story": copy.deepcopy(story),
+                                      "hp": hp if not (isinstance(fashan_action, dict)
+                                                       and fashan_action.get("kind") == "原版地点")
+                                      else max(0, int(doc.ext.get("hp", 0) or 0)),
+                                      "fashan": {"hp": hp} if isinstance(fashan_action, dict)
+                                      and fashan_action.get("kind") == "原版地点" else None}}
+        log.append(f"【护道受挫】{name}未能击退来敌；修为 +800。")
+        return {"triggered": True, "saved": False,
+                "resource_base_override": {"exp": 800, "xueqi": 0},
+                "hp": max(0, int(battle_result.get("hp", 0) or 0)),
+                "state_updates": {"story": copy.deepcopy(story)}}
+
+    def _finish_original_named_battle(self, doc: PlayerDoc, action: Mapping[str, Any],
+                                      player, enemy, result, rng: random.Random,
+                                      now: float | None = None) -> dict[str, Any]:
+        log = list(result.log)
+        extra_items: dict[str, int] = {}
+        fashan_state = (doc.ext.get("fashan")
+                        if isinstance(doc.ext.get("fashan"), dict) else {})
+        fashan_action = fashan_state.get("action")
+        actor_hp = max(0, int(result.a_hp))
+        return {"winner": result.winner, "hp": max(0, actor_hp),
+                "a_hp": max(0, actor_hp), "a_hp_max": max(1, int(player.hp_max)),
+                "log": log, "enemy_hp": max(0, int(result.b_hp)),
+                "_enemy": enemy, "_battle_result": result,
+                "extra_items": extra_items,
+                "loot_multiplier_state": (dict(action["_loot_multiplier_state"])
+                                           if isinstance(action.get("_loot_multiplier_state"), Mapping)
+                                           else None),
+                "gongfa_triggers": list(player.tags.get("gongfa_triggers") or ()),
+                "battle_notes": log,
+                "state_updates": {"story": copy.deepcopy(doc.ext.get("story")),
+                                  "legacy_source": copy.deepcopy(
+                                      doc.ext.get("legacy_source")),
+                                  "hp": max(0, actor_hp),
+                                  "fashan": {"hp": max(0, int(fashan_state.get("hp", 0) or 0))}
+                                  if isinstance(fashan_action, dict)
+                                  and fashan_action.get("kind") == "原版地点" else None}}
+
+    def _original_dungeon_pupil_followup(self, doc: PlayerDoc, place: str,
+                                         base_items: Mapping[str, int],
+                                         awarded_items: Mapping[str, int],
+                                         inventory: Mapping[str, int],
+                                         rng: random.Random) -> tuple[dict[str, int], list[str]]:
+        if place != "大荒峡谷" or sp_mod.stage_of(doc) < 1:
+            return {}, []
+        supreme = sp_mod.state_of(doc)
+        source = doc.ext.get("legacy_source")
+        source = source if isinstance(source, Mapping) else {}
+        source_supreme = source.get("至尊之路")
+        source_supreme = source_supreme if isinstance(source_supreme, Mapping) else {}
+        if (bool(supreme.get("pupil") or source_supreme.get("重瞳"))
+                or int(inventory.get("重瞳本源", 0) or 0)
+                + int((base_items or {}).get("重瞳本源", 0) or 0)
+                + int((awarded_items or {}).get("重瞳本源", 0) or 0) > 0):
+            return {}, []
+        if rng.random() >= 0.10:
+            return {}, []
+
+        from .core.combat import run_1v1
+        from .core.combat.loadout import build_fighter, build_xijie_npc_fighter
+        stats = self._stats(doc)
+        current_hp, hp_max = self._hp_pair(doc)
+        fashan_state = doc.ext.get("fashan") if isinstance(doc.ext.get("fashan"), dict) else {}
+        fashan_action = fashan_state.get("action")
+        if isinstance(fashan_action, dict) and fashan_action.get("kind") == "原版地点":
+            hp_max = max(1, int(fashan_state.get("hp_max", hp_max) or hp_max))
+            current_hp = max(0, min(hp_max, int(fashan_state.get("hp", current_hp) or 0)))
+        player = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
+                               max(1, current_hp), stats.bao, self.item_index.get,
+                               skill_tables={
+                                   "atk": self.content.table("item/技能组/攻击技能") or [],
+                                   "def": self.content.table("item/技能组/防御技能") or [],
+                                   "heal": self.content.table("item/技能组/治疗技能") or [],
+                                   "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+                               })
+        player.hp_max = max(1, int(hp_max))
+        player.hp = max(1, min(player.hp_max, int(current_hp)))
+        opponent_hp = max(1, math.trunc(int(hp_max) * 0.8))
+        opponent = {"名号": "大荒重瞳者",
+                    "攻击": max(1, math.trunc(int(stats.atk) * 0.6)),
+                    "防御": max(1, math.trunc(int(stats.defense) * 0.65)),
+                    "当前血量": opponent_hp, "血量上限": opponent_hp,
+                    "暴击率": min(0.35, float(stats.bao or 0.1)),
+                    "暴击伤害": float(player.crit_damage or 1.5),
+                    "速度": int(player.speed or 100),
+                    "灵根": {"name": "重瞳者", "type": "重瞳", "法球倍率": 3,
+                             "攻击": 5, "防御": 5, "生命": 5},
+                    "法球倍率": 3,
+                    "学习的功法": []}
+        foe = build_xijie_npc_fighter(
+            opponent, self.item_index,
+            {"atk": self.content.table("item/技能组/攻击技能") or [],
+             "def": self.content.table("item/技能组/防御技能") or [],
+             "heal": self.content.table("item/技能组/治疗技能") or [],
+             "boost": self.content.table("item/技能组/灵根增幅技能") or []})
+        # Source hasSupremeInnate maps 重瞳者 to the 重瞳 skill name.
+        for key, path in (("atk_skills", "item/技能组/攻击技能"),
+                          ("def_skills", "item/技能组/防御技能")):
+            pool = [dict(skill) for skill in self.content.table(path) or []
+                    if isinstance(skill, Mapping) and skill.get("name") == "重瞳"]
+            if pool:
+                foe.tags[key] = pool
+        result = run_1v1(player, foe, rng)
+        notes = ["【大荒峡谷·重瞳者】将要离开时，一名重瞳者拦住去路。",
+                 *result.log,
+                 ("你击败重瞳者，获得【重瞳本源】×1。" if result.winner == 0
+                  else "你不敌重瞳者，重伤退开。")]
+        final_hp = max(1, int(result.a_hp))
+        if isinstance(fashan_action, dict) and fashan_action.get("kind") == "原版地点":
+            fashan_state["hp"] = min(int(fashan_state.get("hp_max", hp_max) or hp_max), final_hp)
+        else:
+            doc.ext["hp"] = min(int(hp_max), final_hp)
+        return ({"重瞳本源": 1} if result.winner == 0 else {}), notes
+
+    async def _settle_player_dungeon_action(self, doc: PlayerDoc, now: float,
+                                            rng: random.Random, *,
+                                            event: AstrMessageEvent | None = None
+                                            ) -> tuple[bool, str, str]:
+        """Settle one staged true-body, addiction or Fashan action atomically."""
+        uid = str(doc.uid)
+        latest = await self.db.get_player(uid)
+        if not latest:
+            return False, "玩家档案不存在。", ""
+        doc = PlayerDoc(**latest)
+        original = doc.model_copy(deep=True)
+        action = (original.ext or {}).get("original_expedition")
+        addiction = (original.ext or {}).get(dungeon.PLANE_ADDICT_KEY)
+        fs = (original.ext or {}).get("fashan")
+        fs = fs if isinstance(fs, dict) else {}
+        fs_action = fs.get("action")
+        has_fashan = isinstance(fs_action, dict) and fs_action.get("kind") == "原版地点"
+        if not isinstance(action, dict) and not isinstance(addiction, dict) and not has_fashan:
+            return False, "", ""
+
+        async with self.db.calamity_lock:
+            cal_before = await self.db.get_calamity()
+            cal = calamity.ensure(copy.deepcopy(cal_before or {}))
+            era_state = await self.db.get_era()
+            inventory = await self.db.get_inventory(uid)
+            dead_planes = await self._dead_planes()
+            plane_data = self._plane_data()
+            world_year = rev_mod.world_year_of(await self.db.get_era())
+            era_index = int(era_mod.state_of(world_year).get("index") or 0)
+            unknown = []
+            for plane_name in plane_data:
+                if (plane_name in plane.SHENGXU_PLANES
+                        or plane_name in {"彼岸世界", "复活地球", "试炼宇宙", "剑与魔法"}
+                        or plane_name in dead_planes or plane.has_coordinate(original, plane_name)):
+                    continue
+                quote = plane.quote(original, plane_name)
+                if plane_name in plane.SQUARE_MAP_PLANES or quote.get("enough_target"):
+                    unknown.append(str(plane_name))
+            daily_context = {"unknown": unknown, "world_year": world_year,
+                             "era_index": era_index, "plane_data": plane_data,
+                             "dead_planes": dead_planes,
+                             "event_chance": rev_mod.DUNGEON_TRIGGER_CHANCE,
+                             "treasure_names": self._rev_treasure_candidates(cal),
+                             "tianjiao_rows": self._tianjiao_rows(),
+                             "tianjiao_world": copy.deepcopy(await self.db.get_tianjiao()),
+                             "calamity": cal,
+                             "inventory": inventory}
+            pet_food_rows = self.content.table("仙宠口粮列表") or []
+            staged = original.model_copy(deep=True)
+            gains: dict[str, int] = {}
+            messages: list[str] = []
+            event_texts: list[str] = []
+
+            def pupil_callback(actor, place_name, base_items, special_items, pupil_rng):
+                observed = dict(inventory or {})
+                for source in (base_items, special_items):
+                    if isinstance(source, Mapping):
+                        for name, amount in source.items():
+                            observed[str(name)] = max(0, int(observed.get(str(name), 0) or 0)
+                                                      + int(amount or 0))
+                items, notes = self._original_dungeon_pupil_followup(
+                    actor, str(place_name or ""), base_items or {}, special_items or {},
+                    observed, pupil_rng)
+                fs_state = actor.ext.get("fashan") if isinstance(actor.ext.get("fashan"), dict) else {}
+                fs_act = fs_state.get("action") if isinstance(fs_state, dict) else None
+                hp = (int(fs_state.get("hp", 0) or 0)
+                      if isinstance(fs_act, dict) and fs_act.get("kind") == "原版地点"
+                      else int(actor.ext.get("hp", 0) or 0))
+                return {"items": items, "notes": notes, "hp": hp}
+
+            def location_event_callback(actor, place_name, event_now, event_rng,
+                                        event_inventory, item_lookup, **kwargs):
+                return dungeon_location_events.apply_dungeon_location_events(
+                    actor, str(place_name or ""), float(event_now), event_rng,
+                    event_inventory, item_lookup,
+                    plane_name=str(kwargs.get("plane_name") or ""),
+                    loot=kwargs.get("loot") if isinstance(kwargs.get("loot"), Mapping) else None,
+                    world=kwargs.get("world") if isinstance(kwargs.get("world"), dict) else None,
+                    raw_won=bool(kwargs.get("raw_won")),
+                    phase=str(kwargs.get("phase") or "before_malignant"))
+
+            def discover_ring_memory(actor, discovery_rng):
+                st = rein_mod._world(cal)
+                drops = [drop for drop in st.get("drops", ())
+                         if isinstance(drop, Mapping)
+                         and float(drop.get("exp", 0) or 0) > float(now)]
+                memories = [str(value) for value in (actor.ext.get(rein_mod.DROP_MEMORY_KEY) or ())]
+                known = set(memories)
+                candidates = [drop for drop in drops
+                              if str(drop.get("id") or "") not in known]
+                if discovery_rng.random() >= 0.03 or not candidates:
+                    return ""
+                drop = candidates[discovery_rng.randrange(len(candidates))]
+                drop_id = str(drop.get("id") or "")
+                if not drop_id:
+                    return ""
+                memories.append(drop_id)
+                actor.ext[rein_mod.DROP_MEMORY_KEY] = memories[-rein_mod.DROP_MEMORY_CAP:]
+                coords = drop.get("coords") if isinstance(drop.get("coords"), Mapping) else {}
+                return (f"【遗物残忆】秘境深处的一缕执念触动识海，你记起了"
+                        f"{drop.get('name') or '某位修士'}遗落的纳戒："
+                        f"{drop.get('plane') or '未知位面'}坐标"
+                        f"({coords.get('x')}, {coords.get('y')})。")
+
+            def victory(actor, place_name, token, *, base_items=None,
+                        has_item_drop=True, reward_row=None,
+                        multiplier_state=None, pet_food_state=None,
+                        sect_addiction=False, defer_memory_discovery=False,
+                        actor_kind="true_body", location_clear=True):
+                automatic = actor_kind == "automatic_fashan"
+                source = dungeon.collect_original_dungeon_rewards(
+                    actor, place_name, token, now, rng, innate_state=xt_mod.world_of(cal),
+                    daily_coordinate=daily_context, pet_food_rows=pet_food_rows,
+                    base_items=base_items, has_item_drop=bool(has_item_drop),
+                    reward_row=reward_row, location_clear=location_clear,
+                    item_lookup=self.item_index.get,
+                    sect_addiction=sect_addiction,
+                    fas_han_proxy=actor_kind == "explicit_fashan",
+                    fas_han_single=automatic,
+                    pupil_callback=(pupil_callback if actor_kind == "true_body" else None),
+                    pet_food_state=pet_food_state,
+                    loot_multiplier_state=multiplier_state)
+                if not source.get("applied", True):
+                    return {"items": {}, "notes": [], "event_text": "",
+                            "resource_extra": 0, "applied": False}
+                text = str(source.get("event_text") or "")
+                if text:
+                    event_texts.append(text)
+                memory_note = ("" if defer_memory_discovery
+                               else discover_ring_memory(actor, rng))
+                return {"items": dict(source.get("items") or {}),
+                        "notes": [*list(source.get("notes") or []),
+                                  *([memory_note] if memory_note else [])],
+                        "event_text": text,
+                        "applied": bool(source.get("applied", True)),
+                        "resource_extra": 0}
+
+            def success_settlement(actor, current, battle, snapshot, *, receipt=None,
+                                   sect_addiction=False, defer_memory_discovery=False):
+                action_row = current.get("row") if isinstance(current.get("row"), Mapping) else {}
+                place_name = str(current.get("place") or action_row.get("name") or "")
+                token = str(receipt or snapshot.get("collector_receipt")
+                            or current.get("settlement_id") or "")
+                loot = snapshot.get("loot") if isinstance(snapshot.get("loot"), Mapping) else {}
+                multiplier_state = (snapshot.get("loot_multiplier_state")
+                                    if isinstance(snapshot.get("loot_multiplier_state"), Mapping)
+                                    else {})
+                base_items = dungeon.original_dungeon_tier_items(
+                    actor, loot, multiplier_state, inventory, self.item_index.get)
+                if not base_items and loot.get("name") and str(loot.get("tier") or "none") == "none":
+                    base_items = {str(loot["name"]): max(0, int(loot.get("quantity", 1) or 1))}
+                outcome = victory(actor, place_name, token, base_items=base_items,
+                                  has_item_drop=str(loot.get("tier") or "none") != "none",
+                                  reward_row=action_row, multiplier_state=multiplier_state,
+                                  pet_food_state=snapshot.get("pet_food_state"),
+                                  sect_addiction=sect_addiction,
+                                  location_clear=not sect_addiction,
+                                  defer_memory_discovery=defer_memory_discovery)
+                return outcome
+
+            def after_defeat(actor, current, *args):
+                current = current if isinstance(current, Mapping) else {}
+                if len(args) >= 3:
+                    _row, battle, _snapshot = args[:3]
+                else:
+                    battle, _snapshot = args[:2]
+                log = list(battle.get("log") or [])
+                before = len(log)
+                protector = self._resolve_original_npc_protector(
+                    actor, battle, rng, log, float(now))
+                return {**dict(protector), "notes": [
+                    *list(protector.get("notes") or ()), *log[before:]]}
+
+            def expedition_post_round(actor, row, round_index, battle, snapshot):
+                # 原版 SecretPlaceTask 结算尾部：天骄旧怨偷袭 + 纳戒残念显化
+                notes = []
+                tianjiao_world = daily_context.get("tianjiao_world")
+                tianjiao_rows = list(daily_context.get("tianjiao_rows") or ())
+                target = tj_mod.select_dungeon_ambush(
+                    actor, tianjiao_rows, tianjiao_world, float(now),
+                    float(daily_context.get("world_year", 0) or 0), rng)
+                if target:
+                    damage = tj_mod.apply_dungeon_sneak_attack(
+                        actor, self._hp_pair(actor)[1], rng)
+                    notes.append(
+                        f"【旧怨偷袭】{target['name']}趁你下本结算、心神松懈时隔空出手，"
+                        f"额外削去 {int(damage['damage']):,} 点气血，"
+                        f"当前仅余 {int(damage['remaining_hp']):,}。")
+                memory_note = discover_ring_memory(actor, rng)
+                if memory_note:
+                    notes.append(memory_note)
+                return {"notes": notes}
+
+            if isinstance(action, dict):
+                staged.ext["original_expedition"] = copy.deepcopy(action)
+                settled, text, item_delta, result = dungeon.settle_original_expedition(
+                    staged, now, rng,
+                    battle_runner=lambda actor, current, battle_rng:
+                        self._original_dungeon_battle(
+                            actor, {**current, "_inventory_snapshot": dict(inventory or {})},
+                            battle_rng, now),
+                    defeat_callback=after_defeat,
+                    victory_callback=success_settlement,
+                    post_round_callback=expedition_post_round,
+                    innate_state=xt_mod.world_of(cal),
+                    daily_coordinate={**daily_context,
+                                      "settlement_plane": plane.current(plane.state_of(staged))},
+                    pet_food_rows=pet_food_rows, loot_rates=era_mod.seal_rates(era_state),
+                    inventory=inventory, item_lookup=self.item_index.get,
+                    location_event_callback=location_event_callback)
+                if not settled:
+                    return False, text or "", ""
+                gains.update(item_delta)
+                messages.append(text)
+
+            elif isinstance(addiction, dict):
+                staged.ext["plane_addiction"] = copy.deepcopy(addiction)
+                root_seed = str(addiction.get("settlement_seed") or
+                                f"{uid}:plane-addict:{addiction.get('start_at', 0)}")
+
+                def addiction_success(actor, row, round_no, battle, snapshot, delta):
+                    receipt = str(snapshot.get("collector_receipt") or
+                                  snapshot.get("receipt") or f"{root_seed}:{round_no}")
+                    current = {"row": row, "place": row.get("name") or addiction.get("place")}
+                    return success_settlement(
+                        actor, current, battle, snapshot, receipt=receipt,
+                        sect_addiction=str(addiction.get("kind") or "") == "宗门秘境",
+                        defer_memory_discovery=True)
+
+                def addiction_defeat(actor, row, battle, snapshot):
+                    log = list(battle.get("log") or [])
+                    before = len(log)
+                    protector = self._resolve_original_npc_protector(
+                        actor, battle, rng, log, float(now))
+                    return {**dict(protector), "notes": [
+                        *list(protector.get("notes") or ()), *log[before:]]}
+
+                def addiction_post_round(actor, row, round_index, battle, snapshot):
+                    notes = []
+                    tianjiao_world = daily_context.get("tianjiao_world")
+                    tianjiao_rows = list(daily_context.get("tianjiao_rows") or ())
+                    target = tj_mod.select_dungeon_ambush(
+                        actor, tianjiao_rows, tianjiao_world, float(now),
+                        float(daily_context.get("world_year", 0) or 0), rng)
+                    if target:
+                        fs_state = actor.ext.get("fashan") if isinstance(actor.ext.get("fashan"), dict) else {}
+                        fs_action = fs_state.get("action") if isinstance(fs_state, dict) else None
+                        is_fashan = isinstance(fs_action, dict) and fs_action.get("kind") == "原版地点"
+                        hp_max = (max(1, int(fs_state.get("hp_max", 1) or 1))
+                                  if is_fashan else self._hp_pair(actor)[1])
+                        old_hp = actor.ext.get("hp")
+                        if is_fashan:
+                            actor.ext["hp"] = max(0, int(fs_state.get("hp", 0) or 0))
+                        damage = tj_mod.apply_dungeon_sneak_attack(actor, hp_max, rng)
+                        if is_fashan:
+                            fs_state["hp"] = int(damage["remaining_hp"])
+                            if old_hp is None:
+                                actor.ext.pop("hp", None)
+                            else:
+                                actor.ext["hp"] = old_hp
+                        notes.append(
+                            f"【旧怨偷袭】{target['name']}趁连续探索结算时暗中出手，"
+                            f"额外削去 {int(damage['damage']):,} 点气血，"
+                            f"当前仅余 {int(damage['remaining_hp']):,}。")
+
+                    memory_note = discover_ring_memory(actor, rng)
+                    if memory_note:
+                        notes.append(memory_note)
+                    return {"notes": notes}
+
+                def addiction_battle(actor, row, battle_rng):
+                    return self._plane_addiction_battle(actor, dict(row), battle_rng, now)
+
+                settled, text, item_delta = dungeon.settle_plane_addiction(
+                    staged, now, rng, battle_runner=addiction_battle,
+                    victory_callback=addiction_success, defeat_callback=addiction_defeat,
+                    post_round_callback=addiction_post_round,
+                    innate_state=xt_mod.world_of(cal), loot_rates=era_mod.seal_rates(era_state),
+                    daily_context={**daily_context,
+                                   "settlement_plane": plane.current(plane.state_of(staged))},
+                    pet_food_rows=pet_food_rows,
+                    inventory=inventory, item_lookup=self.item_index.get,
+                    location_event_callback=location_event_callback)
+                if not settled:
+                    return False, text or "", ""
+                gains.update(item_delta)
+                messages.append(text or "")
+
+            fs_state = fashan.state_of(staged)
+            fs_action = fs_state.get("action")
+            fashan_settled = False
+            if isinstance(fs_action, dict) and fs_action.get("kind") == "原版地点":
+                attempt = staged.model_copy(deep=True)
+                previous_cal = cal
+                attempt_cal = copy.deepcopy(previous_cal)
+                previous_events = len(event_texts)
+                cal = attempt_cal
+                daily_context["calamity"] = attempt_cal
+
+                def fashan_round(actor, fs_action, token, battle_rng, won,
+                                 items, resources, tier_drop, battle_result):
+                    if not won:
+                        log = list(battle_result.get("log") or [])
+                        before = len(log)
+                        protector = self._resolve_original_npc_protector(
+                            actor, battle_result, battle_rng, log, float(now))
+                        return {**dict(protector),
+                                "protected": bool(protector.get("saved")),
+                                "notes": [*list(protector.get("notes") or ()), *log[before:]],
+                                "event_text": ""}
+                    automatic = bool(fs_action.get("automatic"))
+                    return victory(
+                        actor, str(fs_action.get("place") or ""), str(token or ""),
+                        base_items=items or {}, has_item_drop=bool(tier_drop),
+                        reward_row=fs_action.get("row"),
+                        multiplier_state=battle_result.get("loot_multiplier_state"),
+                        pet_food_state=battle_result.get("pet_food_state"),
+                        actor_kind="automatic_fashan" if automatic else "explicit_fashan")
+
+                fashan_settled, text, item_delta = fashan.settle_named_place(
+                    attempt, now, rng,
+                    battle_runner=lambda actor, row, battle_rng:
+                        self._fashan_named_place_battle(
+                            actor, {**dict(row), "_inventory_snapshot": dict(inventory or {})},
+                            battle_rng, now),
+                    round_callback=lambda actor, fs_action, token, battle_rng, won,
+                                         items, resources, tier_drop, battle_result:
+                        fashan_round(actor, fs_action, token, battle_rng, won,
+                                     items, resources, tier_drop, battle_result),
+                    inventory=inventory, item_lookup=self.item_index.get,
+                    loot_rates=era_mod.seal_rates(era_state), pupil_callback=pupil_callback,
+                    location_event_callback=location_event_callback,
+                    location_event_world=xt_mod.world_of(attempt_cal),
+                    innate_state=xt_mod.world_of(cal))
+                if fashan_settled:
+                    staged, cal = attempt, attempt_cal
+                    gains.update({str(name): int(amount or 0) + gains.get(str(name), 0)
+                                  for name, amount in item_delta.items()})
+                    messages.append(text)
+                else:
+                    cal = previous_cal
+                    daily_context["calamity"] = previous_cal
+                    del event_texts[previous_events:]
+
+            if not messages:
+                return False, "", ""
+            async with self.db.transaction():
+                for name, quantity in gains.items():
+                    if int(quantity) > 0:
+                        await self.db.add_items(uid, {str(name): int(quantity)})
+                    elif int(quantity) < 0 and not await self.db.remove_item(uid, str(name), -int(quantity)):
+                        raise RuntimeError(f"副本结算道具库存冲突：{name}")
+                await self.db.save_player(staged.model_dump())
+                if cal != calamity.ensure(copy.deepcopy(cal_before or {})):
+                    await self.db.save_calamity(cal)
+        return True, "\n".join(str(text) for text in messages if text), "\n".join(dict.fromkeys(event_texts))
+
+    async def _settle_due_dungeon_actions(self) -> None:
+        now = time.time()
+        for uid in await self.db.all_player_uids():
+            await self._settle_ordinary_addiction(str(uid), now)
+            async with self._pl_lock(uid):
+                raw = await self.db.get_player(uid)
+                if not raw:
+                    continue
+                doc = PlayerDoc(**raw)
+                state = (doc.ext or {}).get("fashan")
+                state = state if isinstance(state, dict) else {}
+                fashan_action = state.get("action")
+                ordinary_fashan = (isinstance(fashan_action, dict)
+                                   and fashan_action.get("kind") == "原版地点")
+                # 原版 shijianchangheTask/ShengxuExploreTask/SecretPlaceplusTask：
+                # 圣墟、界海、时间长河的法身行动到期由定时任务自动结算，无需手动收获。
+                special_fashan = (isinstance(fashan_action, dict)
+                                  and fashan_action.get("kind") in ("圣墟", "界海", "时间长河", "上苍之上")
+                                  and state.get("state") == "行动中"
+                                  and fashan.remaining(state, now) <= 0)
+                if (not isinstance((doc.ext or {}).get("original_expedition"), dict)
+                        and not isinstance((doc.ext or {}).get(dungeon.PLANE_ADDICT_KEY), dict)
+                        and not ordinary_fashan and not special_fashan):
+                    continue
+                rng = random.Random(f"{uid}:original-dungeon:{int(now)}")
+                if special_fashan:
+                    try:
+                        ok, msg = await self._settle_fashan_special(
+                            doc, now, rng, state, fashan_action)
+                    except Exception as exc:
+                        logger.warning(f"[zhutian] 玩家 {uid} 法身特殊行动结算未提交: {exc}")
+                        continue
+                    if ok:
+                        platform_id = str(fashan_action.get("platform_id") or "")
+                        group_id = str(fashan_action.get("group_id") or "")
+                        user_id = str(fashan_action.get("user_id") or "")
+                        if platform_id and group_id:
+                            await self._push_to_group(platform_id, group_id, "game", msg)
+                        elif platform_id and user_id:
+                            await self._push_to_user(platform_id, user_id, msg)
+                        else:
+                            # Legacy actions lack reliable origin-session metadata.
+                            await self._push_to_subscribers("game", msg)
+                    continue
+                try:
+                    settled, text, event_text = await self._settle_player_dungeon_action(
+                        doc, now, rng)
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 玩家 {uid} 原版副本结算未提交: {exc}")
+                    continue
+                if event_text:
+                    await self._push_to_subscribers("game", event_text)
+                action_before = ((raw.get("ext") or {}).get("original_expedition")
+                                 or (raw.get("ext") or {}).get(dungeon.PLANE_ADDICT_KEY) or {})
+                if not action_before and ordinary_fashan:
+                    action_before = fashan_action
+                platform_id = str((action_before or {}).get("platform_id") or "")
+                group_id = str((action_before or {}).get("group_id") or "")
+                if settled and platform_id and group_id:
+                    await self._push_to_group(platform_id, group_id, "game", text)
+
+    async def _settle_ordinary_addiction(self, uid: str, now: float, *,
+                                         player_lock_held: bool = False
+                                         ) -> tuple[bool, str]:
+        if not player_lock_held:
+            async with self._pl_lock(uid):
+                return await self._settle_ordinary_addiction_locked(uid, now)
+        return await self._settle_ordinary_addiction_locked(uid, now)
+
+    async def _settle_ordinary_addiction_locked(self, uid: str, now: float
+                                                ) -> tuple[bool, str]:
+        raw = await self.db.get_player(uid)
+        if not raw:
+            return False, ""
+        doc = PlayerDoc(**raw)
+        rec = doc.ext.get("addiction")
+        if not isinstance(rec, dict) or addict.remaining(rec, now) > 0:
+            return False, ""
+        receipt = addict.settlement_id(uid, rec)
+        receipts = [str(value) for value in (doc.ext.get("addiction_receipts") or ())]
+        if receipt in receipts:
+            staged = doc.model_copy(deep=True)
+            staged.ext.pop("addiction", None)
+            owner = staged.ext.get("addiction_state_owner")
+            if (isinstance(owner, dict)
+                    and str(owner.get("settlement_id") or "") == receipt):
+                if (staged.state == "沉迷中"
+                        and float(staged.state_start or 0.0)
+                        == float(owner.get("action_state_start", -1) or 0)):
+                    staged.state = str(owner.get("state") or "空闲")
+                    staged.state_start = float(owner.get("state_start", 0.0) or 0.0)
+                staged.ext.pop("addiction_state_owner", None)
+            elif (staged.state == "沉迷中"
+                  and float(staged.state_start or 0.0)
+                  == float(rec.get("start", -1) or 0)):
+                staged.state, staged.state_start = "空闲", 0.0
+            async with self.db.transaction():
+                latest = await self.db.get_player(uid)
+                if not latest:
+                    return False, ""
+                current = PlayerDoc(**latest)
+                current_rec = current.ext.get("addiction")
+                current_receipts = [str(value) for value in
+                                    (current.ext.get("addiction_receipts") or ())]
+                if (not isinstance(current_rec, dict)
+                        or addict.settlement_id(uid, current_rec) != receipt
+                        or receipt not in current_receipts):
+                    return False, ""
+                current.ext.pop("addiction", None)
+                owner = current.ext.get("addiction_state_owner")
+                if (isinstance(owner, dict)
+                        and str(owner.get("settlement_id") or "") == receipt):
+                    if (current.state == "沉迷中"
+                            and float(current.state_start or 0.0)
+                            == float(owner.get("action_state_start", -1) or 0)):
+                        current.state = str(owner.get("state") or "空闲")
+                        current.state_start = float(owner.get("state_start", 0.0) or 0.0)
+                    current.ext.pop("addiction_state_owner", None)
+                elif (current.state == "沉迷中"
+                      and float(current.state_start or 0.0)
+                      == float(current_rec.get("start", -1) or 0)):
+                    current.state, current.state_start = "空闲", 0.0
+                await self.db.save_player(current.model_dump())
+            return False, ""
+        stats = self._stats(doc)
+        hp_cur, _hp_max = self._hp_pair(doc)
+        rng = random.Random(f"{uid}:addict:{rec.get('start')}")
+        settled, hp_left = addict.simulate(
+            rec, (stats.atk, stats.defense, stats.hp), hp_cur,
+            stats.bao, self.drop_pool, rng)
+        staged = doc.model_copy(deep=True)
+        staged.stones += int(settled.get("stones", 0) or 0)
+        staged.exp += int(settled.get("exp", 0) or 0)
+        staged.ext["xueqi"] = int(staged.ext.get("xueqi", 0) or 0) + int(
+            settled.get("xueqi_gained", 0) or 0)
+        staged.ext["hp"] = max(0, int(hp_left))
+        staged.ext.pop("addiction", None)
+        owner = staged.ext.get("addiction_state_owner")
+        if (isinstance(owner, dict)
+                and str(owner.get("settlement_id") or "") == receipt):
+            if (staged.state == "沉迷中"
+                    and float(staged.state_start or 0.0)
+                    == float(owner.get("action_state_start", -1) or 0)):
+                staged.state = str(owner.get("state") or "空闲")
+                staged.state_start = float(owner.get("state_start", 0.0) or 0.0)
+            staged.ext.pop("addiction_state_owner", None)
+        elif (staged.state == "沉迷中"
+              and float(staged.state_start or 0.0)
+              == float(rec.get("start", -1) or 0)):
+            staged.state, staged.state_start = "空闲", 0.0
+        staged = addict.push_history(staged, settled)
+        staged.ext["addiction_receipts"] = (receipts + [receipt])[-128:]
+        async with self.db.transaction():
+            latest = await self.db.get_player(uid)
+            if not latest:
+                return False, ""
+            current = PlayerDoc(**latest)
+            current_rec = current.ext.get("addiction")
+            if not isinstance(current_rec, dict) or addict.settlement_id(uid, current_rec) != receipt:
+                return False, ""
+            current_receipts = [str(value) for value in (current.ext.get("addiction_receipts") or ())]
+            if receipt in current_receipts:
+                current.ext.pop("addiction", None)
+                current_owner = current.ext.get("addiction_state_owner")
+                if (isinstance(current_owner, dict)
+                        and str(current_owner.get("settlement_id") or "") == receipt):
+                    if (current.state == "沉迷中"
+                            and float(current.state_start or 0.0)
+                            == float(current_owner.get("action_state_start", -1) or 0)):
+                        current.state = str(current_owner.get("state") or "空闲")
+                        current.state_start = float(current_owner.get("state_start", 0.0) or 0.0)
+                    current.ext.pop("addiction_state_owner", None)
+                elif (current.state == "沉迷中"
+                      and float(current.state_start or 0.0)
+                      == float(current_rec.get("start", -1) or 0)):
+                    current.state, current.state_start = "空闲", 0.0
+                await self.db.save_player(current.model_dump())
+                return False, ""
+            staged.ext["addiction_receipts"] = (current_receipts + [receipt])[-128:]
+            staged.state, staged.state_start = current.state, current.state_start
+            current_owner = current.ext.get("addiction_state_owner")
+            if (isinstance(current_owner, dict)
+                    and str(current_owner.get("settlement_id") or "") == receipt
+                    and current.state == "沉迷中"
+                    and float(current.state_start or 0.0)
+                    == float(current_owner.get("action_state_start", -1) or 0)):
+                staged.state = str(current_owner.get("state") or "空闲")
+                staged.state_start = float(current_owner.get("state_start", 0.0) or 0.0)
+                staged.ext.pop("addiction_state_owner", None)
+            elif (not isinstance(current_owner, dict)
+                  and current.state == "沉迷中"
+                  and float(current.state_start or 0.0)
+                  == float(current_rec.get("start", -1) or 0)):
+                staged.state, staged.state_start = "空闲", 0.0
+            if (isinstance(current_owner, dict)
+                    and str(current_owner.get("settlement_id") or "") == receipt):
+                staged.ext.pop("addiction_state_owner", None)
+            await self.db.save_player(staged.model_dump())
+            if settled.get("items"):
+                await self.db.add_items(uid, dict(settled["items"]))
+        text = addict.summary_text(settled)
+        if settled.get("deaths"):
+            text += "\n你重伤倒地，先「#疗伤」。"
+        return True, text
+
+    def _original_dungeon_battle(self, doc: PlayerDoc, action: dict,
+                                 rng: random.Random, now: float | None = None) -> dict:
+        """Synchronous combat callback required by dungeon settlement API."""
+        from .core.combat import run_1v1
+        from .core.combat.engine import Fighter
+        from .core.combat.loadout import build_fighter
+        enemy_raw = action.get("enemy") if isinstance(action.get("enemy"), dict) else {}
+        if not enemy_raw:
+            raise ValueError("原版副本遭遇快照缺失")
+        stats = self._stats(doc)
+        hp, hp_max = self._hp_pair(doc)
+        player = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
+                               max(1, hp), stats.bao, self.item_index.get)
+        player.hp_max = max(1, int(hp_max))
+        player.hp = max(1, min(player.hp_max, int(hp)))
+        foe_hp = max(1, int(enemy_raw.get("当前血量", 1) or 1))
+        foe = Fighter(
+            name=str(enemy_raw.get("名号") or action.get("place") or "副本守关者"),
+            atk=max(1, int(enemy_raw.get("攻击", 1) or 1)),
+            defense=max(1, int(enemy_raw.get("防御", 1) or 1)),
+            hp=foe_hp, hp_max=foe_hp,
+            bao=float(enemy_raw.get("暴击率", 0) or 0),
+            speed=max(1, int(enemy_raw.get("速度", 100) or 100)),
+        )
+        self._prepare_original_dungeon_battle(doc, player, foe)
+        result = run_1v1(
+            player, foe, rng,
+            skip_first=(1,) if foe.effects.pop("_困龙封印", False) else (),
+            opening_log=player.tags.pop("opening_log", ()),
+        )
+        return self._finish_original_named_battle(doc, action, player, foe, result, rng, now)
+
+    @filter.command(CMD_RIVER, '遨游时间长河')
+    @_serialized_player_command
     async def handle_river(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
-        if err:
-            yield event.plain_result(err)
-            return
-        now = time.time()
-        msg = river.check(doc, now)
-        if msg:
-            yield event.plain_result(msg)
-            return
-        import random as _random
-        from .core.combat.loadout import build_fighter
-        rng = _random.Random(f"{doc.uid}:river:{now}")
-        st = self._stats(doc)
-        hp_cur, hp_max = self._hp_pair(doc)
-        lookup = self.item_index.get
-        body_table = self.content.table("Level/炼体境界") or []
-        qi_rows = self.content.table(doc.realm_table)
-
-        def build(name: str, mult: float):
-            if name == "__me__":
-                f = build_fighter(doc, doc.name or "道友", st.atk, st.defense, hp_cur, st.bao,
-                                  lookup, skill_tables={
-                                      "atk": self.content.table("item/技能组/攻击技能") or [],
-                                      "def": self.content.table("item/技能组/防御技能") or [],
-                                      "heal": self.content.table("item/技能组/治疗技能") or [],
-                                      "boost": self.content.table("item/技能组/灵根增幅技能") or [],
-                                  })
-                stg = trib.best_stage(doc)
-                if stg[2] > 1.0:
-                    f.atk = max(1, int(f.atk * stg[2]))
-                    f.defense = max(1, int(f.defense * stg[2]))
-                    f.hp_max = max(1, int(f.hp_max * stg[2]))
-                    f.hp = min(f.hp_max, max(1, int(f.hp * stg[2])))
-                for sk in f.tags.get("atk_skills") or []:
-                    sk["pr"] = min(0.95, float(sk.get("pr", 0) or 0) * stg[1])
-                atk_b = mingge.bonus(doc, "攻击加成")
-                if atk_b:
-                    f.atk = max(1, int(f.atk * (1 + atk_b)))
-                f.bao = min(1.0, f.bao + mingge.bonus(doc, "暴击加成"))
-                return f
-            row_q = qi_rows[min(int(doc.realm_index), len(qi_rows) - 1)]
-            row_b = body_table[min(int(doc.physique_index), len(body_table) - 1)]
-            return build_fighter(
-                doc, name,
-                max(1, int((int(row_q["基础攻击"]) + int(row_b["基础攻击"])) * mult)),
-                max(1, int((int(row_q["基础防御"]) + int(row_b["基础防御"])) * mult)),
-                max(1, int((int(row_q["基础血量"]) + int(row_b["基础血量"])) * mult)),
-                0.15, lookup,
-            )
-
-        text, gains = river.roam(doc, st, build, rng, now)
-        await self.db.save_player(doc.model_dump())
-        async for r in self._smart(event, text, "时间长河"):
-            yield r
+        uid = str(event.get_sender_id())
+        message = ''
+        async with self.db.calamity_lock:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(uid)
+                if not raw:
+                    message = '请先踏入仙途，创建角色后再继续。'
+                else:
+                    doc = PlayerDoc(**raw)
+                    now = time.time()
+                    message = river.check(doc, now) or ''
+                    if not message:
+                        state = await self._river_world()
+                        root = state['time_river']
+                        team, message = river_team.start_solo(state, doc.uid, doc, now, is_busy=lambda player_id, player: bool(player.state not in ('空闲', '历练中') or self._player_time_river_team(root, player_id, player)))
+                        if team:
+                            doc.state = '时间长河中'
+                            doc.ext['time_river_action'] = str(team['id'])
+                            await self.db.save_player(doc.model_dump())
+                            await self.db.save_calamity(state)
+        yield event.plain_result(message)
 
     @filter.command(CMD_RIVER_INFO, "时间长河")
     async def handle_river_info(self, event: AstrMessageEvent):
@@ -5973,7 +7375,7 @@ class ZhutianPlugin(Star):
             return None, err
         return doc, None
 
-    async def _fashan_run(self, event, fn):
+    async def _fashan_run(self, event, fn, *, route_action: bool = False):
         """fn(doc) -> (ok, msg)；成功后落库（法身状态全在 ext["fashan"]）。"""
         doc, err = await self._fashan_player(event)
         if err:
@@ -5981,8 +7383,27 @@ class ZhutianPlugin(Star):
             return
         ok, msg = fn(doc)
         if ok:
+            if route_action:
+                action = fashan.state_of(doc).get("action")
+                if isinstance(action, dict):
+                    action.update({
+                        "platform_id": str(event.get_platform_id() or ""),
+                        "group_id": str(event.get_group_id() or ""),
+                        "user_id": str(event.get_sender_id() or ""),
+                    })
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
+
+    async def _innate_dungeon_mult(self, doc: PlayerDoc) -> tuple[int, dict]:
+        """原版 getInnateDungeonRewardMultiplier：预览副本收益倍率（盘古待用未消费）。"""
+        world = xt_mod.world_of(await self.db.get_calamity())
+        mult = int(xt_mod.consume_dungeon_multiplier(doc, world, time.time(),
+                                                     consume=False))
+        return max(1, mult), world
+
+    def _commit_innate_dungeon_mult(self, doc: PlayerDoc, world: dict, mult: int) -> None:
+        if mult > 1:
+            xt_mod.consume_dungeon_multiplier(doc, world, time.time())
 
     @filter.command(CMD_FASHAN_CREATE)
     async def handle_fashan_create(self, event: AstrMessageEvent):
@@ -6413,7 +7834,13 @@ class ZhutianPlugin(Star):
         from .core import dungeon as dg_mod, suiyun as _sy
         now = time.time()
         rng = random.Random(f"{doc.uid}:paddict:{int(now)}")
-        ok, msg, gains = dg_mod.settle_plane_addiction(doc, now, rng)
+        settled, msg, event_text = await self._settle_player_dungeon_action(
+            doc, now, rng, event=event)
+        if event_text:
+            await self._push_to_subscribers("game", event_text)
+        latest = await self.db.get_player(doc.uid)
+        if latest:
+            doc = PlayerDoc(**latest)
         rec_active = isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict)
         out = [msg] if msg else []
         raw = (m.group(2) or "").strip()
@@ -6444,15 +7871,13 @@ class ZhutianPlugin(Star):
                        "每组 10 轮；需先穿梭到位面并发送 #沉迷收获 之外的本指令结算进度）")
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
-            if gains:
-                await self.db.add_items(doc.uid, gains)
         async for r in self._smart(event, "\n".join(out), f"沉迷{m.group(1)}"):
             yield r
 
     @filter.regex(r"^#沉迷宗门秘境(?:\s*(.+?))?(\*[1-9]\d*)?\s*$")
     @_serialized_player_command
     async def handle_sect_addiction(self, event: AstrMessageEvent):
-        """沉迷宗门秘境（原版 BlessPlace.js）：10N 轮队列，费用 5% 注入宗门灵石池。"""
+        """沉迷宗门秘境：队列结算与出发资源在同一事务落库。"""
         if not self._allowed(event):
             return
         m = re.match(r"^#沉迷宗门秘境(?:\s*(.+?))?(\*[1-9]\d*)?\s*$",
@@ -6463,13 +7888,21 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        from .core import dungeon as dg_mod
+        from .core import dungeon as dg_mod, sect_deep as sec_mod
         now = time.time()
         rng = random.Random(f"{doc.uid}:saddict:{int(now)}")
-        ok, msg, gains = dg_mod.settle_plane_addiction(doc, now, rng)
+        settled, msg, event_text = await self._settle_player_dungeon_action(
+            doc, now, rng, event=event)
+        if event_text:
+            await self._push_to_subscribers("game", event_text)
+        latest = await self.db.get_player(doc.uid)
+        if latest:
+            doc = PlayerDoc(**latest)
         rec_active = isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict)
         out = [msg] if msg else []
         raw = (m.group(2) or "").strip()
+        begin_result = None
+        name = doc.ext.get("sect")
         if raw and not rec_active:
             count = 1
             tail = re.search(r"\*([1-9]\d*)$", raw)
@@ -6478,38 +7911,41 @@ class ZhutianPlugin(Star):
                 raw = raw[:tail.start()].strip()
             elif (m.group(3) or "").lstrip("*").isdigit():
                 count = int(m.group(3).lstrip("*"))
-            name = doc.ext.get("sect")
             target = await self.db.get_sect(name) if name else None
             if not name or not target or int(target.get("level", 0) or 0) < 3:
                 out.append("宗门等级不足：3 级（一流）方能开启宗门秘境，快「#宗门捐赠灵石」众筹升级。")
             elif doc.state != "空闲":
                 out.append(f"道友正在「{doc.state}」中，无法分心。")
             else:
+                calamity = await self.db.get_calamity()
+                sect_state = sec_mod.state_of(calamity, name)
+                sect_power, _members = await self._sect_power(name)
                 inv = await self.db.get_inventory(doc.uid)
-                ok2, msg2 = dg_mod.begin_sect_addiction(
+                begin_result = dg_mod.begin_sect_addiction(
                     doc, raw, count, now, self.content.table,
-                    keys=int((inv or {}).get("秘境之匙", 0) or 0))
-                out.append(msg2)
-                if ok2:
-                    rec = doc.ext.get(dg_mod.PLANE_ADDICT_KEY) or {}
-                    pool_share = int(int(rec.get("row", {}).get("Price", 0) or 0)
-                                     * dg_mod.ADDICT_ROUNDS_PER_COUNT * count * 0.05)
-                    async with self.db.transaction():
-                        if not await self.db.remove_item(doc.uid, "秘境之匙", count):
-                            raise RuntimeError("秘境之匙数量已变化，沉迷出发未提交。")
-                        row = await self.db.get_sect(name)
-                        row["fund"] = max(0, int(row.get("fund", 0) or 0) + pool_share)
-                        await self.db.update_sect(name, int(row.get("level", 3) or 3),
-                                                  int(row["fund"]))
+                    keys=int((inv or {}).get("秘境之匙", 0) or 0),
+                    sect_name=name, sect_power=sect_power,
+                    residence=str(sect_state.get("place") or ""))
+                out.append(begin_result[1])
         elif raw and rec_active:
             out.append("当前已有进行中的沉迷，本次未重复出发。")
         if not out:
             out.append("用法：#沉迷宗门秘境 高级|中级[*组数]（1-12 组，每组 10 轮；"
                        "费用 5% 注入宗门灵石池）")
-        async with self.db.transaction():
+        async with self.db.transaction(immediate=True):
+            if begin_result and begin_result[0]:
+                _started, _text, fund_delta = begin_result
+                rec = doc.ext.get(dg_mod.PLANE_ADDICT_KEY) or {}
+                count = int(rec.get("count", 1) or 1)
+                if not await self.db.remove_item(doc.uid, "秘境之匙", count):
+                    raise RuntimeError("秘境之匙数量已变化，沉迷出发未提交。")
+                current_sect = await self.db.get_sect(name)
+                if not current_sect:
+                    raise RuntimeError("宗门数据已变化，沉迷出发未提交。")
+                new_fund = max(0, int(current_sect.get("fund", 0) or 0) + int(fund_delta))
+                await self.db.update_sect(
+                    name, int(current_sect.get("level", 3) or 3), new_fund)
             await self.db.save_player(doc.model_dump())
-            if gains:
-                await self.db.add_items(doc.uid, gains)
         async for r in self._smart(event, "\n".join(out), "沉迷宗门秘境"):
             yield r
 
@@ -6632,6 +8068,8 @@ class ZhutianPlugin(Star):
         rng = random.Random(f"{doc.uid}:fashan:{time.time_ns()}")
         state = fashan.state_of(doc)
         action = state.get("action") if isinstance(state.get("action"), dict) else {}
+        # 原版 ShangcangTask（含法身上苍）只读取副本收益倍率，不消费待用
+        innate_mult, _innate_world = await self._innate_dungeon_mult(doc)
         revive_item = "起死回生丹"
         revive_used = False
         if (action.get("kind") == "时间长河"
@@ -6658,7 +8096,7 @@ class ZhutianPlugin(Star):
                     row_fashan.update({"hp": saved_max, "hp_max": saved_max})
                 revive_used = True
         if action.get("kind") != "时间长河":
-            ok, msg = fashan.settle(doc, now, rng)
+            ok, msg = fashan.settle(doc, now, rng, innate_mult=innate_mult)
             if ok:
                 await self.db.save_player(doc.model_dump())
             yield event.plain_result(msg)
@@ -6680,7 +8118,7 @@ class ZhutianPlugin(Star):
             fighter = build_fighter(
                 player_doc, player_doc.name or str(uid), player_stats.atk,
                 player_stats.defense, player_stats.hp, player_stats.bao,
-                self.item_index.get,
+                self.item_index.get, skill_tables=self._battle_skill_tables(),
             )
             body_state = fashan.state_of(player_doc)
             fighter.hp_max = max(1, int(body_state.get("hp_max", player_stats.hp) or player_stats.hp))
@@ -6726,7 +8164,8 @@ class ZhutianPlugin(Star):
             }
 
         ok, msg, items, learned = fashan.settle_detailed(
-            doc, now, rng, river_battle_runner=river_battle_runner)
+            doc, now, rng, river_battle_runner=river_battle_runner,
+            innate_mult=innate_mult)
         if ok:
             async with self.db.transaction():
                 if revive_used and not await self.db.remove_item(doc.uid, revive_item, 1):
@@ -6738,6 +8177,204 @@ class ZhutianPlugin(Star):
         if ok and revive_used:
             msg = "【法身回生】行动结算时法身气血低于三成，消耗起死回生丹恢复至上限。\n" + msg
         yield event.plain_result(msg)
+
+    async def _settle_fashan_special(self, doc: PlayerDoc, now: float,
+                                     rng: random.Random,
+                                     state: dict, action: dict) -> tuple[bool, str]:
+        """结算法身 圣墟/界海/时间长河 行动（原版定时任务与手动收获共用）。"""
+        revive_item = "起死回生丹"
+        revive_used = False
+        if (action.get("kind") == "时间长河"
+                and float(action.get("end", 0) or 0) <= now):
+            snapshot = action.get("actor_snapshot")
+            snapshot = snapshot if isinstance(snapshot, dict) else {}
+            snapshot_ext = snapshot.get("ext") if isinstance(snapshot.get("ext"), dict) else {}
+            snapshot_fashan = snapshot_ext.get("fashan") if isinstance(snapshot_ext.get("fashan"), dict) else {}
+            saved_hp = max(0, int(snapshot_fashan.get("hp", state.get("hp", 0)) or 0))
+            saved_max = max(1, int(snapshot_fashan.get("hp_max", state.get("hp_max", 1)) or 1))
+            inventory = await self.db.get_inventory(doc.uid)
+            if (saved_hp < saved_max * 0.3
+                    and int((inventory or {}).get(revive_item, 0) or 0) > 0):
+                for snapshot_key in ("actor_snapshot", "actor_baseline"):
+                    row = action.get(snapshot_key)
+                    if not isinstance(row, dict):
+                        continue
+                    row_ext = row.get("ext")
+                    if not isinstance(row_ext, dict):
+                        row_ext = row["ext"] = {}
+                    row_fashan = row_ext.get("fashan")
+                    if not isinstance(row_fashan, dict):
+                        row_fashan = row_ext["fashan"] = {}
+                    row_fashan.update({"hp": saved_max, "hp_max": saved_max})
+                revive_used = True
+        if action.get("kind") != "时间长河":
+            from .core.combat import run_1v1
+            from .core.combat.engine import Fighter as CombatFighter
+            from .core.combat.loadout import build_fighter
+            from .core import shengxu as shengxu_mod
+            from .core import secret as secret_mod
+
+            def fashan_battle_runner(actor, dungeon_row, battle_rng, _round_no):
+                st_ = self._stats(actor)
+                actor_fashan = actor.ext.get("fashan") if isinstance(actor.ext.get("fashan"), dict) else {}
+                actor_max = max(1, int(actor_fashan.get("shengxu_actor_hp_max", st_.hp) or st_.hp))
+                actor_hp = max(1, min(actor_max, int(actor.ext.get("hp", actor_max) or 0)))
+                player = build_fighter(
+                    actor, actor.name or "道友", st_.atk, st_.defense, actor_hp,
+                    st_.bao, self.item_index.get,
+                    skill_tables={
+                        "atk": self.content.table("item/技能组/攻击技能") or [],
+                        "def": self.content.table("item/技能组/防御技能") or [],
+                        "heal": self.content.table("item/技能组/治疗技能") or [],
+                        "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+                    })
+                player.hp_max, player.hp = actor_max, actor_hp
+                shengxu_mod.attach_flower_battle_skill(player, actor)
+                enemy_unit = shengxu_mod.monster_unit(actor, dungeon_row, st_)
+                enemy = CombatFighter.from_unit(enemy_unit)
+                result = run_1v1(player, enemy, battle_rng)
+                actor.ext["hp"] = max(1, int(result.a_hp)) if result.winner == 0 else 1
+                actor_fashan["shengxu_actor_hp"] = int(result.a_hp)
+                actor_fashan["shengxu_actor_hp_max"] = actor_max
+                shengxu_state = shengxu_mod.state_of(actor)
+                shengxu_state["shengxu_actor_hp"] = int(result.a_hp)
+                shengxu_state["shengxu_actor_hp_max"] = actor_max
+                return result
+
+            def fashan_jiehai_runner(actor, place_row, battle_rng):
+                st_ = self._stats(actor)
+                actor_fashan = actor.ext.get("fashan") if isinstance(actor.ext.get("fashan"), dict) else {}
+                actor_max = max(1, int(actor_fashan.get("shengxu_actor_hp_max", st_.hp) or st_.hp))
+                actor_hp = max(1, min(actor_max, int(actor_fashan.get("shengxu_actor_hp", actor_max) or 0)))
+                player = build_fighter(actor, actor.name or "道友", st_.atk, st_.defense,
+                                       actor_hp, st_.bao, self.item_index.get,
+                                       skill_tables={
+                                           "atk": self.content.table("item/技能组/攻击技能") or [],
+                                           "def": self.content.table("item/技能组/防御技能") or [],
+                                           "heal": self.content.table("item/技能组/治疗技能") or [],
+                                           "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+                                       })
+                player.hp_max, player.hp = actor_max, actor_hp
+                enemy_row = secret_mod.original_monster(
+                    str(place_row.get("name") or ""), battle_rng, self.content.table)
+                if not isinstance(enemy_row, dict):
+                    return {"winner": 1, "a_hp": 0, "a_hp_max": actor_max,
+                            "log": ["界海敌人配置缺失。"]}
+                enemy_hp = max(1, int(enemy_row.get("当前血量", 1) or 1))
+                enemy = CombatFighter(
+                    name=str(enemy_row.get("名号") or place_row.get("name") or "界海守关者"),
+                    atk=max(1, int(enemy_row.get("攻击", 1) or 1)),
+                    defense=max(1, int(enemy_row.get("防御", 1) or 1)),
+                    hp=enemy_hp, hp_max=enemy_hp,
+                    bao=float(enemy_row.get("暴击率", 0) or 0),
+                    speed=max(1, int(enemy_row.get("速度", 100) or 100)))
+                result = run_1v1(player, enemy, battle_rng)
+                actor_fashan["shengxu_actor_hp"] = int(result.a_hp)
+                actor_fashan["shengxu_actor_hp_max"] = actor_max
+                shengxu_state = shengxu_mod.state_of(actor)
+                shengxu_state["shengxu_actor_hp"] = int(result.a_hp)
+                shengxu_state["shengxu_actor_hp_max"] = actor_max
+                actor.ext["hp"] = max(1, int(result.a_hp)) if result.winner == 0 else 1
+                return {"winner": result.winner, "a_hp": result.a_hp,
+                        "a_hp_max": actor_max, "log": result.log}
+
+            ok, msg, items, learned = fashan.settle_detailed(
+                doc, now, rng, battle_runner=fashan_battle_runner,
+                jiehai_battle_runner=fashan_jiehai_runner,
+                tier_rates=era_mod.seal_rates(await self._era_state()),
+                item_lookup=self.item_index.get)
+            if ok:
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    for name, qty in (items or {}).items():
+                        if int(qty) > 0:
+                            await self.db.add_items(doc.uid, {name: int(qty)})
+            return ok, msg
+
+        from .core.combat import run_team_battle
+        from .core.combat.engine import Fighter as CombatFighter
+        from .core.combat.loadout import build_fighter
+        from .core import river_team as river_team_mod
+        from .core.combat import time_river as river_combat_mod
+        templates = {str(row.get("name")): row for row in
+                     (self.content.table("item/副本/时间长河列表") or [])
+                     if isinstance(row, dict) and row.get("name")}
+        if not templates:
+            return False, "时间长河原版敌人表未加载，法身行动保留待结算。"
+
+        def build_player(uid, player_doc):
+            player_stats = self._stats(player_doc)
+            skill_tables = {
+                "atk": self.content.table("item/技能组/攻击技能") or [],
+                "def": self.content.table("item/技能组/防御技能") or [],
+                "heal": self.content.table("item/技能组/治疗技能") or [],
+                "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+            }
+            fighter = build_fighter(
+                player_doc, player_doc.name or str(uid), player_stats.atk,
+                player_stats.defense, player_stats.hp, player_stats.bao,
+                self.item_index.get, skill_tables=skill_tables,
+            )
+            body_state = fashan.state_of(player_doc)
+            fighter.hp_max = max(1, int(body_state.get("hp_max", player_stats.hp) or player_stats.hp))
+            fighter.hp = max(0, min(fighter.hp_max, int(body_state.get("hp", fighter.hp_max) or 0)))
+            legacy = player_doc.ext.get("legacy_source")
+            legacy = legacy if isinstance(legacy, dict) else {}
+            learned = list(player_doc.ext.get("gongfa") or [])
+            if not learned:
+                learned = list(legacy.get("学习的功法") or [])
+            fighter.tags["atk_skills"] = river_combat_mod.attack_rows(learned)
+            return fighter
+
+        def build_enemy(name, template, benchmark, multiplier):
+            special = template.get("special") if isinstance(template.get("special"), list) else []
+            return CombatFighter(
+                name=str(name), atk=max(1, int(benchmark["attack"] * multiplier)),
+                defense=max(1, int(benchmark["defense"] * multiplier)),
+                hp=max(1, int(benchmark["hp"] * multiplier)),
+                hp_max=max(1, int(benchmark["hp"] * multiplier)),
+                bao=float(template.get("criticalRate", 0) or 0),
+                speed=river_combat_mod.fixed_speed(name),
+                tags={"atk_skills": river_combat_mod.attack_rows(
+                    special, corpse=str(name) == "尸骸仙帝")},
+            )
+
+        def river_battle_runner(actor, river_state, battle_rng):
+            team_state = dict(river_state)
+            party, enemies, opening = river_team_mod.build_team_battle(
+                team_state, {str(actor.uid): actor}, build_player, build_enemy,
+                templates, battle_rng, initial_names=tuple(templates))
+            result = run_team_battle(party, enemies, battle_rng, opening_log=opening)
+            river_team_mod.record_battle(team_state, party, enemies, result, now)
+            names = list(team_state.get("last_roster") or [])
+            return {
+                "winner": result.winner,
+                "a_hp": result.a_hp,
+                "a_hp_max": max(1, int(party[0].hp_max)) if party else 1,
+                "primary_name": names[0] if names else "",
+                "enemy_names": names,
+                "enemy_multiplier": float((team_state.get("enemy_multipliers") or {}).get(names[0], 1.0)) if names else 1.0,
+                "log": result.log,
+                "teaching_seen": list((party[0].tags.get("river_teaching_seen") or set())) if party else [],
+            }
+
+        tier_rates = era_mod.seal_rates(await self._era_state())
+        ok, msg, items, learned = fashan.settle_detailed(
+            doc, now, rng, battle_runner=None,
+            river_battle_runner=river_battle_runner,
+            jiehai_battle_runner=None,
+            tier_rates=tier_rates, item_lookup=self.item_index.get)
+        if ok:
+            async with self.db.transaction():
+                if revive_used and not await self.db.remove_item(doc.uid, revive_item, 1):
+                    raise RuntimeError("起死回生丹数量已变化，法身恢复结算未提交。")
+                await self.db.save_player(doc.model_dump())
+                for name, qty in (items or {}).items():
+                    if int(qty) > 0:
+                        await self.db.add_items(doc.uid, {name: int(qty)})
+        if ok and revive_used:
+            msg = "【法身回生】行动结算时法身气血低于三成，消耗起死回生丹恢复至上限。\n" + msg
+        return ok, msg
 
     @filter.command(CMD_FASHAN_HEAL)
     async def handle_fashan_heal(self, event: AstrMessageEvent):
@@ -6752,13 +8389,18 @@ class ZhutianPlugin(Star):
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
-    @filter.command(CMD_EXTRA_MAIN, alias=EXTRA_ALIASES)
     async def _handle_xianfu_expedition(self, event, doc: PlayerDoc, arg: str):
         """仙府定时历练：无参查看列表/进度；带地点名出发单次历练并到期结算。"""
         from .core import dungeon as dg_mod, extras as extras_mod
         now = time.time()
         rng = random.Random(f"{doc.uid}:xianfu:{int(now)}")
-        ok, msg, gains = dg_mod.settle_original_expedition(doc, now, rng)
+        settled, msg, event_text = await self._settle_player_dungeon_action(
+            doc, now, rng, event=event)
+        if event_text:
+            await self._push_to_subscribers("game", event_text)
+        latest = await self.db.get_player(doc.uid)
+        if latest:
+            doc = PlayerDoc(**latest)
         out = [msg] if msg else []
         place = (arg or "").strip()
         if not place:
@@ -6777,11 +8419,10 @@ class ZhutianPlugin(Star):
         out.append(msg2)
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
-            if gains:
-                await self.db.add_items(doc.uid, gains)
         async for r in self._smart(event, "\n".join(out), "探索仙府"):
             yield r
 
+    @filter.command(CMD_EXTRA_MAIN, alias=EXTRA_ALIASES)
     async def handle_extras(self, event: AstrMessageEvent, arg: str = ""):
         """W6-3：补齐 help.json 里有指令无玩法的条目（帮助页/图鉴/境界/天骄/副本）。"""
         if not self._allowed(event):
@@ -6824,7 +8465,8 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         now = time.time()
-        async for r in self._fashan_run(event, lambda d: fashan.begin_river(d, now)):
+        async for r in self._fashan_run(
+                event, lambda d: fashan.begin_river(d, now), route_action=True):
             yield r
 
     @filter.command(CMD_FASHAN_RIVER_ADDICT)
@@ -6833,13 +8475,16 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result("时间长河仅开放单次出发（#法身遨游时间长河），不开放沉迷。")
 
+    @_serialized_player_command
     @filter.command(CMD_FASHAN_JIEHAI, alias={"#界海", "#探索界海"})
     async def handle_fashan_jiehai(self, event: AstrMessageEvent, target: str = ""):
         if not self._allowed(event):
             return
         now = time.time()
         site = (target or "").strip()
-        async for r in self._fashan_run(event, lambda d: fashan.begin_jiehai(d, site, now)):
+        async for r in self._fashan_run(
+                event, lambda d: fashan.begin_jiehai(d, site, now),
+                route_action=True):
             yield r
 
     @filter.command(CMD_FASHAN_JIEHAI_ADDICT)
@@ -6848,15 +8493,19 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result("界海仅开放单次探索（#法身探索界海 接引古殿/终极古地），不开放沉迷。")
 
+    @_serialized_player_command
     @filter.command(CMD_FASHAN_SHENGXU)
     async def handle_fashan_shengxu(self, event: AstrMessageEvent, target: str = ""):
         if not self._allowed(event):
             return
         now = time.time()
         site = (target or "").strip()
-        async for r in self._fashan_run(event, lambda d: fashan.begin_shengxu(d, site, 1, now)):
+        async for r in self._fashan_run(
+                event, lambda d: fashan.begin_shengxu(d, site, 1, now),
+                route_action=True):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FASHAN_SHENGXU_ADDICT)
     async def handle_fashan_shengxu_addict(self, event: AstrMessageEvent, target: str = ""):
         if not self._allowed(event):
@@ -6868,7 +8517,9 @@ class ZhutianPlugin(Star):
         site = parts[0]
         count = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
         now = time.time()
-        async for r in self._fashan_run(event, lambda d: fashan.begin_shengxu(d, site, count, now)):
+        async for r in self._fashan_run(
+                event, lambda d: fashan.begin_shengxu(d, site, count, now),
+                route_action=True):
             yield r
 
     @filter.command(CMD_FASHAN_GUARD)
@@ -6966,6 +8617,7 @@ class ZhutianPlugin(Star):
         return "\n".join(lines)
 
     async def _boss_reply(self, event: AstrMessageEvent):
+        await self._auto_boss_spawn()
         text = await self._boss_text()
         if self.render_on:
             png = await render.render_panel("boss", await self._boss_data(), self.panel_dir)
@@ -6988,7 +8640,78 @@ class ZhutianPlugin(Star):
         async for r in self._boss_reply(event):
             yield r
 
+    @filter.command(CMD_BOSS_RANK)
+    async def handle_boss_rank_alias(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        await self._auto_boss_spawn()
+        b = await self._ensure_boss()
+        if b.get("disabled") or not b.get("alive") or not b.get("round"):
+            yield event.plain_result("妖王未开启，当前暂无贡献榜。")
+            return
+        ledger = await self.db.boss_ledger(b["round"])
+        if not ledger:
+            yield event.plain_result("还没人挑战过妖王。")
+            return
+        lines = [f"--- 妖王贡献榜 · 第 {b['round']} 轮 ---"]
+        lines.extend(f"{index}. {name}：{damage}"
+                     for index, (name, damage) in enumerate(ledger.values(), 1))
+        async for result in self._smart(event, "\n".join(lines), "妖王贡献榜"):
+            yield result
+
+    @filter.command(CMD_BOSS_START, "开启妖王")
+    async def handle_boss_start_alias(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not self._adm_ok(event):
+            yield event.plain_result(self._adm_deny())
+            return
+        async with self._world_boss_lock:
+            cal = calamity.ensure(await self.db.get_calamity())
+            existing = await self.db.get_boss()
+            if existing and existing["alive"] and not cal.get("world_boss_disabled"):
+                yield event.plain_result("妖王挑战已经开启，无需重复开启。")
+                return
+            cal.pop("world_boss_disabled", None)
+            async with self.db.transaction(immediate=True):
+                await self.db.save_calamity(cal)
+                attacks = [self._stats(PlayerDoc(**raw)).atk
+                           for raw in await self.db.all_players()
+                           if int(PlayerDoc(**raw).realm_index) + 1 >= boss.WORLD_LEVEL_GATE]
+                average, eligible_count = boss.trimmed_population_attack(attacks)
+                if not eligible_count:
+                    cal["world_boss_disabled"] = True
+                    await self.db.save_calamity(cal)
+                else:
+                    health, reward = boss.original_world_specs(average, eligible_count)
+                    round_no = max(1, int((existing or {}).get("round", 0) or 0))
+                    await self.db.init_boss(round_no, health, reward)
+                    await self.db.conn.execute(
+                        "DELETE FROM boss_ledger WHERE boss_round = ?", (round_no,))
+            if not eligible_count:
+                yield event.plain_result("没有达到仙界的玩家，妖王开启失败。")
+                return
+        yield event.plain_result(
+            f"妖王挑战已开启（{eligible_count} 名仙界修士，血量 {health:,}，奖池 {reward:,} 灵石）。")
+
+    @filter.command(CMD_BOSS_STOP, "关闭妖王")
+    async def handle_boss_stop_alias(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not self._adm_ok(event):
+            yield event.plain_result(self._adm_deny())
+            return
+        async with self._world_boss_lock:
+            cal = calamity.ensure(await self.db.get_calamity())
+            cal["world_boss_disabled"] = True
+            async with self.db.transaction(immediate=True):
+                await self.db.save_calamity(cal)
+                await self.db.conn.execute("DELETE FROM world_boss")
+                await self.db.conn.execute("DELETE FROM boss_ledger")
+        yield event.plain_result("妖王挑战已关闭。")
+
     @filter.command(CMD_BOSS_FIGHT, "讨伐世界 Boss")
+    @_serialized_world_boss_command
     async def handle_boss_fight(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -6997,78 +8720,119 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
 
-        b = await self._ensure_boss()
-        if not b["alive"]:
-            yield event.plain_result("妖王已被讨伐，正在积蓄力量，稍后再来。")
-            return
+        # Take the player lock before the world boss lock; the wrapper provides this order.
+        async with self._world_boss_lock:
+            raw = await self.db.get_player(doc.uid)
+            if not raw:
+                yield event.plain_result("玩家档案已变化，请重新踏入仙途。")
+                return
+            doc = PlayerDoc(**raw)
+            cal = calamity.ensure(await self.db.get_calamity())
+            if cal.get("world_boss_disabled"):
+                yield event.plain_result("妖王挑战已关闭。")
+                return
+            b = await self.db.get_boss()
+            if b is None:
+                yield event.plain_result("当前没有开启的妖王，请稍后再查看。")
+                return
+            if b.get("disabled") or not b["alive"]:
+                message = ("妖王挑战已关闭。" if b.get("disabled") else
+                           "当前没有开启的妖王，请稍后再查看。")
+                yield event.plain_result(message)
+                return
+            current_contributors = set(await self.db.boss_ledger(int(b["round"])))
+            if not current_contributors.issubset(_BOSS_LOCKED_UIDS.get()):
+                raise _BossLockSetChanged()
 
-        now = time.time()
-        cd = int(self._val("BOSS_CD_SECONDS", 300))
-        last = float(doc.ext.get("boss_ts") or 0)
-        if now - last < cd:
-            yield event.plain_result(f"刚刚一战消耗了太多气力，{int(cd - (now - last))} 秒后再战。")
-            return
+            now = time.time()
+            cd = int(self._val("BOSS_CD_SECONDS", 300))
+            last = float(doc.ext.get("boss_ts") or 0)
+            if now - last < cd:
+                yield event.plain_result(f"刚刚一战消耗了太多气力，{int(cd - (now - last))} 秒后再战。")
+                return
 
-        hp_cur, hp_max = self._hp_pair(doc)
-        if hp_cur <= hp_max * 0.1:
-            yield event.plain_result("还是先疗伤吧，别急着参战了。")
-            return
+            hp_cur, hp_max = self._hp_pair(doc)
+            busy = str(doc.state or "") != "空闲"
+            allowed, reason = boss.original_world_entry_allowed(
+                int(doc.realm_index) + 1, hp_cur, hp_max, int(b["health"]),
+                int(b["health_max"]), active=bool(b["alive"]), busy=busy)
+            if not allowed:
+                yield event.plain_result(reason)
+                return
 
-        st = self._stats(doc)
-        name = doc.name or doc.uid[:8] + "…"
-        import random as _random
-        rng = _random.Random(f"{doc.uid}:{b['round']}:{now}")
+            st = self._stats(doc)
+            name = doc.name or doc.uid[:8] + "…"
+            import random as _random
+            rng = _random.Random(f"{doc.uid}:{b['round']}:{now}")
+            shadow = boss.make_shadow(st.atk, st.defense, st.hp, rng)
+            me = battle.Unit(name, st.atk, st.defense, hp_cur, st.bao)
+            won, log, hp_left, _ = battle.spar_full(me, shadow, rng)
+            dmg_to_boss = boss.original_boss_damage_effect(
+                bool(won == 0), st.atk, shadow.defense, b["health_max"], rng)
+            if doc.ext.get("imperial"):
+                dmg_to_boss = int(dmg_to_boss * 1.2)
+            hp_lost = max(0, hp_cur - hp_left)
+            doc.ext["boss_ts"] = now
+            aftermath = boss.original_world_aftermath(
+                bool(won == 0), max(0, int(b["health"]) - dmg_to_boss), int(b["health_max"]), rng)
+            if aftermath["kind"] == "rescue":
+                dmg_to_boss += int(aftermath["damage"])
+                hp_left = hp_max
+            doc.ext["hp"] = hp_left
+            self._wxl_track(doc, "raid")
+            async with self.db.transaction(immediate=True):
+                await self.db.save_player(doc.model_dump())
+                left = max(0, int(b["health"]) - dmg_to_boss + int(aftermath["boss_healing"]))
+                killed_at = time.time() if left <= 0 else -1
+                await self.db.conn.execute(
+                    "UPDATE world_boss SET health = ?, alive = ?, killed_at = ? WHERE id = 1 AND round = ? AND alive = 1",
+                    (left, int(left > 0), killed_at, int(b["round"])))
+                await self.db.conn.execute(
+                    "INSERT INTO boss_ledger (boss_round, uid, name, damage) VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT(boss_round, uid) DO UPDATE SET damage = damage + excluded.damage, name = excluded.name",
+                    (b["round"], doc.uid, name, dmg_to_boss))
+                settlement_notice = ""
+                boss_kill_announce = ""
+                if left <= 0:
+                    ledger = await self.db.boss_ledger(b["round"])
+                    shares = boss.split_original_world_rewards(b["reward"], ledger)
+                    paid = []
+                    for uid, player_name, share in shares:
+                        raw = await self.db.get_player(uid)
+                        if raw:
+                            target = doc if uid == doc.uid else PlayerDoc(**raw)
+                            target.stones += share
+                            await self.db.save_player(target.model_dump())
+                            paid.append(f"· {player_name} +{share} 灵石")
+                    killer_bonus = boss.original_world_kill_bonus()
+                    doc.stones += killer_bonus
+                    await self.db.save_player(doc.model_dump())
+                    settlement_notice = (
+                        f"【全服公告】妖王被 {name} 讨伐成功！\n奖池 {b['reward']:,} 灵石按原版贡献规则分配：\n"
+                        + "\n".join(paid[:8])
+                        + (f"\n其余参战者各得 {boss.WORLD_CONTRIBUTION_FLOOR:,} 灵石。" if len(shares) > 20 else "")
+                        + f"\n击杀者额外获得 {killer_bonus:,} 灵石；妖王将在 24 小时后刷新。")
+                    boss_kill_announce = f"【全服公告】{name}亲手结果了妖王的性命,为民除害,额外获得{killer_bonus:,}灵石奖励！"
+            verdict = (f"{name}击败了妖王幻影，重创妖王本体！" if won == 0
+                       else f"{name}不敌妖王幻影，但拼死重创了妖王本体！")
+            shown = log[:6] + ([f"…（共 {len(log)} 回合）"] if len(log) > 7 else [])
+            fight_extras = [f"战损 {hp_lost} 气血", f"对妖王伤害 {dmg_to_boss}"]
+            if left <= 0:
+                fight_extras.append("妖王被讨伐！")
+            elif left <= b["health_max"] * 0.25:
+                fight_extras.append("妖王濒死！")
+            if aftermath["kind"] == "heal":
+                fight_extras.append("妖王使用古典秘籍，恢复了 20% 气血。")
+            elif aftermath["kind"] == "rescue":
+                fight_extras.append("韩立前来助阵，额外重创妖王并治愈你的伤势。")
+            lines = ["\n".join(shown), f"{verdict}\n战损 {hp_lost} 点气血，对妖王造成 {dmg_to_boss} 点伤害。"]
+            if settlement_notice:
+                lines.append(settlement_notice)
+            elif left <= b["health_max"] * 0.25:
+                lines.append("妖王已濒死，血条见底！")
 
-        shadow = boss.make_shadow(st.atk, st.defense, st.hp, rng)
-        me = battle.Unit(name, st.atk, st.defense, hp_cur, st.bao)
-        won, log, hp_left, _ = battle.spar_full(me, shadow, rng)
-        dmg_to_boss = boss.boss_damage(bool(won == 0), st.atk, shadow.defense, b["health_max"], rng)
-        if doc.ext.get("imperial"):
-            dmg_to_boss = int(dmg_to_boss * 1.2)   # 认主帝兵特效：兵魂助战，讨伐伤害 +20%
-        hp_lost = max(0, hp_cur - hp_left)
-
-        doc.ext["boss_ts"] = now
-        doc.ext["hp"] = hp_left
-        self._wxl_track(doc, "raid")  # 问仙令每日任务
-        await self.db.save_player(doc.model_dump())
-        left = await self.db.damage_boss(b["round"], doc.uid, name, dmg_to_boss)
-
-        verdict = (
-            f"{name}击败了妖王幻影，重创妖王本体！" if won == 0
-            else f"{name}不敌妖王幻影，但拼死重创了妖王本体！"
-        )
-        shown = log[:6] + [f"…（共 {len(log)} 回合）"] if len(log) > 7 else log
-        fight_extras = [f"战损 {hp_lost} 气血", f"对妖王伤害 {dmg_to_boss}"]
-        if left <= 0:
-            fight_extras.append("妖王被讨伐！")
-        elif left <= b["health_max"] * 0.25:
-            fight_extras.append("妖王濒死！")
-        lines = [
-            "\n".join(shown),
-            f"{verdict}\n战损 {hp_lost} 点气血，对妖王造成 {dmg_to_boss} 点伤害。",
-        ]
-        settlement_notice = ""
-        if left <= 0:
-            ledger = await self.db.boss_ledger(b["round"])
-            shares = boss.split_rewards(b["reward"], ledger, doc.uid)
-            paid = []
-            for uid, _n, share in shares:
-                raw = await self.db.get_player(uid)
-                if raw:
-                    target = PlayerDoc(**raw)
-                    target.stones += share
-                    await self.db.save_player(target.model_dump())
-                    paid.append(f"· {_n} +{share} 灵石")
-            nxt_health, nxt_reward = boss.boss_specs(b["round"] + 1)
-            await self.db.init_boss(b["round"] + 1, nxt_health, nxt_reward)
-            settlement_notice = (
-                f"【全服公告】妖王被 {name} 讨伐成功！\n"
-                f"奖池 {b['reward']} 灵石按贡献分配：\n" + "\n".join(paid[:8])
-                + f"\n第 {b['round'] + 1} 轮妖王已苏醒（血量 {nxt_health}，奖池 {nxt_reward}）。"
-            )
-            lines.append(settlement_notice)
-        elif left <= b["health_max"] * 0.25:
-            lines.append("妖王已濒死，血条见底！")
+        if boss_kill_announce:
+            await self._push_to_subscribers("auction", boss_kill_announce)
 
         if self.render_on:
             fight_data = {
@@ -7088,112 +8852,979 @@ class ZhutianPlugin(Star):
     # ---- 黑暗动乱帝战（对齐原版 BOSS2） ----
 
     async def _avg_atk(self) -> tuple[int, int]:
-        """全服玩家平均攻击（黑暗 Boss 血量基数）→ (avg_atk, 人数)。"""
+        """原版参战池：秘境第 13–22 境且未入轮回，攻值剔顶二/底四。"""
         uids = await self.db.all_player_uids()
         atks = []
         for uid in uids:
             raw = await self.db.get_player(uid)
             if raw:
                 p = PlayerDoc(**raw)
-                atks.append(self._stats(p).atk)
+                from .core import extra_cultivation as extra_mod
+                levels = extra_mod.levels_of(p)
+                legacy = p.ext.get("legacy_source")
+                reinc = p.ext.get("reincarnation")
+                if (13 <= int(levels["mijing"]) <= 22
+                        and not (isinstance(legacy, dict) and legacy.get("lunhui"))
+                        and not (isinstance(reinc, dict) and reinc.get("active"))):
+                    atks.append(self._stats(p).atk)
         if not atks:
             return 0, 0
-        return int(sum(atks) / len(atks)), len(atks)
+        avg, count = boss.trimmed_population_attack(atks)
+        return avg, count
+
+    @staticmethod
+    def _dark_boss_at(state: dict, phase: int | None = None) -> dict | None:
+        bosses = state.get("bosses") if isinstance(state.get("bosses"), list) else []
+        if not bosses:
+            return None
+        if phase is None:
+            phase = int(state.get("phase", 0) or 0)
+        if not 0 <= int(phase) < len(bosses):
+            return None
+        return bosses[int(phase)]
+
+    async def _dark_mark_plane_destroyed(self, cal: dict, state: dict,
+                                         plane_name: str, now: float) -> None:
+        """Track BOSS2's natural plane destruction in the shared plane registry."""
+        rows = cal.setdefault("destroyed_planes", {})
+        year = int((await self._era_state()).get("years_total", 0) or 0)
+        rows[plane_name] = {
+            "source": "dark_revolt", "at": float(now), "world_year": year,
+            "event_id": str(state.get("event_id") or ""),
+        }
+        destruction = state.get("destruction") if isinstance(state.get("destruction"), dict) else {}
+        counts = destruction.get("damage_counts") if isinstance(destruction.get("damage_counts"), dict) else {}
+        rows[plane_name]["hits"] = int(counts.get(plane_name, 0) or 0)
+        rows[plane_name]["permanent"] = False
+        state.setdefault("destroyed_planes", {})[plane_name] = float(now)
+
+    async def _dark_world_tick(self) -> list[str]:
+        """Advance the dark event's 5,000-year idle destruction and 2,000-year repair clocks."""
+        now = time.time()
+        world_year = int((await self._era_state()).get("years_total", 0) or 0)
+        notes: list[str] = []
+        changed_players: list[PlayerDoc] = []
+        async with self.db.calamity_lock:
+            cal = await self.db.get_calamity()
+            state = await self.db.get_dark_revolt()
+            if state is None:
+                legacy = await self.db.get_dark_boss()
+                if legacy:
+                    state = boss.original_dark_status_legacy_single({"dark_boss": legacy})
+                    if state:
+                        state.update({"event_id": f"dark:legacy:{int(legacy.get('round', 1) or 1)}",
+                                      "ledger": {}, "corpse_uses": {}, "destroyed_planes": {},
+                                      "destruction": {"active": True, "rescue_used": False,
+                                                      "protected_planes": {}, "damage_counts": {},
+                                                      "history": [], "rounds": 0,
+                                                      "last_battle_world_year": world_year,
+                                                      "next_world_year": world_year + 5_000,
+                                                      "next_check_at": now + 30},
+                                      "started_world_year": world_year, "reward_paid": False})
+                        cal["dark_revolt"] = state
+            destroyed = cal.setdefault("destroyed_planes", {})
+            world = plane.world_repair_state(cal)
+            repaired, _old, _new = plane.advance_world_repair(world, destroyed, world_year)
+            if repaired:
+                notes.append("【诸天岁月回流】自然修复位面：" + "、".join(repaired))
+            if state:
+                destruction = state.setdefault("destruction", {})
+                last_battle_year = max(0, int(
+                    destruction.get("last_battle_world_year", state.get("started_world_year", 0)) or 0))
+                destruction.setdefault("last_battle_world_year", last_battle_year)
+                destruction.setdefault("next_world_year", last_battle_year + 5_000)
+            if state and state.get("alive") and boss.dark_destruction_due(state, world_year, now):
+                rng = random.Random(f"dark-revolt-destruction:{state.get('event_id')}:{world_year}")
+                strikes = boss.dark_destruction_targets(state, destroyed, world_year, now, rng)
+                for strike in strikes:
+                    if not strike:
+                        continue
+                    target = self._dark_boss_at(state)
+                    supreme = str((target or {}).get("名号") or "禁区至尊")
+                    data_name = str(strike.get("data_name") or strike.get("name") or "")
+                    display_name = str(strike.get("name") or data_name)
+                    evacuated = 0
+                    if strike.get("fully_destroyed"):
+                        for uid in await self.db.all_player_uids():
+                            raw = await self.db.get_player(uid)
+                            if not raw:
+                                continue
+                            p = PlayerDoc(**raw)
+                            if plane.current(plane.state_of(p)) != data_name:
+                                continue
+                            if boss.original_dark_survives_plane_destruction(p):
+                                continue
+                            p.ext.setdefault("dark_revolt_returns", {})[str(state.get("event_id"))] = data_name
+                            p.ext.setdefault("dark_revolt", {})["轮回中"] = {
+                                "位面": data_name, "至尊": supreme,
+                                "次数": int(strike.get("hit", 1)), "纪年": world_year,
+                                "时间": now,
+                            }
+                            ps = plane.state_of(p)
+                            ps["current"] = plane.DEFAULT_PLANE
+                            ps.setdefault("known", [plane.DEFAULT_PLANE])
+                            if plane.DEFAULT_PLANE not in ps["known"]:
+                                ps["known"].insert(0, plane.DEFAULT_PLANE)
+                            changed_players.append(p)
+                            evacuated += 1
+                        await self._dark_mark_plane_destroyed(cal, state, data_name, now)
+                    destruction = state.get("destruction") or {}
+                    idle = max(0, world_year - int(destruction.get("last_battle_world_year", 0) or 0))
+                    message = (f"【黑暗动乱·禁区至尊毁灭位面】时隔 {idle} 年，{supreme} 出手轰击「{display_name}」！"
+                               f"第 {strike.get('hit')}/{strike.get('hits_to_destroy')} 次毁灭打击；"
+                               f"位面修士撤离 {evacuated} 人。")
+                    message += ("位面本源彻底崩灭！" if strike.get("fully_destroyed")
+                                else f"位面尚未彻底毁灭，还需 {int(strike.get('hits_to_destroy', 0)) - int(strike.get('hit', 0))} 次打击。")
+                    notes.append(message)
+                    history = destruction.setdefault("history", [])
+                    history.append({"worldYear": world_year, "plane": display_name,
+                                    "hit": int(strike.get("hit", 0)), "supreme": supreme,
+                                    "evacuated": evacuated})
+                    del history[:-20]
+            if state:
+                cal["dark_revolt"] = state
+                async with self.db.transaction():
+                    for player_doc in changed_players:
+                        await self.db.save_player(player_doc.model_dump())
+                    await self.db.save_dark_revolt(state)
+                    await self.db.save_calamity(cal)
+            # 诡异大祭位面毁灭时钟（原版 WeimianDestruction 世界纪年轮询）
+            sac_w = ss_mod.world_of(cal)
+            sac_act = sac_w.get("active")
+            pd_before = json.dumps(cal.get("plane_destruction"), sort_keys=True,
+                                   ensure_ascii=False)
+            pd_mod.sync(cal, f"ss:{sac_act.get('id')}"
+                        if isinstance(sac_act, dict) and sac_act.get("type") == "big" else None,
+                        world_year, now)
+            pd_notes = await self._pd_tick(cal, sac_w, world_year, now)
+            notes += pd_notes
+            if pd_notes or json.dumps(cal.get("plane_destruction"), sort_keys=True,
+                                      ensure_ascii=False) != pd_before:
+                await self.db.save_calamity(cal)
+        return notes
+
+    async def _dark_finish(self, state: dict, cal: dict, killer_uid: str,
+                           killer_name: str, now: float,
+                           killer_doc: PlayerDoc | None = None) -> str:
+        paid = []
+        event_id = str(state.get("event_id") or "")
+        ledger = state.get("ledger") if isinstance(state.get("ledger"), dict) else {}
+        reward_ledger = {
+            str(uid): (str(entry.get("name") or uid), max(0, int(entry.get("damage", 0) or 0)))
+            for uid, entry in ledger.items() if isinstance(entry, dict)
+        }
+        rewards = boss.original_dark_rewards(
+            int(state.get("reward", boss.DARK_REWARD_SMALL_POPULATION) or 0), reward_ledger)
+        killer = killer_doc
+        cal["dark_revolt"] = state
+        plane.world_repair_state(cal)
+        # handle_dark_fight already owns calamity_lock through its command decorator.
+        # Reacquiring this non-reentrant lock here would deadlock on the kill path.
+        async with _db_transaction_if_needed(self.db):
+            current = await self.db.get_dark_revolt()
+            if not current or str(current.get("event_id")) != event_id:
+                return "黑暗动乱结算状态已被新事件替换，本轮没有重复发奖。"
+            settlement = await self.db.get_dark_revolt_settlement(event_id)
+            if not isinstance(settlement, dict):
+                settlement = {"event_id": event_id, "payouts": {}, "item_rewards": {}}
+            payouts = settlement.setdefault("payouts", {})
+            item_rewards = settlement.setdefault("item_rewards", {})
+            ranked_uids = [uid for uid, _name, _stones in rewards]
+            if not item_rewards:
+                for rank, (uid, _rank_name, _stones) in enumerate(rewards, start=1):
+                    count = boss.dark_rank_item_count(rank)
+                    if count:
+                        rng = random.Random(f"{event_id}:dark-rank-items:{uid}:{rank}")
+                        item_rewards[uid] = boss.draw_original_dark_items(
+                            self.dark_revolt_item_pool, count, rng)
+                killer_rng = random.Random(f"{event_id}:dark-killer-items:{killer_uid}")
+                item_rewards[killer_uid] = [
+                    *item_rewards.get(killer_uid, []),
+                    *boss.draw_original_dark_items(
+                        self.dark_revolt_item_pool, boss.DARK_KILLER_ITEM_COUNT, killer_rng),
+                ]
+            for uid, name, stones in rewards:
+                raw = await self.db.get_player(uid)
+                if not raw:
+                    continue
+                payout = payouts.setdefault(uid, {})
+                if "stones" not in payout:
+                    p = PlayerDoc(**raw)
+                    p.stones += stones
+                    await self.db.save_player(p.model_dump())
+                    payout.update({"stones": stones, "paid_at": now})
+                if not payout.get("items_paid"):
+                    p = PlayerDoc(**(await self.db.get_player(uid) or raw))
+                    gains: dict[str, int] = {}
+                    for item in item_rewards.get(uid, []):
+                        name_key = str(item.get("name") or "")
+                        amount = max(0, int(item.get("数量", 0) or 0))
+                        if not name_key or amount <= 0:
+                            continue
+                        if not boss.original_item_is_permanently_nontradeable(item):
+                            amount *= (suiyun_mod.loot_mult(p)
+                                       * int(mem_mod.effects(p)["item_mult"]))
+                        gains[name_key] = gains.get(name_key, 0) + amount
+                    if gains:
+                        await self.db.add_items(uid, gains)
+                    payout.update({"items": gains, "items_paid": True, "paid_at": now})
+                item_text = "、".join(f"{k}×{v}" for k, v in payout.get("items", {}).items())
+                paid.append(f"· {name} +{stones:,} 灵石"
+                             + (f"｜战利品 {item_text}" if item_text else ""))
+            raw_killer = await self.db.get_player(killer_uid)
+            killer = PlayerDoc(**raw_killer) if raw_killer else None
+            killer_payout = payouts.setdefault(killer_uid, {})
+            if not killer_payout.get("killer_bonus"):
+                if killer:
+                    killer.stones += 10_000_000
+                    killer.exp += 10_000_000
+                    killer.ext["xueqi"] = int(killer.ext.get("xueqi", 0) or 0) + 10_000_000
+                    await self.db.save_player(killer.model_dump())
+                    killer_payout.update({"killer_bonus": True, "paid_at": now})
+            if killer and not killer_payout.get("items_paid"):
+                gains: dict[str, int] = {}
+                for item in item_rewards.get(killer_uid, []):
+                    item_name = str(item.get("name") or "")
+                    amount = max(0, int(item.get("数量", 0) or 0))
+                    if not item_name or amount <= 0:
+                        continue
+                    if not boss.original_item_is_permanently_nontradeable(item):
+                        amount *= (suiyun_mod.loot_mult(killer)
+                                   * int(mem_mod.effects(killer)["item_mult"]))
+                    gains[item_name] = gains.get(item_name, 0) + amount
+                if gains:
+                    await self.db.add_items(killer_uid, gains)
+                killer_payout.update({"items": gains, "items_paid": True, "paid_at": now})
+            state["payouts"] = payouts
+            settlement["item_rewards"] = item_rewards
+            settlement["reward_paid"] = all(
+                str(uid) in payouts
+                and "stones" in payouts[str(uid)]
+                and payouts[str(uid)].get("items_paid") for uid in ranked_uids
+            ) and bool(payouts.get(str(killer_uid), {}).get("killer_bonus")) \
+                and bool(payouts.get(str(killer_uid), {}).get("items_paid"))
+            settlement["killer_uid"] = str(killer_uid)
+            state["reward_paid"] = bool(settlement["reward_paid"])
+            state["killer_uid"] = str(killer_uid)
+            state["killed_at"] = float(now)
+            state["alive"] = False
+            cal["dark_revolt"] = state
+            await self.db.save_dark_revolt_settlement(event_id, settlement)
+            await self.db.save_dark_revolt(state)
+            await self.db.save_calamity(cal)
+        return (f"【全服公告】{killer_name} 终结第六位至尊，平定黑暗动乱！"
+                "击杀奖励：灵石、修为、血气各 1,000 万。\n贡献奖励：\n"
+                + ("\n".join(paid[:20]) or "暂无可发放的贡献奖励。"))
+
+    # ---- 跨服违禁世界事件（单服适配：calamity_state["forbidden_event"]）----
+
+    @staticmethod
+    def _forbidden_pct(value: float) -> int:
+        return int(float(value) * 100 + 0.5)
+
+    @staticmethod
+    def _forbidden_location_view(location: Mapping) -> dict:
+        return {**dict(location), "location": str(location.get("name") or "")}
+
+    async def _forbidden_event_tick(self, world_year: int) -> bool:
+        """原版 10 分钟 cron：自动清算 + 自动大道惊鸿（夜静时不调用）。"""
+        now = time.time()
+        async with self.db.calamity_lock:
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            if now - float(state.get("lastTickAt", 0) or 0) < 600:
+                return False
+            changed = fe_mod.expire_stale(state, world_year, now)
+            state["lastTickAt"] = now
+            world = xt_mod.world_of(cal)
+            owners = {
+                str(name): record for name, record in (world.get("owners") or {}).items()
+                if isinstance(record, Mapping) and str(record.get("uid") or "")
+            }
+            if (not fe_mod.get_active(state, "cleansing", world_year, now)
+                    and owners and random.random() < 0.025):
+                name = random.choice(list(owners))
+                owner_uid = str(owners[name].get("uid") or "")
+                raw = await self.db.get_player(owner_uid)
+                if raw:
+                    owner = PlayerDoc(**raw)
+                    pst = plane.state_of(owner)
+                    pname = plane.current(pst)
+                    event = fe_mod.create_forbidden_cleansing_event(
+                        treasure_name=name, owner_id=owner_uid,
+                        owner_name=owner.name or str(owners[name].get("name") or ""),
+                        plane_name=pname, coordinate=plane.coord_of(pst, pname),
+                        world_year=world_year, now=now, rng=random)
+                    state["active"]["cleansing"] = event
+                    fe_mod.append_history(state, {
+                        "type": "cleansing-auto-opened", "eventId": event["id"],
+                        "treasureName": name}, now)
+                    changed = True
+            if (not fe_mod.get_active(state, "daoSighting", world_year, now)
+                    and random.random() < 0.08):
+                location = fe_mod.create_realm_event_location(
+                    plane_data=self._plane_data(), rng=random)
+                if location:
+                    event = fe_mod.create_dao_sighting_event(
+                        location=location, world_year=world_year, now=now, rng=random)
+                    state["active"]["daoSighting"] = event
+                    fe_mod.append_history(state, {
+                        "type": "dao-sighting-auto-opened", "eventId": event["id"]}, now)
+                    changed = True
+            await self.db.save_calamity(cal)
+        return changed
+
+    @filter.command(CMD_FORBID_CLEANSING, "查看跨服恶性违禁品清算")
+    @_serialized_calamity_command
+    async def handle_forbidden_cleansing_show(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self._era_state())
+        text = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            if fe_mod.expire_stale(state, world_year, now):
+                await self.db.save_calamity(cal)
+            target_event = fe_mod.get_active(state, "cleansing", world_year, now)
+            if not target_event:
+                text = "【违禁品清算】当前诸天暂未锁定持宝者。"
+            else:
+                target = target_event.get("target") or {}
+                pursuer = target_event.get("pursuer") or {}
+                remaining = fe_mod.get_event_remaining(target_event, world_year, now)
+                text = "\n".join([
+                    "【跨服恶性违禁品清算】",
+                    f"目标：{target.get('ownerName')}（{target.get('ownerId')}）"
+                    f"执掌【{target.get('treasureName')}】",
+                    f"战区：{fe_mod.format_realm_event_location(target, '未知位面')}",
+                    f"截杀者：{pursuer.get('name')}〔{pursuer.get('title')}〕",
+                    f"清算法则：{pursuer.get('law')}",
+                    f"战区倒计时：{fe_mod.format_remaining_minutes(remaining['realSeconds'])}",
+                    "持宝者发送 #迎战违禁品清算，战败后可能出现权柄封禁、至宝遁走、碎片化或失踪。",
+                ])
+        if not target_event:
+            yield event.plain_result(text)
+        else:
+            async for r in self._smart(event, text, "违禁品清算"):
+                yield r
+
+    @filter.command(CMD_FORBID_FIGHT, "持宝者迎战违禁品清算")
+    @_serialized_player_command
+    @_serialized_calamity_command
+    async def handle_forbidden_cleansing_fight(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self._era_state())
+        text = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            if fe_mod.expire_stale(state, world_year, now):
+                await self.db.save_calamity(cal)
+            target_event = fe_mod.get_active(state, "cleansing", world_year, now)
+            if not target_event:
+                text = "当前没有锁定你的违禁品清算。"
+            else:
+                target = target_event.get("target") or {}
+                pursuer = target_event.get("pursuer") or {}
+                treasure = str(target.get("treasureName") or "")
+                equipment = doc.ext.get("equipment")
+                equipment = equipment if isinstance(equipment, dict) else {}
+                held_name = (xt_mod.current(doc)
+                             or xt_mod._equipment_name(equipment.get("至宝")))
+                if str(target.get("ownerId")) != str(doc.uid):
+                    text = "道天的杀机尚未锁定你。"
+                elif held_name != treasure:
+                    text = f"你当前没有执掌【{treasure}】。"
+                else:
+                    stats = self._stats(doc)
+                    chance = fe_mod.cleansing_win_chance(
+                        stats.atk, stats.defense, stats.hp,
+                        authority_mod.authority_21(doc), pursuer)
+                    won = random.random() < chance
+                    records = doc.ext.get("违禁品清算记录")
+                    records = list(records) if isinstance(records, list) else []
+                    records.append({"eventId": target_event["id"], "treasureName": treasure,
+                                    "won": won, "at": now})
+                    doc.ext["违禁品清算记录"] = records[-30:]
+                    if won:
+                        doc.ext["道天残响"] = int(doc.ext.get("道天残响", 0) or 0) + 1
+                        target_event["status"] = "repelled"
+                        target_event["outcome"] = {"type": "repelled", "ownerId": str(doc.uid),
+                                                   "at": now}
+                        fe_mod.append_history(state, {
+                            "type": "cleansing-repelled", "eventId": target_event["id"],
+                            "ownerId": str(doc.uid)}, now)
+                        state["active"]["cleansing"] = None
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(cal)
+                        text = "\n".join([
+                            "【违禁品清算·截杀退散】",
+                            f"{doc.name or doc.uid}在坐标处斩断了{pursuer.get('name')}投下的清算法则。",
+                            f"胜算判定：{self._forbidden_pct(chance)}%｜获得【道天残响】×1。",
+                            "本轮清算退散，至宝权柄保持完整；下一次动用仍会重新积累道天注视。",
+                        ])
+                    else:
+                        outcome = fe_mod.resolve_cleansing_outcome()
+                        if outcome == "sealed":
+                            doc.ext["违禁品清算状态"] = "权柄封禁"
+                            authority = doc.ext.get("先天权柄")
+                            authority = authority if isinstance(authority, dict) else {}
+                            authority["违禁品清算封禁截止"] = now + fe_mod.CLEANSING_SEAL_SECONDS
+                            authority["违禁品清算封禁至宝"] = treasure
+                            doc.ext["先天权柄"] = authority
+                        else:
+                            held_slot_name = xt_mod._equipment_name(equipment.get("至宝"))
+                            equipment.pop("至宝", None)
+                            doc.ext["equipment"] = equipment
+                            if xt_mod.current(doc) == treasure:
+                                xt_st = xt_mod.state_of(doc)
+                                xt_st["current"] = ""
+                                xt_mod.save(doc, xt_st)
+                            if outcome == "shattered":
+                                fragment = f"{treasure}·违禁碎片"
+                                await self.db.add_items(doc.uid, {fragment: 3})
+                                doc.ext["违禁品清算状态"] = "至宝碎片化"
+                                doc.ext["违禁品清算碎片"] = {
+                                    "name": fragment, "treasure": treasure,
+                                    "count": 3, "at": now}
+                            elif outcome == "fled":
+                                doc.ext["违禁品清算状态"] = "至宝遁走"
+                            else:
+                                doc.ext["违禁品清算状态"] = "至宝失踪"
+                            if held_slot_name == treasure:
+                                doc.ext["违禁品清算遗失记录"] = {
+                                    "name": held_slot_name, "at": now, "outcome": outcome}
+                            world = xt_mod.world_of(cal)
+                            (world.get("owners") or {}).pop(treasure, None)
+                            (world.get("equipped") or {}).pop(treasure, None)
+                            xt_mod.set_world(cal, world)
+                        target_event["status"] = outcome
+                        target_event["outcome"] = {"type": outcome, "ownerId": str(doc.uid),
+                                                   "at": now}
+                        fe_mod.append_history(state, {
+                            "type": f"cleansing-{outcome}", "eventId": target_event["id"],
+                            "ownerId": str(doc.uid)}, now)
+                        state["active"]["cleansing"] = None
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(cal)
+                        labels = {
+                            "sealed": "至宝权柄封禁24小时",
+                            "fled": "至宝遁入虚空并解除认主",
+                            "shattered": "至宝碎片化并留下三枚残片",
+                            "vanished": "至宝真名被抹去并失踪",
+                        }
+                        text = "\n".join([
+                            "【违禁品清算·败】",
+                            f"{doc.name or doc.uid}被{pursuer.get('name')}截杀。"
+                            f"胜算判定：{self._forbidden_pct(chance)}%。",
+                            labels.get(outcome, doc.ext.get("违禁品清算状态") or outcome),
+                            ("封禁结束后，至宝仍归原主。" if outcome == "sealed"
+                             else "至宝状态已经写入清算史册，后续可能在其他位面重新显化。"),
+                        ])
+        async for r in self._smart(event, text, "违禁品清算"):
+            yield r
+
+    @filter.command(CMD_FORBID_DAO, "查看大道至宝惊鸿显化")
+    @_serialized_calamity_command
+    async def handle_forbidden_dao_show(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self._era_state())
+        text = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            if fe_mod.expire_stale(state, world_year, now):
+                await self.db.save_calamity(cal)
+            sighting = fe_mod.get_active(state, "daoSighting", world_year, now)
+            if not sighting:
+                text = "【大道至宝惊鸿】当前诸天没有可追寻的显化。"
+            else:
+                remaining = fe_mod.get_event_remaining(sighting, world_year, now)
+                location = self._forbidden_location_view(sighting.get("location") or {})
+                claimant = sighting.get("claimant")
+                owner = (f"已认主：{claimant.get('name')}"
+                         if isinstance(claimant, Mapping) else "尚未认主")
+                text = "\n".join([
+                    "【跨服大道至宝·惊鸿一瞥】",
+                    f"显化：{sighting['treasure'].get('name')}〔{sighting['treasure'].get('title')}〕",
+                    f"地点：{fe_mod.format_realm_event_location(location)}",
+                    f"余辉：{remaining['worldYears'] or 0}世界年｜现实窗口："
+                    f"{fe_mod.format_remaining_minutes(remaining['realSeconds'])}",
+                    f"{owner}｜单人认主概率：{fe_mod.DAO_SIGHTING_CLAIM_CHANCE * 100:g}%",
+                    f"前往方式：{fe_mod.format_realm_event_travel(location)}",
+                    "抵达坐标后发送 #追寻大道至宝，每名玩家只有一次尝试。",
+                ])
+        if not sighting:
+            yield event.plain_result(text)
+        else:
+            async for r in self._smart(event, text, "大道至宝惊鸿"):
+                yield r
+
+    @filter.command(CMD_FORBID_OPEN_CLEANSING, "管理员开启违禁品清算")
+    @_serialized_calamity_command
+    async def handle_forbidden_cleansing_open(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        if not self._adm_ok(event):
+            yield event.plain_result("此指令仅限修仙管理员。")
+            return
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self._era_state())
+        requested = (arg or "").strip()
+        text = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            expired = fe_mod.expire_stale(state, world_year, now)
+            if fe_mod.get_active(state, "cleansing", world_year, now):
+                text = "当前已经存在一场违禁品清算。"
+                if expired:
+                    await self.db.save_calamity(cal)
+            else:
+                world = xt_mod.world_of(cal)
+                owners = {
+                    str(name): record for name, record in (world.get("owners") or {}).items()
+                    if isinstance(record, Mapping) and str(record.get("uid") or "")
+                }
+                treasure = requested or (next(iter(owners), "") if owners else "")
+                if not treasure:
+                    text = "当前没有已认主的先天至宝，清算事件缺少目标。"
+                    if expired:
+                        await self.db.save_calamity(cal)
+                else:
+                    owner_uid = str((owners.get(treasure) or {}).get("uid") or "")
+                    raw = await self.db.get_player(owner_uid) if owner_uid else None
+                    if not raw:
+                        text = f"【{treasure}】的持有者存档不存在。"
+                        if expired:
+                            await self.db.save_calamity(cal)
+                    else:
+                        owner = PlayerDoc(**raw)
+                        pst = plane.state_of(owner)
+                        pname = plane.current(pst)
+                        event_row = fe_mod.create_forbidden_cleansing_event(
+                            treasure_name=treasure, owner_id=owner_uid,
+                            owner_name=owner.name or str((owners.get(treasure) or {}).get("name") or ""),
+                            plane_name=pname, coordinate=plane.coord_of(pst, pname),
+                            world_year=world_year, now=now, rng=random)
+                        state["active"]["cleansing"] = event_row
+                        fe_mod.append_history(state, {
+                            "type": "cleansing-opened", "eventId": event_row["id"],
+                            "treasureName": treasure, "ownerId": owner_uid}, now)
+                        await self.db.save_calamity(cal)
+                        text = "\n".join([
+                            "【跨服恶性违禁品清算已开启】",
+                            f"目标：【{treasure}】·{event_row['target']['ownerName']}",
+                            f"截杀者：{event_row['pursuer']['name']}",
+                            f"目标战区：{fe_mod.format_realm_event_location(event_row['target'])}",
+                            "多元宇宙正在收束坐标，持宝者可发送 #违禁品清算 查看截杀进度。",
+                        ])
+        async for r in self._smart(event, text, "违禁品清算"):
+            yield r
+
+    @filter.command(CMD_FORBID_OPEN_DAO, "管理员开启大道至宝惊鸿")
+    @_serialized_calamity_command
+    async def handle_forbidden_dao_open(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        if not self._adm_ok(event):
+            yield event.plain_result("此指令仅限修仙管理员。")
+            return
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self._era_state())
+        requested = (arg or "").strip()
+        text = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            expired = fe_mod.expire_stale(state, world_year, now)
+            if fe_mod.get_active(state, "daoSighting", world_year, now):
+                text = "当前已经有一道大道至宝余辉横贯诸天。"
+                if expired:
+                    await self.db.save_calamity(cal)
+            else:
+                location = fe_mod.create_realm_event_location(
+                    plane_data=self._plane_data(), rng=random)
+                if not location:
+                    text = "当前没有可用的跨服位面坐标。"
+                    if expired:
+                        await self.db.save_calamity(cal)
+                else:
+                    treasure = ({"name": requested, "title": "未知大道显化"}
+                                if requested else None)
+                    event_row = fe_mod.create_dao_sighting_event(
+                        location=location, world_year=world_year, now=now,
+                        treasure=treasure, rng=random)
+                    state["active"]["daoSighting"] = event_row
+                    fe_mod.append_history(state, {
+                        "type": "dao-sighting-opened", "eventId": event_row["id"],
+                        "name": event_row["treasure"]["name"]}, now)
+                    await self.db.save_calamity(cal)
+                    location_view = self._forbidden_location_view(event_row["location"])
+                    text = "\n".join([
+                        "【大道至宝惊鸿现世】",
+                        f"显化：{event_row['treasure']['name']}",
+                        f"地点：{fe_mod.format_realm_event_location(location_view)}",
+                        "它只在诸天露出一瞬，所有服务器都能看见这道余辉。",
+                    ])
+        async for r in self._smart(event, text, "大道至宝惊鸿"):
+            yield r
+
+    @filter.command(CMD_FORBID_SEEK, "追寻大道至宝（每人仅一次）")
+    @_serialized_player_command
+    @_serialized_calamity_command
+    async def handle_forbidden_dao_seek(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self._era_state())
+        text = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            state = fe_mod.state_of(cal)
+            if fe_mod.expire_stale(state, world_year, now):
+                await self.db.save_calamity(cal)
+            sighting = fe_mod.get_active(state, "daoSighting", world_year, now)
+            if not sighting:
+                text = "大道至宝的余辉已经消失。"
+            else:
+                location = sighting.get("location") or {}
+                reach = fe_mod.realm_event_reach(doc, location)
+                location_view = self._forbidden_location_view(location)
+                if not reach["ok"]:
+                    text = "\n".join([
+                        f"你还没有抵达【{location.get('plane')}·{location.get('name')}】的精确坐标。",
+                        fe_mod.format_realm_event_travel(location_view),
+                    ])
+                else:
+                    attempt = fe_mod.reserve_dao_sighting_attempt(
+                        state, str(sighting.get("id")), doc.uid, doc.name,
+                        rng=random, now=now)
+                    if not attempt["ok"]:
+                        text = ("你已经对这道大道余辉尝试过一次，因果名额已经耗尽。"
+                                if attempt.get("reason") == "already-tried"
+                                else "这道大道余辉刚刚被其他服务器的修士截住，余辉已经改变。")
+                    elif not attempt["claimed"]:
+                        doc.ext["大道惊鸿道痕"] = int(doc.ext.get("大道惊鸿道痕", 0) or 0) + 1
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(cal)
+                        text = "\n".join([
+                            "【大道至宝·惊鸿】",
+                            "你触及了那道余辉，却只握住一缕正在消散的道痕。",
+                            f"认主判定：{fe_mod.DAO_SIGHTING_CLAIM_CHANCE * 100:g}%"
+                            "｜获得大道惊鸿道痕×1。",
+                            "至宝本体已经遁入更深层的诸天夹缝。",
+                        ])
+                    else:
+                        item = f"{sighting['treasure']['name']}·惊鸿本体"
+                        await self.db.add_items(doc.uid, {item: 1})
+                        doc.ext["大道惊鸿至宝"] = {
+                            "name": sighting["treasure"]["name"],
+                            "eventId": sighting["id"],
+                            "claimedAt": now,
+                        }
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(cal)
+                        text = "\n".join([
+                            "【大道至宝·惊鸿认主】",
+                            f"大道余辉竟然在你面前停驻，【{sighting['treasure']['name']}】留下本体。",
+                            "大道至宝本体已经进入纳戒装备栏，后续可接入独立大道至宝执掌系统。",
+                        ])
+        async for r in self._smart(event, text, "大道至宝惊鸿"):
+            yield r
 
     @filter.command(CMD_DARK_OPEN, "开启黑暗动乱")
     async def handle_dark_open(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        if not event.is_admin:
+        if not self._adm_ok(event):
             yield event.plain_result("唯有道祖级人物（管理员）才能撼动岁月，唤出禁区至尊。")
             return
-        cur = await self.db.get_dark_boss()
-        if cur and cur["alive"]:
-            yield event.plain_result("各大禁区至尊早已出世。")
-            return
-        avg_atk, count = await self._avg_atk()
-        if count == 0:
-            yield event.plain_result("没有符合条件的玩家，黑暗动乱开启失败。")
-            return
-        health, reward, atk, defense = boss.dark_specs(avg_atk, count)
-        nxt_round = (cur["round"] + 1) if cur else 1
-        await self.db.init_dark_boss(nxt_round, health, reward, atk, defense)
-        yield event.plain_result(
-            f"禁区至尊提前出世，黑暗动乱开启！（第 {nxt_round} 轮）\n"
-            f"血量 {health}｜奖池 {reward}｜参战人数基准 {count}\n"
-            f"强者可「{CMD_DARK_FIGHT}」参与帝战。"
-        )
+        response = ""
+        announcement = ""
+        async with self.db.calamity_lock:
+            async with self.db.transaction(immediate=True):
+                cal = await self.db.get_calamity()
+                cur = await self.db.get_dark_revolt()
+                if not isinstance(cur, dict):
+                    cur = cal.get("dark_revolt")
+                if not isinstance(cur, dict):
+                    legacy = await self.db.get_dark_boss()
+                    if legacy:
+                        cur = boss.original_dark_status_legacy_single({"dark_boss": legacy})
+                        if cur:
+                            cur.update({
+                                "event_id": f"dark:legacy:{int(legacy.get('round', 1) or 1)}",
+                                "ledger": {}, "corpse_uses": {}, "destroyed_planes": {},
+                                "started_world_year": int((await self._era_state()).get("years_total", 0) or 0),
+                                "destruction": {"active": False, "rescue_used": False,
+                                                "protected_planes": {}, "damage_counts": {},
+                                                "history": [], "rounds": 0,
+                                                "last_battle_world_year": 0,
+                                                "next_check_at": time.time() + 30},
+                            })
+                            cal["dark_revolt"] = cur
+                            await self.db.save_dark_revolt(cur)
+                            await self.db.save_calamity(cal)
+            if isinstance(cur, dict) and cur.get("alive"):
+                response = "各大禁区至尊早已出世。"
+            elif isinstance(cur, dict) and float(cur.get("killed_at", -1) or -1) >= 0 \
+                    and time.time() - float(cur["killed_at"]) < 86400:
+                nxt = time.strftime("%H:%M", time.gmtime(float(cur["killed_at"]) + 86400 + 8 * 3600))
+                response = f"黑暗动乱刚被平定，禁区至尊正在恢复元气，下次开启约 {nxt}。"
+            else:
+                avg_atk, count = await self._avg_atk()
+                if count == 0:
+                    response = "没有秘境第 13 境以上且未入轮回的玩家，黑暗动乱开启失败。"
+                else:
+                    levels = {
+                        "Level_list": self.content.table("Level/练气境界"),
+                        "LevelMax_list": self.content.table("Level/炼体境界"),
+                        "Levelmijing_list": self.content.table("Level/秘境体系"),
+                        "xiangujinshi_list": self.content.table("Level/仙古今世法"),
+                    }
+                    now = time.time()
+                    state = boss.original_dark_status(levels, count, avg_atk, now)
+                    event_id = f"dark:{time.time_ns()}"
+                    world_year = int((await self._era_state()).get("years_total", 0) or 0)
+                    destruction = {
+                        "active": True,
+                        "rescue_used": False,
+                        "protected_planes": {},
+                        "damage_counts": {}, "history": [], "rounds": 0,
+                        "next_check_at": now + 10,
+                        "next_world_year": world_year + 5000,
+                        "last_battle_world_year": world_year,
+                        "last_event_world_year": None,
+                        "sacrifice_event_active": False,
+                    }
+                    state.update({
+                        "round": int(cur.get("round", 0) or 0) + 1 if isinstance(cur, dict) else 1,
+                        "event_id": event_id, "alive": True,
+                        "ledger": {}, "destroyed_planes": {}, "protected_planes": {},
+                        "destruction": destruction, "corpse_uses": {},
+                        "started_world_year": world_year,
+                        "started_at": now, "reward_paid": False,
+                    })
+                    claimed = await self.db.save_dark_revolt_if_absent(
+                        state, str(cur.get("event_id")) if isinstance(cur, dict) else None)
+                    if claimed:
+                        cal["dark_revolt"] = state
+                        await self.db.save_calamity(cal)
+                    if not claimed:
+                        response = "黑暗动乱状态刚刚被其他人开启，请查看禁区至尊状态。"
+                    else:
+                        announcement = (
+                            f"【黑暗动乱降临·六位至尊】参战基准 {count} 人｜平均攻 {avg_atk:,}。\n"
+                            f"第一阶段：{state['bosses'][0]['名号']}"
+                            f"·共享血量 {int(state['bosses'][0]['health']):,}。\n"
+                            f"强者可「{CMD_DARK_FIGHT}」参与帝战；大帝可「{CMD_DARK_RESCUE}」，"
+                            f"圣体可「{CMD_DARK_CORPSE}」。")
+        yield event.plain_result(announcement or response)
 
     @filter.command(CMD_DARK_CLOSE, "关闭黑暗动乱")
     async def handle_dark_close(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        if not event.is_admin:
+        if not self._adm_ok(event):
             yield event.plain_result("此权柄唯管理员可执。")
             return
-        cur = await self.db.get_dark_boss()
-        if not cur or not cur["alive"]:
-            yield event.plain_result("黑暗动乱早已结束。")
-            return
-        await self.db.init_dark_boss(cur["round"], cur["health_max"], cur["reward"], cur["atk"], cur["defense"])
-        # 关闭 = 掐断时间线：直接置为死亡态（保留账本）
-        raw = await self.db.get_dark_boss()
-        if raw:
-            import sqlite3 as _s
-            conn = self.db.conn
-            await conn.execute(
-                "UPDATE dark_boss SET alive = 0, killed_at = ? WHERE id = 1", (time.time(),))
-            await conn.commit()
-        yield event.plain_result("如梦道祖睁眼望向诸天，将这段黑暗动乱的历史直接抹去。")
+        message = ""
+        async with self.db.calamity_lock:
+            cal = await self.db.get_calamity()
+            state = cal.get("dark_revolt")
+            if not isinstance(state, dict) or not state.get("alive"):
+                message = "黑暗动乱早已结束。"
+            else:
+                state["alive"] = False
+                state["closed_at"] = time.time()
+                state["close_reason"] = "admin"
+                cal["dark_revolt"] = state
+                async with self.db.transaction():
+                    await self.db.save_dark_revolt(state)
+                    await self.db.save_calamity(cal)
+                message = "如梦道祖睁眼望向诸天，将这段黑暗动乱的历史直接抹去。"
+        yield event.plain_result(message)
 
     @filter.command(CMD_DARK_STATUS, "禁区至尊状态")
     async def handle_dark_status(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        cur = await self.db.get_dark_boss()
-        if not cur or (not cur["alive"] and time.time() - cur["killed_at"] < 86400):
-            if cur and not cur["alive"]:
-                nxt = time.strftime("%H:%M", time.gmtime(cur["killed_at"] + 86400 + 8 * 3600))
-                yield event.plain_result(f"黑暗动乱刚被平定，至尊恢复元气中，下次开启约 {nxt}。")
-            else:
-                yield event.plain_result("黑暗动乱还未到来！")
-            return
-        if not cur:
+        state = await self.db.get_dark_revolt()
+        if not state:
             yield event.plain_result("黑暗动乱还未到来！（管理员可「#开启黑暗动乱」）")
             return
-        if not cur["alive"]:
-            yield event.plain_result("黑暗动乱刚被平定，可由管理员重新开启。")
+        if not state.get("alive"):
+            killed = float(state.get("killed_at", -1) or -1)
+            if killed >= 0 and time.time() - killed < 86400:
+                nxt = time.strftime("%H:%M", time.gmtime(killed + 86400 + 8 * 3600))
+                yield event.plain_result(f"六位至尊皆已陨落，黑暗动乱已平定；下次开启约 {nxt}。")
+            else:
+                yield event.plain_result("黑暗动乱已结束，可由管理员重新开启。")
             return
-        ledger = await self.db.dark_ledger(cur["round"])
-        top = sorted(ledger.items(), key=lambda kv: -kv[1][1])[:5]
         lines = [
-            f"--- 黑暗动乱 · 第 {cur['round']} 轮 ---",
-            f"禁区至尊血量：{cur['health']} / {cur['health_max']}",
-            f"奖池：{cur['reward']} 灵石",
+            f"--- 黑暗动乱·六位至尊｜第 {int(state.get('round', 1))} 轮 ---",
+            f"已收割万灵精血：{int(state.get('harvested_lives', 0) or 0):,}｜贡献榜仅列本轮总贡献",
+            f"已毁灭位面：{'、'.join((state.get('destroyed_planes') or {}).keys()) or '无'}",
         ]
-        if top:
-            lines.append("贡献榜：" + "、".join(f"{n}({d})" for n, d in top))
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+        for index, target in enumerate(state.get("bosses") or []):
+            attack = boss.original_dark_combat_stats(target)["atk"]
+            defense = boss.original_dark_combat_stats(target)["defense"]
+            label = "当前帝战" if index == int(state.get("phase", 0) or 0) else ("已陨落" if target.get("defeated") else "待战")
+            lines.append(f"【{target.get('名号')}·{target.get('title')}】{label}｜血量 {int(target.get('health', 0)):,}/{int(target.get('health_max', 0)):,}｜攻防 {attack:,}/{defense:,}")
+        async for response in self._smart(event, "\n".join(lines)):
+            yield response
+
     @filter.command(CMD_DARK_RANK, "黑暗动乱贡献榜")
     async def handle_dark_rank(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        cur = await self.db.get_dark_boss()
-        if not cur:
+        state = await self.db.get_dark_revolt()
+        if not state:
             yield event.plain_result("黑暗动乱还未到来！")
             return
-        ledger = await self.db.dark_ledger(cur["round"])
-        if not ledger:
+        ledger = state.get("ledger") if isinstance(state.get("ledger"), dict) else {}
+        top = sorted(ledger.items(), key=lambda kv: -int((kv[1] or {}).get("damage", 0)))[:20]
+        if not top:
             yield event.plain_result("尚无人参战。")
             return
-        top = sorted(ledger.items(), key=lambda kv: -kv[1][1])[:10]
-        lines = [f"--- 帝战贡献榜 · 第 {cur['round']} 轮 ---"]
-        for i, (uid, (n, dmg)) in enumerate(top, 1):
-            lines.append(f"{i}. {n}：{dmg}")
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+        lines = [f"--- 黑暗动乱帝战贡献榜 · 第 {int(state.get('round', 1))} 轮 ---"]
+        for rank, (uid, entry) in enumerate(top, 1):
+            lines.append(f"{rank}. {entry.get('name') or uid}：{int(entry.get('damage', 0)):,}")
+        async for response in self._smart(event, "\n".join(lines)):
+            yield response
+
+    @filter.command(CMD_DARK_RESCUE, "大帝救场护位面")
+    async def handle_dark_rescue(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if boss.original_dark_authority_level(doc) < 16:
+            yield event.plain_result("【帝者救场失败】至少需要大帝级权柄（16/21）。")
+            return
+        message = ""
+        message = ""
+        async with self._pl_lock(doc.uid):
+            async with self.db.calamity_lock:
+                async with self.db.transaction(immediate=True):
+                    latest = await self.db.get_player(doc.uid)
+                    if latest is None:
+                        message = "角色档案已变化，请重新踏入仙途。"
+                    else:
+                        doc = PlayerDoc(**latest)
+                        cal = await self.db.get_calamity()
+                        state = cal.get("dark_revolt")
+                        if not isinstance(state, dict) or not state.get("alive"):
+                            message = "黑暗动乱尚未降临，无需施展救场帝术。"
+                        else:
+                            destruction = state.setdefault("destruction", {})
+                            if destruction.get("rescue_used"):
+                                message = "本次黑暗动乱的救场帝印已经用尽。"
+                            else:
+                                destroyed = (cal.get("destroyed_planes")
+                                             if isinstance(cal.get("destroyed_planes"), dict) else {})
+                                protected = destruction.setdefault("protected_planes", {})
+                                remaining = [p for p in boss.DARK_DESTRUCTION_PLANES
+                                             if p not in destroyed and p not in protected]
+                                own_plane = plane.current(plane.state_of(doc))
+                                target = own_plane if own_plane in remaining else (remaining[0] if remaining else "")
+                                if not target:
+                                    message = "所有可救援位面均已毁灭或受到保护。"
+                                else:
+                                    changed_players: list[PlayerDoc] = []
+                                    for uid in await self.db.all_player_uids():
+                                        raw = await self.db.get_player(uid)
+                                        if not raw:
+                                            continue
+                                        player_doc = PlayerDoc(**raw)
+                                        if (plane.current(plane.state_of(player_doc)) != target
+                                                or boss.original_dark_survives_plane_destruction(player_doc)):
+                                            continue
+                                        plane_state = plane.state_of(player_doc)
+                                        plane_state["current"] = plane.DEFAULT_PLANE
+                                        plane_state.setdefault("known", [plane.DEFAULT_PLANE])
+                                        if plane.DEFAULT_PLANE not in plane_state["known"]:
+                                            plane_state["known"].insert(0, plane.DEFAULT_PLANE)
+                                        player_doc.ext.setdefault("dark_revolt_returns", {})[
+                                            str(state.get("event_id"))] = target
+                                        changed_players.append(player_doc)
+                                    protected[target] = {
+                                        "uid": doc.uid, "name": doc.name or doc.uid, "at": time.time()}
+                                    destruction["rescue_used"] = True
+                                    state["destruction"] = destruction
+                                    cal["dark_revolt"] = state
+                                    for player_doc in changed_players:
+                                        await self.db.save_player(player_doc.model_dump())
+                                    await self.db.save_dark_revolt(state)
+                                    await self.db.save_calamity(cal)
+                                    message = (
+                                        f"【帝者救场·万灵西迁】你以帝道撑开虚空通道，护住「{target}」。\n"
+                                        f"{len(changed_players)} 名未达仙帝的修士已撤往凡间；此位面在本次动乱中受帝印庇护。")
+        yield event.plain_result(message)
+
+    @filter.command(CMD_DARK_CORPSE, "圣体尸骸驾驭")
+    async def handle_dark_corpse(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        root = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), dict) else {}
+        if not ("圣体" in str(root.get("name") or "") or "圣体" in str(root.get("type") or "")):
+            yield event.plain_result("【尸骸驾驭失败】只有圣体血脉才能唤醒大成圣体尸骸。")
+            return
+        message = ""
+        message = ""
+        async with self._pl_lock(doc.uid):
+            async with self.db.calamity_lock:
+                async with self.db.transaction(immediate=True):
+                    latest = await self.db.get_player(doc.uid)
+                    if latest is None:
+                        message = "角色档案已变化，请重新踏入仙途。"
+                    else:
+                        doc = PlayerDoc(**latest)
+                        state = await self.db.get_dark_revolt()
+                        if not state or not state.get("alive"):
+                            message = "黑暗动乱尚未降临，大成圣体尸骸仍沉睡于荒古禁地。"
+                        else:
+                            corpse = (state.get("corpse_uses") or {}).get(doc.uid)
+                            if (isinstance(corpse, dict) and int(corpse.get("uses", 0) or 0) > 0
+                                    and str(corpse.get("event_id")) == str(state.get("event_id"))):
+                                message = f"尸骸真灵尚在战场，剩余 {corpse['uses']} 场帝战。"
+                            else:
+                                state.setdefault("corpse_uses", {})[doc.uid] = {
+                                    "event_id": str(state.get("event_id")), "uses": 3,
+                                    "activated_at": time.time()}
+                                calamity_state = await self.db.get_calamity()
+                                calamity_state["dark_revolt"] = state
+                                await self.db.save_dark_revolt(state)
+                                await self.db.save_calamity(calamity_state)
+                                message = (
+                                    "【彩蛋·大成圣体尸骸】荒古禁地深处，沉寂万古的尸骸被圣体血脉唤醒。\n"
+                                    "金色血气重燃，尸骸将在接下来三场帝战中接管战斗镜像，战力直逼大帝且无视帝道压制；"
+                                    "不会改写永久属性。")
+        yield event.plain_result(message)
     @filter.command(CMD_DARK_FIGHT, "平定黑暗动乱")
+    @_serialized_player_command
+    @_serialized_calamity_command
     async def handle_dark_fight(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -7201,16 +9832,14 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        b = await self.db.get_dark_boss()
-        if not b or not b["alive"]:
+        state = await self.db.get_dark_revolt()
+        if not state or not state.get("alive"):
             yield event.plain_result("黑暗动乱还未到来！")
             return
-        if not b["alive"] and time.time() - b["killed_at"] < 86400:
-            yield event.plain_result("黑暗动乱刚刚被平定，至尊还在恢复元气（24 小时冷却）。")
-            return
-        realm_id = max(0, doc.realm_index) + 1
-        if realm_id < 12:
-            yield event.plain_result("境界未至（需第 12 境），尚无资格参与帝战。")
+        from .core import extra_cultivation as extra_mod
+        levels = extra_mod.levels_of(doc)
+        if int(levels["mijing"]) < boss.DARK_MIN_SECRET_LEVEL:
+            yield event.plain_result("境界未至（秘境体系至少第 12 境，圣人境），尚无资格参与帝战。")
             return
         now = time.time()
         if now - float(doc.ext.get("dark_ts") or 0) < 300:
@@ -7221,44 +9850,143 @@ class ZhutianPlugin(Star):
         if hp_cur <= hp_max * 0.1:
             yield event.plain_result("生命如风中残烛，先疗伤吧，别急着参战帝战。")
             return
+        cal = await self.db.get_calamity()
+        phase = int(state.get("phase", 0) or 0)
+        target = self._dark_boss_at(state, phase)
+        if not target or target.get("defeated"):
+            yield event.plain_result("六位至尊皆已陨落，黑暗动乱正在结算。")
+            return
         st = self._stats(doc)
         name = doc.name or doc.uid[:8] + "…"
+        event_id = str(state.get("event_id") or "")
+        corpse = (state.get("corpse_uses") or {}).get(doc.uid)
+        corpse_active = bool(isinstance(corpse, dict) and corpse.get("event_id") == event_id
+                             and int(corpse.get("uses", 0) or 0) > 0)
+        boss_stats = boss.original_dark_combat_stats(target)
+        if corpse_active:
+            # 原版 activateDachengShengtiCorpse：镜像取自身与至尊九成二的较大值
+            boss_hp = max(1, int(target.get("health_max", 1) or 1))
+            p_atk = max(1, int(st.atk), int(boss_stats["atk"] * 0.92))
+            p_def = max(1, int(st.defense), int(boss_stats["defense"] * 0.92))
+            p_hpmax = max(1, int(st.hp), int(boss_hp * 0.92))
+            p_hp = max(1, min(p_hpmax, int(hp_cur), int(p_hpmax * 0.72)))
+            p_bao = max(float(st.bao), 2.4)
+            multiplier = 1.0
+        else:
+            multiplier = 0.3 if boss.original_dark_authority_level(doc) < 16 else 1.0
+            p_atk = max(1, int(st.atk * multiplier))
+            p_def = max(1, int(st.defense * multiplier))
+            p_hpmax = max(1, int(st.hp * multiplier))
+            p_hp = max(1, min(p_hpmax, int(hp_cur * multiplier)))
+            p_bao = st.bao
         import random as _random
-        rng = _random.Random(f"{doc.uid}:dark:{b['round']}:{now}")
-        shadow = battle.Unit(f"禁区至尊·第{b['round']}轮", b["atk"], b["defense"], max(1, b["health_max"] // 50), 0.05)
-        me = battle.Unit(name, st.atk, st.defense, hp_cur, st.bao)
-        won, log, hp_left, _ = battle.spar_full(me, shadow, rng, max_rounds=20)
-        won_bool = won == 0
-        dmg = boss.dark_damage(won_bool, st.atk, b["defense"], b["health_max"], rng)
+        from .core.combat.engine import Fighter, run_1v1
+        from .core.combat.loadout import build_fighter
+        from .core.combat import opening
+        rng = _random.Random(f"{doc.uid}:{event_id}:{phase}:{now}")
+        fighter = build_fighter(
+            doc, name, p_atk, p_def, p_hp, p_bao, self.item_index.get,
+            skill_tables={
+                "atk": self.content.table("item/技能组/攻击技能") or [],
+                "def": self.content.table("item/技能组/防御技能") or [],
+                "heal": self.content.table("item/技能组/治疗技能") or [],
+                "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+            })
+        foe_doc = PlayerDoc(uid=f"dark:{target.get('id')}", name=str(target.get("名号") or "禁区至尊"),
+                            realm_index=63, physique_index=63,
+                            ext={"linggen": target.get("root") or {},
+                                 "gongfa": list(target.get("techniques") or [])})
+        foe = build_fighter(
+            foe_doc, foe_doc.name, boss_stats["atk"], boss_stats["defense"],
+            int(target.get("hp_max", 1) or 1), 0.5, self.item_index.get,
+            skill_tables={
+                "atk": self.content.table("item/技能组/攻击技能") or [],
+                "def": self.content.table("item/技能组/防御技能") or [],
+                "heal": self.content.table("item/技能组/治疗技能") or [],
+                "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+            })
+        dao_opening = opening.dao_treasure_opening(fighter, foe)
+        high_realm_log = opening.high_realm_exec(foe, fighter)
+        if high_realm_log:
+            winner, logs = 1, dao_opening + list(high_realm_log[1])
+            player_hp_left, _boss_hp_left = 0, 0
+        else:
+            result = run_1v1(fighter, foe, rng, max_rounds=40, opening_log=dao_opening)
+            winner, logs = result.winner, list(result.log)
+            player_hp_left, _boss_hp_left = result.a_hp, result.b_hp
+        won_bool = winner == 0
+        dmg = boss.dark_damage(won_bool, p_atk, boss_stats["defense"],
+                               int(target.get("health_max", 1) or 1), rng)
+        # Corpse boosts the temporary mirror only; the player's real blood state remains bounded by normal combat damage.
+        if won_bool:
+            # 原版尸骸只接管战斗镜像，胜利时不改写真身气血
+            real_hp_left = max(1, int(hp_cur)) if corpse_active else min(
+                hp_max, max(0, int(player_hp_left / multiplier)))
+        else:
+            real_hp_left = max(1, int(hp_max * 0.18)) if corpse_active else 0
+        turn = boss.original_dark_turn(
+            state, phase, dmg, won_bool, real_hp_left, hp_max, int(doc.realm_index) + 1,
+            rng, corpse_rescue=corpse_active)
+        battle_world_year = int((await self._era_state()).get("years_total", 0) or 0)
+        boss.touch_dark_battle(state, battle_world_year, now)
         doc.ext["dark_ts"] = now
-        doc.ext["hp"] = hp_left if won_bool else 0  # 战败代价：血量清零（原版语义）
-        await self.db.save_player(doc.model_dump())
-        left = await self.db.damage_dark_boss(b["round"], doc.uid, name, dmg)
-        verdict = (
-            f"{name}击败了禁区至尊法身，撼动大道，造成伤害 {dmg}！"
-            if won_bool else
-            f"{name}被至尊法身击败，只留下了 {dmg} 伤害的血痕。"
-        )
-        lines = [verdict, f"【至尊剩余血量】{max(0, left)} / {b['health_max']}"]
-        if not won_bool:
-            lines.append("你重伤倒地（气血归零），快「#疗伤」恢复。")
-        if left <= 0:
-            ledger = await self.db.dark_ledger(b["round"])
-            shares = boss.split_rewards(b["reward"], ledger, doc.uid)
-            paid = []
-            for uid, _n, share in shares:
-                raw2 = await self.db.get_player(uid)
-                if raw2:
-                    t = PlayerDoc(**raw2)
-                    t.stones += share
-                    await self.db.save_player(t.model_dump())
-                    paid.append(f"· {_n} +{share} 灵石")
-            lines.append(
-                f"【全服公告】黑暗动乱被 {name} 率先平定！成仙之路开启！\n"
-                f"奖池 {b['reward']} 灵石按贡献分配：\n" + "\n".join(paid[:8])
-            )
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+        doc.ext["hp"] = int(turn["hp"])
+        if int(turn.get("exp", 0) or 0) > 0:
+            doc.exp += int(turn["exp"])
+            doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + int(turn["xueqi"])
+        if corpse_active:
+            corpse["uses"] = max(0, int(corpse["uses"]) - 1)
+        ledger = state.setdefault("ledger", {})
+        entry = ledger.setdefault(doc.uid, {"name": name, "damage": 0})
+        entry["name"] = name
+        entry["damage"] = int(entry.get("damage", 0) or 0) + int(dmg)
+        phase_target = self._dark_boss_at(state, phase)
+        remaining = int(phase_target.get("health", 0) or 0) if phase_target else 0
+        defeated = bool(phase_target and phase_target.get("defeated"))
+        if defeated:
+            state["harvested_lives"] = int(state.get("harvested_lives", 0) or 0) + int(target.get("origin_health", 0) * 0.001)
+        if not turn.get("alive", True):
+            state["alive"] = False
+        settlement = ""
+        async with self.db.transaction():
+            cal = await self.db.get_calamity()
+            cal["dark_revolt"] = state
+            await self.db.save_player(doc.model_dump())
+            await self.db.save_dark_revolt(state)
+            await self.db.save_calamity(cal)
+            if not state.get("alive"):
+                settlement = await self._dark_finish(state, cal, doc.uid, name, now)
+        phase_note = (f"{target.get('名号')}陨落！{target.get('harvest')}\n{target.get('battle')}\n"
+                      f"下一阶段：{self._dark_boss_at(state).get('名号')}。"
+                      if defeated and self._dark_boss_at(state) else "")
+        suppression_note = (
+            "\n帝道/皇道规则降临：低于大帝的全属性压制至 30%。"
+            if multiplier == 0.3 else
+            "\n大成圣体尸骸金血贯穿帝道法则，本场免受境界压制。"
+            if corpse_active else "")
+        status_note = (f"\n{name}击败{target.get('名号')}，造成帝战贡献 {dmg:,}。"
+                       if won_bool else f"\n{name}被{target.get('名号')}击败，帝战贡献 {dmg:,}。")
+        if int(turn.get("hp", 0) or 0) == 0:
+            status_note += "\n你重伤倒地，快使用「#疗伤」恢复。"
+        if int(turn.get("exp", 0) or 0) > 0:
+            status_note += f"\n生死大战顿悟：修为与血气各 +{int(turn['exp']):,}。"
+        if int(turn.get("boss_damage", 0) or 0) > 0:
+            status_note += f"\n帝者/圣地增援追加伤害 {int(turn['boss_damage']):,}。"
+        status_note += (f"\n至尊极尽升华，狂暴 30 回合。" if turn["progress"].get("ascended") else "")
+        status_note += (f"\n至尊重创，防御虚弱三回合。" if turn["progress"].get("weakened") else "")
+        status_note += (f"\n至尊者字秘恢复 {int(turn['progress']['restored']):,} 气血。"
+                        if int(turn["progress"].get("restored", 0) or 0) > 0 else "")
+        tail = f"\n至尊剩余：{remaining:,}/{int(target.get('health_max', 0)):,}"
+        if phase_note:
+            tail += "\n" + phase_note
+        if settlement:
+            tail += "\n" + settlement
+            if uses_ticket:
+                prefix += ticket_msg + "\n"
+        shown = logs[:14] + ([f"……共 {len(logs)} 回合"] if len(logs) > 14 else [])
+        text = "\n".join(shown) + status_note + tail + suppression_note
+        async for response in self._smart(event, text):
+            yield response
     # ---- 锻神池 · 炼神魄（对齐原版 pata/DSC） ----
 
     @filter.command(CMD_SHENPO, "炼神魄")
@@ -7613,7 +10341,8 @@ class ZhutianPlugin(Star):
             return
         _, exp = self._ensure_occ(doc)
         yield event.plain_result(xiaoshijie.view(
-            w, doc.exp, shanhe_bonus=xt_mod.yield_mult(doc, "smallworld") > 1.0))
+            w, doc.exp, shanhe_bonus=xt_mod.yield_mult(doc, "smallworld") > 1.0,
+            moon_palace=suiyun_mod.has_moon_palace_authority(doc)))
         # W34 铺开：三种药液一键浇灌按钮（B15——种植作物名仍需自由输入）
         row = _uk_row([
             _uk_btn("wb.water", "💧 草木精华露", a1="草木精华露", uid=doc.uid),
@@ -7659,9 +10388,15 @@ class ZhutianPlugin(Star):
             return
         # W8-D1：深化收获（败天神殿 / 仙宠工坊 / 野外仙兽）；山河社稷图「小世界产出翻倍」在此兑现
         shanhe = xt_mod.yield_mult(doc, "smallworld") > 1.0
+        xutian_world = xt_mod.world_of(await self.db.get_calamity())
+        xutian_alchemy = (xt_mod.has_xutian_inheritance(doc)
+                          and xt_mod.has_equipped(doc, "虚天舟", xutian_world))
         inv = await self.db.get_inventory(doc.uid)
+        moon_palace = suiyun_mod.has_moon_palace_authority(doc)
         ok, msg, nw, out, extras = xiaoshijie.harvest_full(
-            w, inv=inv, rng=random.Random(f"{doc.uid}:xsj:{time.time_ns()}"), shanhe=shanhe)
+            w, inv=inv, rng=random.Random(f"{doc.uid}:xsj:{time.time_ns()}"),
+            shanhe=shanhe, xutian_alchemy=xutian_alchemy,
+            moon_palace=moon_palace)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -7679,6 +10414,10 @@ class ZhutianPlugin(Star):
             trib.add_insight(d, int(extras.pop("insight")))
         d.ext["xiaoshijie"] = nw
         meals = extras.pop("meals_used", {}) or {}
+        pet_items = {name: int(extras.pop(name)) for name in
+                     ("小界蕴灵丹", "洞天造化丹", "世界本源丹", "鸿蒙道源丹",
+                      "定神丹", "太虚养神丹") if int(extras.get(name, 0) or 0) > 0}
+        out.update(pet_items)
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
             if out:
@@ -7941,11 +10680,30 @@ class ZhutianPlugin(Star):
             yield event.plain_result("偷自己的菜不算本事。")
             return
         tw = target_doc.ext.get("xiaoshijie") or {}
-        ok, msg, nw, item, fine = xiaoshijie.steal(tw, int(doc.exp), random.Random())
+        thief_world = doc.ext.get("xiaoshijie") or {}
+        guard_limit = xiaoshijie.habitat_capacity(
+            tw, shanhe_bonus=xt_mod.yield_mult(target_doc, "smallworld") > 1.0,
+            moon_palace=suiyun_mod.has_moon_palace_authority(target_doc))
+        ok, msg, target_world, thief_world, item, fine, attempt_started = xiaoshijie.steal_with_state(
+            tw, thief_world, int(doc.exp), random.Random(),
+            thief_id=str(doc.uid), guard_limit=guard_limit)
+        if attempt_started:
+            async with self.db.transaction():
+                target_state = target_doc.model_copy(deep=True)
+                target_state.ext["xiaoshijie"] = target_world
+                thief_state = doc.model_copy(deep=True)
+                thief_state.ext["xiaoshijie"] = thief_world
+                thief_state.stones = max(0, int(thief_state.stones) - int(fine))
+                await self.db.save_player(target_state.model_dump())
+                await self.db.save_player(thief_state.model_dump())
+                if item:
+                    await self.db.add_items(doc.uid, {item: 1})
+            yield event.plain_result(msg)
+            return
         if item:
             async with self.db.transaction():
                 t = target_doc.model_copy(deep=True)
-                t.ext["xiaoshijie"] = nw
+                t.ext["xiaoshijie"] = target_world
                 await self.db.save_player(t.model_dump())
                 await self.db.add_items(doc.uid, {item: 1})
             yield event.plain_result(msg)
@@ -8031,20 +10789,28 @@ class ZhutianPlugin(Star):
             return
         inv = await self.db.get_inventory(doc.uid)
         pick = xiaoshijie.pick_talisman(inv)
-        if not pick:
-            yield event.plain_result("需要封灵符才能驯服仙兽！\n封灵符品质：普通(50%)、上品(70%)、极品(90%)")
-            return
-        talisman, _rate = pick
-        ok, msg, nw = xiaoshijie.tame(
-            w, talisman, random.Random(f"{doc.uid}:tame:{time.time_ns()}"))
+        talisman = pick[0] if pick else ""
+        ok, msg, nw, consume_talisman = xiaoshijie.tame(
+            w, talisman, random.Random(f"{doc.uid}:tame:{time.time_ns()}"),
+            moon_palace=suiyun_mod.has_moon_palace_authority(doc))
         d = doc.model_copy(deep=True)
         d.ext["xiaoshijie"] = nw
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            await self.db.remove_item(doc.uid, talisman, 1)
+        if consume_talisman:
+            async with self.db.transaction():
+                removed = await self.db.remove_item(doc.uid, talisman, 1)
+                if removed:
+                    await self.db.save_player(d.model_dump())
+            if not removed:
+                yield event.plain_result(f"封灵符「{talisman}」数量已变化，请重新尝试驯服。")
+                return
+        elif nw != w:
+            # Expired encounters are cleared without charging a talisman.
+            async with self.db.transaction():
+                await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_TAME, "驯服仙兽")
+    @_serialized_player_command
     async def handle_world_tame(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -8070,9 +10836,10 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"纳戒里没有仙宠「{name}」（仙宠需先入纳戒，或收获时驯服野外仙兽）。")
             return
         shanhe = xt_mod.yield_mult(doc, "smallworld") > 1.0
+        moon_palace = suiyun_mod.has_moon_palace_authority(doc)
         ok, msg, nw = xiaoshijie.place_pet(
             w, name, info.get("type", "战斗"), info.get("品级", "仙胎"),
-            None, shanhe_bonus=shanhe)
+            None, shanhe_bonus=shanhe, moon_palace=moon_palace)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -8145,7 +10912,10 @@ class ZhutianPlugin(Star):
         if not w:
             yield event.plain_result("道友尚无小世界。")
             return
-        ok, msg, nw = xiaoshijie.set_guard(w, (arg or "").strip())
+        guard_limit = xiaoshijie.habitat_capacity(
+            w, shanhe_bonus=xt_mod.yield_mult(doc, "smallworld") > 1.0,
+            moon_palace=suiyun_mod.has_moon_palace_authority(doc))
+        ok, msg, nw = xiaoshijie.set_guard(w, (arg or "").strip(), guard_limit)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -8166,7 +10936,10 @@ class ZhutianPlugin(Star):
         if not w:
             yield event.plain_result("道友尚无小世界。")
             return
-        ok, msg, nw = xiaoshijie.unset_guard(w)
+        guard_limit = xiaoshijie.habitat_capacity(
+            w, shanhe_bonus=xt_mod.yield_mult(doc, "smallworld") > 1.0,
+            moon_palace=suiyun_mod.has_moon_palace_authority(doc))
+        ok, msg, nw = xiaoshijie.unset_guard(w, guard_limit)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -8188,7 +10961,8 @@ class ZhutianPlugin(Star):
             yield event.plain_result("道友尚无小世界。")
             return
         shanhe = xt_mod.yield_mult(doc, "smallworld") > 1.0
-        async for r in self._smart(event, xiaoshijie.pets_text(w, shanhe), "小世界栖息地"):
+        moon_palace = suiyun_mod.has_moon_palace_authority(doc)
+        async for r in self._smart(event, xiaoshijie.pets_text(w, shanhe, moon_palace), "小世界栖息地"):
             yield r
 
     async def _world_tour_run(self, event: AstrMessageEvent):
@@ -8197,6 +10971,14 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        # Serialize the shared equipped index and world harvest snapshot.
+        async with self._pl_lock(doc.uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async for response in self._world_tour_run_locked(event, doc):
+                        yield response
+
+    async def _world_tour_run_locked(self, event: AstrMessageEvent, doc: PlayerDoc):
         w = doc.ext.get("xiaoshijie")
         if not w:
             yield event.plain_result("道友尚无小世界（#开辟小世界 世界名）。")
@@ -8216,10 +10998,14 @@ class ZhutianPlugin(Star):
         nw = dict(w)
         nw["last_harvest"] = float(w.get("last_harvest") or now) - 6 * 3600
         inv = await self.db.get_inventory(doc.uid)
+        xutian_alchemy = (xt_mod.has_xutian_inheritance(d)
+                          and xt_mod.has_equipped(d, "虚天舟", world))
+        moon_palace = suiyun_mod.has_moon_palace_authority(d)
         ok2, msg, nw2, out, extras = xiaoshijie.harvest_full(
             nw, now=now, inv=inv,
             rng=random.Random(f"{doc.uid}:tour:{time.time_ns()}"),
-            shanhe=xt_mod.yield_mult(d, "smallworld") > 1.0)
+            shanhe=xt_mod.yield_mult(d, "smallworld") > 1.0,
+            xutian_alchemy=xutian_alchemy, moon_palace=moon_palace)
         if not ok2:
             # 回拨不生效也不落库，CD 照标（原版同样先扣 CD）
             await self.db.save_player(d.model_dump())
@@ -8238,12 +11024,21 @@ class ZhutianPlugin(Star):
         if extras.get("insight"):
             trib.add_insight(d, int(extras.pop("insight")))
         meals = extras.pop("meals_used", {}) or {}
+        pet_items = {name: int(extras.pop(name)) for name in
+                     ("小界蕴灵丹", "洞天造化丹", "世界本源丹", "鸿蒙道源丹",
+                      "定神丹", "太虚养神丹") if int(extras.get(name, 0) or 0) > 0}
+        out.update(pet_items)
+        state = await self.db.get_calamity()
+        treasury_world = xt_mod.world_of(state)
+        xt_mod.sync_equipped_world(d, treasury_world)
+        xt_mod.set_world(state, treasury_world)
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
             if out:
                 await self.db.add_items(doc.uid, out)
             for food, qty in meals.items():
                 await self.db.remove_item(doc.uid, food, qty)
+            await self.db.save_calamity(state)
         head = "你展开山河社稷图巡游一周，额外结算了 6 小时小世界产出。\n" + msg.replace("__stones__", "灵石")
         pet_logs = extras.get("pet_logs") or []
         if pet_logs:
@@ -8367,7 +11162,10 @@ class ZhutianPlugin(Star):
         if not w:
             yield event.plain_result("道友尚无小世界。")
             return
-        ok, msg, nw = xiaoshijie.assign_pet(w, name, ws)
+        habitat_limit = xiaoshijie.habitat_capacity(
+            w, shanhe_bonus=xt_mod.yield_mult(doc, "smallworld") > 1.0,
+            moon_palace=suiyun_mod.has_moon_palace_authority(doc))
+        ok, msg, nw = xiaoshijie.assign_pet(w, name, ws, habitat_limit)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -8636,22 +11434,122 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        lover_uid = doc.ext.get("daolv")
-        if not lover_uid:
-            yield event.plain_result("你并无道侣。")
+        ok, message, pending = soc_mod.begin_divorce(doc, time.time())
+        if not ok or not pending:
+            yield event.plain_result(message)
             return
-        d = doc.model_copy(deep=True)
-        d.ext["daolv"] = None
-        await self.db.save_player(d.model_dump())
-        raw = await self.db.get_player(lover_uid)
-        if raw:
-            other = PlayerDoc(**raw)
-            do = other.model_copy(deep=True)
-            do.ext["daolv"] = None
-            await self.db.save_player(do.model_dump())
-            yield event.plain_result(f"与 {other.name} 的姻缘就此斩断。")
-        else:
-            yield event.plain_result("姻缘已断。")
+        requester_uid, recipient_uid = str(pending["from"]), str(pending["to"])
+        requester = recipient = None
+        raw_requester = raw_recipient = None
+        async with AsyncExitStack() as locks:
+            for uid in sorted({requester_uid, recipient_uid}):
+                await locks.enter_async_context(self._pl_lock(uid))
+            raw_requester = await self.db.get_player(requester_uid)
+            raw_recipient = await self.db.get_player(recipient_uid)
+            if raw_requester and raw_recipient:
+                requester, recipient = PlayerDoc(**raw_requester), PlayerDoc(**raw_recipient)
+                old_pending = requester.ext.get("daolv_divorce_pending")
+                if (isinstance(old_pending, Mapping)
+                        and float(old_pending.get("expires_at", 0) or 0) <= time.time()):
+                    soc_mod.clear_divorce_pending(requester)
+                    soc_mod.clear_divorce_pending(recipient)
+                if (str(requester.ext.get("daolv") or "") != recipient_uid
+                        or str(recipient.ext.get("daolv") or "") != requester_uid
+                        or requester.ext.get("daolv_divorce_pending")
+                        or recipient.ext.get("daolv_divorce_request")):
+                    requester = recipient = None
+            if requester is not None and recipient is not None:
+                requester.ext["daolv_divorce_pending"] = dict(pending)
+                recipient.ext["daolv_divorce_request"] = dict(pending)
+                async with self.db.transaction():
+                    await self.db.save_player(requester.model_dump())
+                    await self.db.save_player(recipient.model_dump())
+        if requester is None or recipient is None:
+            if not raw_requester or not raw_recipient:
+                yield event.plain_result("道侣档案已失联，暂不能解除关系。")
+            else:
+                yield event.plain_result("已有待处理离缘请求，或双方道侣记录不一致。")
+            return
+        yield event.plain_result(
+            f"{requester.name} 向 {recipient.name} 提出解除姻缘。请在 30 秒内回复「{CMD_DIVORCE_YES}」或「{CMD_DIVORCE_NO}」。")
+
+    async def _resolve_divorce(self, event: AstrMessageEvent, accept: bool):
+        if not self._allowed(event):
+            return
+        uid = str(event.get_sender_id())
+        raw_doc = await self.db.get_player(uid)
+        if not raw_doc:
+            yield event.plain_result(f"道友尚未踏入仙途，请发送「{CMD_START}」。")
+            return
+        doc = PlayerDoc(**raw_doc)
+        pending = doc.ext.get("daolv_divorce_request") or doc.ext.get("daolv_divorce_pending")
+        if not isinstance(pending, Mapping):
+            spouse_uid = str(doc.ext.get("daolv") or "")
+            if spouse_uid:
+                raw_spouse = await self.db.get_player(spouse_uid)
+                if raw_spouse:
+                    pending = PlayerDoc(**raw_spouse).ext.get("daolv_divorce_pending")
+        if not isinstance(pending, Mapping):
+            yield event.plain_result("你并无待处理的离缘请求。")
+            return
+        requester_uid = str(pending.get("from") or "")
+        recipient_uid = str(pending.get("to") or "")
+        if not requester_uid or not recipient_uid or uid not in {requester_uid, recipient_uid}:
+            yield event.plain_result("离缘请求对象无效。")
+            return
+        message = "离缘请求已变化或失效，关系未变更。"
+        settled = False
+        async with AsyncExitStack() as locks:
+            for player_uid in sorted({requester_uid, recipient_uid}):
+                await locks.enter_async_context(self._pl_lock(player_uid))
+            raw_requester = await self.db.get_player(requester_uid)
+            raw_recipient = await self.db.get_player(recipient_uid)
+            if not raw_requester or not raw_recipient:
+                message = "离缘参与者档案已失联，关系未变更。"
+            else:
+                requester, recipient = PlayerDoc(**raw_requester), PlayerDoc(**raw_recipient)
+                stored = requester.ext.get("daolv_divorce_pending")
+                received = recipient.ext.get("daolv_divorce_request")
+                matching = (isinstance(stored, Mapping) and isinstance(received, Mapping)
+                            and str(stored.get("from")) == requester_uid
+                            and str(stored.get("to")) == recipient_uid
+                            and str(received.get("from")) == requester_uid
+                            and str(received.get("to")) == recipient_uid
+                            and str(requester.ext.get("daolv") or "") == recipient_uid
+                            and str(recipient.ext.get("daolv") or "") == requester_uid)
+                if matching:
+                    ok, message, _, _ = soc_mod.resolve_divorce(stored, uid, accept, time.time())
+                    if ok and accept and uid == recipient_uid:
+                        requester.ext["daolv"] = None
+                        recipient.ext["daolv"] = None
+                        soc_mod.clear_divorce_pending(requester)
+                        soc_mod.clear_divorce_pending(recipient)
+                        settled = True
+                    elif not ok and "过期" not in message:
+                        pass
+                    elif not accept or not ok:
+                        soc_mod.clear_divorce_pending(requester)
+                        soc_mod.clear_divorce_pending(recipient)
+                        message = ("离缘请求已过期，请重新发起。" if not ok
+                                   else "你拒绝了解除道侣关系，双方关系保持不变。")
+                    elif uid != recipient_uid:
+                        message = "等待道侣本人同意或拒绝。"
+                    if settled or not ok or not accept:
+                        async with self.db.transaction():
+                            await self.db.save_player(requester.model_dump())
+                            await self.db.save_player(recipient.model_dump())
+        yield event.plain_result(
+            f"{requester.name} 与 {recipient.name} 已和平解除道侣关系。" if settled else message)
+
+    @filter.command(CMD_DIVORCE_YES, "同意解除道侣（回复离缘请求）")
+    async def handle_divorce_yes(self, event: AstrMessageEvent):
+        async for result in self._resolve_divorce(event, True):
+            yield result
+
+    @filter.command(CMD_DIVORCE_NO, "拒绝解除道侣（回复离缘请求）")
+    async def handle_divorce_no(self, event: AstrMessageEvent):
+        async for result in self._resolve_divorce(event, False):
+            yield result
 
     @filter.command(CMD_QINMI, "查询亲密度")
     async def handle_qinmi(self, event: AstrMessageEvent):
@@ -8825,14 +11723,30 @@ class ZhutianPlugin(Star):
                 self._legacy_import_report = None
                 yield event.plain_result("原版存档自预检后发生变化或校验失败；请重新预检。")
                 return
-            result = await legacy_mod.import_report(self.db, fresh)
+            result = await legacy_mod.import_report(
+                self.db, fresh, world_lock=self._xt_world_lock)
+            if fresh.get("innate_treasure_state") is not None:
+                await self._migrate_original_innate_treasure_state()
+            if fresh.get("dao_treasure_state") is not None:
+                await self._migrate_original_dao_treasure_state()
         except Exception as exc:
             logger.exception(f"[zhutian] 原版存档导入失败：{exc}")
             yield event.plain_result(f"导入失败，事务已回滚：{exc}")
             return
         self._legacy_import_report = None
-        await self._adm_note(event, f"原版存档导入：新增 {result['imported']} 人，跳过 {result['skipped']} 人")
-        yield event.plain_result(f"导入完成：新增 {result['imported']} 人，跳过已存在 {result['skipped']} 人。原版文件未修改。")
+        from .core import gongfa_teaching as gt_mod
+        from .core import ownway as ow_mod
+        imported_state = await self.db.get_calamity()
+        self._dynamic_gongfa = gt_mod.dynamic_gongfa_index(imported_state)
+        self._dynamic_battle_skills = ow_mod.dynamic_battle_skill_index(imported_state)
+        self._dynamic_battle_skill_rows = ow_mod.dynamic_battle_skill_rows(imported_state)
+        await self._adm_note(
+            event, f"原版存档导入：新增 {result['imported']} 人，跳过 {result['skipped']} 人，"
+            f"动态功法 {result['dynamic_gongfa']} 部")
+        yield event.plain_result(
+            f"导入完成：新增 {result['imported']} 人，跳过已存在 {result['skipped']} 人；"
+            f"公开动态装备 {result['custom_equipment']} 件、动态功法 {result['dynamic_gongfa']} 部。"
+            "原版文件未修改。")
 
     @staticmethod
     def _adm_tail(event: AstrMessageEvent) -> str:
@@ -9947,13 +12861,8 @@ class ZhutianPlugin(Star):
                 yield event.plain_result("天资名须为十级之一："
                                          + " / ".join(dt_mod.APTITUDES) + "。")
                 return
-            apt = target.ext.get("daotreasure")
-            if not isinstance(apt, dict):
-                apt = {}
-            apt["aptitude"] = name
-            target.ext["daotreasure"] = apt
-            detail = (f"天资改写为「{name}」：{dt_mod.APTITUDES[name]}｜"
-                      f"三维乘区 {dt_mod.APTITUDE_MULT[name]:+.0%}。")
+            dt_mod._apply_aptitude(target, name)
+            detail = f"天资改写为「{name}」：{dt_mod.APTITUDES[name]}"
         else:
             if sd_mod.same_linggen(target, name):
                 await self.db.save_player(doc.model_dump())
@@ -10241,9 +13150,11 @@ class ZhutianPlugin(Star):
             return None, None, "", err
         now = time.time()
         st = sc_mod.state_of(doc)
+        # 原版 ShangcangTask 只读取倍率、不消费盘古待用（消费点仅在秘境/位面沉迷）
+        innate_mult, _innate_world = await self._innate_dungeon_mult(doc)
         ok, msg, items = sc_mod.settle(
             doc, st, now, random.Random(f"{doc.uid}:sc:{int(now)}"),
-            self.content.table(sc_mod.TABLE))
+            self.content.table(sc_mod.TABLE), innate_mult=innate_mult)
         prefix = ""
         if ok:
             if items:
@@ -11575,6 +14486,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WXL_CLAIM, "领取问仙令等级奖励")
+    @_serialized_player_command
     async def handle_wxl_claim(self, event: AstrMessageEvent, level: str = ""):
         if not self._allowed(event):
             return
@@ -11601,7 +14513,12 @@ class ZhutianPlugin(Star):
         d.ext["xueqi"] = float(d.ext.get("xueqi", 0) or 0) + r["xueqi"]
         if r["potential"]:
             d.ext["potential"] = float(d.ext.get("potential", 0) or 0) + r["potential"]
-        await self.db.save_player(d.model_dump())
+        if lv == wenxian.MAX_LEVEL:
+            granted = ysh_mod.grant_wendao_palace(d)
+            if granted:
+                msg += f"\n获得永久宝物【{ysh_mod.WENDAO_PALACE_NAME}】：心神上限翻倍，恢复间隔缩短至27分钟。"
+        async with self.db.transaction():
+            await self.db.save_player(d.model_dump())
         async for rr in self._smart(event, msg, "问仙令 · 领奖"):
             yield rr
 
@@ -12415,6 +15332,7 @@ class ZhutianPlugin(Star):
             return
         from .core import motou as mt_mod
         from .core.combat import engine as cengine
+        from .core.combat.loadout import build_fighter
         now = time.time()
         ok, msg = mt_mod.tomb_gate(doc, now)
         if not ok:
@@ -12426,7 +15344,11 @@ class ZhutianPlugin(Star):
             return
         st = self._stats(doc)
         foe = mt_mod.tomb_foe(st)
-        me = cengine.Fighter(doc.name or "道友", st.atk, st.defense, hp_cur, hp_max, bao=st.bao)
+        me = build_fighter(doc, doc.name or "道友", st.atk, st.defense, hp_cur,
+                           st.bao, self.item_index.get,
+                           skill_tables=self._battle_skill_tables())
+        me.hp_max = max(me.hp, int(hp_max))
+        me.hp = max(1, int(hp_cur))
         enemy = cengine.Fighter("万灵怨胎", foe["atk"], foe["defense"], foe["hp"], foe["hp"], bao=0.15)
         res = cengine.run_1v1(me, enemy, random.Random(f"{doc.uid}:tomb:{int(now)}"))
         passed = res.winner == 0
@@ -12798,34 +15720,34 @@ class ZhutianPlugin(Star):
     def _sec_rows(self) -> list[dict]:
         return self.content.table("item/洞天福地") or []
 
-    async def _sec_open(self, event: AstrMessageEvent, master_only: bool = False,
-                        doc: PlayerDoc | None = None):
+    async def _sec_open(self, event: AstrMessageEvent, master_only: bool=False, doc: PlayerDoc | None=None, *, persist: bool=True):
         """取玩家 + 宗门档 + 惰性运营结算。返回 (doc, row, s, cal, prefix, err)。"""
         if doc is None:
             doc, err = await self._require_player(event)
             if err:
-                return None, None, None, None, "", err
-        name = doc.ext.get("sect")
+                return (None, None, None, None, '', err)
+        name = doc.ext.get('sect')
         if not name:
-            return None, None, None, None, "", "道友尚无宗门，可发「#宗门列表」寻一山门。"
+            return (None, None, None, None, '', '道友尚无宗门，可发「#宗门列表」寻一山门。')
         row = await self.db.get_sect(name)
         if not row:
-            return None, None, None, None, "", "宗门数据异常，可发「#退出宗门」后重新投师。"
-        if master_only and row["master_uid"] != doc.uid:
-            return None, None, None, None, "", "此令唯宗主可执（本移植未开放副宗主/长老职位）。"
+            return (None, None, None, None, '', '宗门数据异常，可发「#退出宗门」后重新投师。')
+        if master_only and row['master_uid'] != doc.uid:
+            return (None, None, None, None, '', '此令唯宗主可执（本移植未开放副宗主/长老职位）。')
         cal = await self.db.get_calamity()
         s = sec_mod.state_of(cal, name)
-        _ok, msg, delta = sec_mod.operate(s, row["fund"], row["level"], time.time())
-        prefix = ""
+        _ok, msg, delta = sec_mod.operate(s, row['fund'], row['level'], time.time())
+        prefix = ''
         if delta:
-            row["fund"] = max(0, int(row["fund"]) + delta)
-            prefix = msg + "\n"
-        elif msg and "尚未" not in msg and "已起算" not in msg:
-            prefix = msg + "\n"
-        await self.db.save_calamity(cal)
-        if delta:
-            await self.db.update_sect(name, row["level"], row["fund"])
-        return doc, row, s, cal, prefix, None
+            row['fund'] = max(0, int(row['fund']) + delta)
+            prefix = msg + '\n'
+        elif msg and '尚未' not in msg and ('已起算' not in msg):
+            prefix = msg + '\n'
+        if persist:
+            await self.db.save_calamity(cal)
+            if delta:
+                await self.db.update_sect(name, row['level'], row['fund'])
+        return (doc, row, s, cal, prefix, None)
 
     async def _sec_flush(self, name: str, row: dict, s: dict, cal: dict,
                          fund_delta: int = 0, player: PlayerDoc | None = None) -> None:
@@ -12839,6 +15761,19 @@ class ZhutianPlugin(Star):
                 await self.db.update_sect(name, row["level"], row["fund"])
             if player is not None:
                 await self.db.save_player(player.model_dump())
+
+    async def _sect_grotto_power(self, name: str, *, attacking: bool) -> int:
+        """原版洞天攻守战力：逐成员计算攻/防 + 生命值×0.5 后求和。"""
+        total = 0
+        for player in await self.db.all_players():
+            if (player.get("ext") or {}).get("sect") != name:
+                continue
+            doc = PlayerDoc(**{key: value for key, value in player.items()
+                               if key in PlayerDoc.model_fields})
+            stats = self._stats(doc)
+            total += sec_mod.grotto_member_power(
+                stats.atk, stats.defense, stats.hp, attacking=attacking)
+        return total
 
     @filter.command(CMD_SEC_BLESS_LIST, "洞天福地列表")
     async def handle_sec_bless_list(self, event: AstrMessageEvent):
@@ -12867,31 +15802,50 @@ class ZhutianPlugin(Star):
             return
         name = doc.ext["sect"]
         now = time.time()
-        my_power, _ = await self._sect_power(name)
+        my_power = await self._sect_grotto_power(name, attacking=True)
         holder = sec_mod.holder_of(cal, brow["name"], name)
         holder_power = 0
         if holder:
-            holder_power, _ = await self._sect_power(holder)
+            holder_power = await self._sect_grotto_power(holder, attacking=False)
         import random as _random
         rng = _random.Random(f"sec:{name}:{brow['name']}:{int(now)}")
         ok, msg = sec_mod.settle(cal, brow, name, my_power, s, holder_power, now, rng)
         await self._sec_flush(name, row, s, cal)
         yield event.plain_result(prefix + msg)
 
-    @filter.command(CMD_SEC_VEIN, "开采灵脉")
+    @filter.command(CMD_SEC_VEIN, '开采灵脉')
+    @_serialized_player_command
     async def handle_sec_vein(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        doc, row, s, cal, prefix, err = await self._sec_open(event)
+        doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        name = doc.ext["sect"]
-        ok, msg, gain, pool_add = sec_mod.vein(doc, s, self._sec_rows(), row["fund"],
-                                               row["level"], time.time())
-        if ok:
-            doc.stones += gain
-            await self._sec_flush(name, row, s, cal, fund_delta=pool_add, player=doc)
+        prefix = ''
+        async with self.db.calamity_lock:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(doc.uid)
+                if not raw:
+                    msg = '玩家档案已变化，请重新操作。'
+                else:
+                    doc, row, s, cal, prefix, err = await self._sec_open(event, doc=PlayerDoc(**raw), persist=False)
+                    msg = err
+                    if not err:
+                        now = time.time()
+                        ok, msg, gain, pool_add = sec_mod.vein(doc, s, self._sec_rows(), row['fund'], row['level'], now)
+                        if ok and (not await self.db.claim_daily_action(doc.uid, 'vein', sec_mod.day_key(now), now)):
+                            msg = '今日已经开采过灵脉，不可竭泽而渔，明天再来。'
+                            prefix = ''
+                        elif ok:
+                            doc.stones += gain
+                            name = doc.ext['sect']
+                            sec_mod.commit(cal, name, s)
+                            await self.db.save_calamity(cal)
+                            await self.db.update_sect(name, row['level'], row['fund'] + pool_add)
+                            await self.db.save_player(doc.model_dump())
+                        else:
+                            prefix = ''
         yield event.plain_result(prefix + msg)
 
     @filter.command(CMD_SEC_BUILD, "建设宗门")
@@ -13080,57 +16034,69 @@ class ZhutianPlugin(Star):
     def _tdb_snap(self, doc: PlayerDoc) -> dict:
         st = self._stats(doc)
         return {"atk": int(st.atk), "defense": int(st.defense),
-                "hp": int(st.hp), "bao": float(st.bao)}
+                "hp": int(st.hp), "bao": float(st.bao),
+                "combat_doc": doc.model_dump(mode="json")}
 
     async def _tdb_award(self, cal: dict, s: dict, msg: str, ops: list[dict]) -> str:
-        """周结算发奖：逐人加灵石 + 超越宝盒，最后一次性落全服榜档。"""
-        for op in ops:
-            raw = await self.db.get_player(op["uid"])
-            if not raw:
-                continue
-            p = PlayerDoc(**raw)
-            p.stones = int(p.stones) + int(op["stones"])
-            async with self.db.transaction():
+        """提交周身份、榜单重置及全部玩家奖励为一个不可分割结算。"""
+        tdb_mod.commit(cal, s)
+        async with self.db.transaction(immediate=True):
+            for op in ops:
+                raw = await self.db.get_player(op["uid"])
+                if not raw:
+                    continue
+                p = PlayerDoc(**raw)
+                p.stones = int(p.stones) + int(op["stones"])
                 await self.db.save_player(p.model_dump())
                 await self.db.add_items(op["uid"], {tdb_mod.BOX_NAME: int(op["box"])})
-        tdb_mod.commit(cal, s)
-        await self.db.save_calamity(cal)
+            await self.db.save_calamity(cal)
         return msg + "\n"
 
     async def _tdb_flush(self, cal: dict, s: dict, player: PlayerDoc | None = None,
-                         items: tuple[str, dict] | None = None) -> None:
-        """榜档 + 玩家档 + 兑换物品在同一事务里落库。"""
+                         items: tuple[str, dict] | None = None,
+                         remove_items: tuple[str, dict] | None = None) -> bool:
+        """榜档、玩家档及挑战/兑换物品在同一事务里落库。"""
         tdb_mod.commit(cal, s)
         async with self.db.transaction():
+            if remove_items:
+                for name, qty in remove_items[1].items():
+                    if not await self.db.remove_item(remove_items[0], name, int(qty)):
+                        raise _TDBMissingTicket(name)
             await self.db.save_calamity(cal)
             if player is not None:
                 await self.db.save_player(player.model_dump())
             if items:
                 await self.db.add_items(items[0], items[1])
+        return True
 
     async def _tdb_open(self, event: AstrMessageEvent):
-        """取玩家 + 全服榜档 + 惰性周结算。返回 (doc, s, cal, prefix, err)。"""
+        """Caller holds actor and settlement-recipient locks before calamity_lock."""
         doc, err = await self._require_player(event)
         if err:
             return None, None, None, "", err
-        now = time.time()
-        # 审计修复4：结算+发奖全程持全服档锁，并发第二人进锁后看到 completed
-        async with self.db.calamity_lock:
-            cal = await self.db.get_calamity()
-            raw = cal.get("tiandibang")
-            fresh = not isinstance(raw, dict) or not raw.get("opened_week")
-            s = tdb_mod.state_of(cal, now)
-            msg, ops, changed = tdb_mod.maybe_settle(s, now)
-            tdb_mod.commit(cal, s)
-            if changed:
-                prefix = await self._tdb_award(cal, s, msg, ops)
-            else:
-                prefix = ""
-                # 赛季起算周必须落库，否则每次读档都当「首周」，周结算永远不会触发
-                if fresh:
+        now = _TDB_NOW.get() or time.time()
+        cal = await self.db.get_calamity()
+        raw = cal.get("tiandibang")
+        fresh = not isinstance(raw, dict) or not raw.get("opened_week")
+        s = tdb_mod.state_of(cal, now)
+        msg, ops, changed = tdb_mod.maybe_settle(s, now)
+        tdb_mod.commit(cal, s)
+        if changed:
+            prefix = await self._tdb_award(cal, s, msg, ops)
+            # The caller may itself be a weekly winner. Settlement just updated its
+            # database balance, so never return the pre-award PlayerDoc to a mutator.
+            latest_player = await self.db.get_player(doc.uid)
+            if latest_player:
+                doc = PlayerDoc(**latest_player)
+        else:
+            prefix = ""
+            # 赛季起算周必须落库，否则每次读档都当「首周」，周结算永远不会触发
+            if fresh:
+                async with self.db.transaction(immediate=True):
                     await self.db.save_calamity(cal)
         return doc, s, cal, prefix, None
 
+    @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_JOIN, "报名比赛")
     async def handle_tdb_join(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13140,12 +16106,14 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         ok, msg = tdb_mod.join(s, doc.uid, doc.name or doc.uid[:8] + "…",
-                               int(doc.realm_index or 0), self._tdb_snap(doc), time.time())
+                               int(doc.realm_index or 0), self._tdb_snap(doc),
+                               _TDB_NOW.get() or time.time())
         if ok:
             await self._tdb_flush(cal, s)
         yield event.plain_result(prefix + msg)
 
-    @filter.command(CMD_TDB_PK, "天地榜比试")
+    @_serialized_tiandibang_command()
+    @filter.command(CMD_TDB_PK, "天地榜每日挑战", alias={CMD_TDB_PK_ALIAS})
     async def handle_tdb_pk(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -13157,42 +16125,95 @@ class ZhutianPlugin(Star):
         if idx < 0:
             yield event.plain_result(prefix + "请先发「#报名比赛」入榜。")
             return
-        now = time.time()
+        now = _TDB_NOW.get() or time.time()
         tdb_mod.refresh_daily(s, idx, now)
         entry = tdb_mod.normalize(s)["entries"][idx]
-        if tdb_mod.need_ticket(entry):
-            if not await self.db.remove_item(doc.uid, tdb_mod.TICKET_NAME, 1):
-                yield event.plain_result(
-                    prefix + "今日挑战次数已用光，明日再来；或到「#天地堂」兑「摘榜令」追加一次。")
-                return
-            _ok, tmsg = tdb_mod.use_ticket(s, doc.uid, now)
-            prefix += tmsg + "\n"
+        uses_ticket = tdb_mod.need_ticket(entry)
+        ticket_msg = ""
+        if uses_ticket:
+            _ok, ticket_msg = tdb_mod.use_ticket(s, doc.uid, now)
         kind, foe_idx, boost = tdb_mod.opponent(s, idx)
-        me = tdb_mod.boost_unit(s["entries"][idx], boost)
+        entry = s["entries"][idx]
+        me_snapshot = tdb_mod.combat_doc(entry)
+        from .core.combat.loadout import build_fighter
+        from .core.combat import opening, run_1v1
+        skill_tables = {
+            "atk": self.content.table("item/技能组/攻击技能") or [],
+            "def": self.content.table("item/技能组/防御技能") or [],
+            "heal": self.content.table("item/技能组/治疗技能") or [],
+            "boost": self.content.table("item/技能组/灵根增幅技能") or [],
+        }
+        body_table = self.content.table("Level/炼体境界") or []
+
+        def _base_rows(snapshot: PlayerDoc) -> tuple[dict, dict] | None:
+            qi_table = self.content.table(snapshot.realm_table)
+            if not qi_table or not body_table:
+                return None
+            return (qi_table[min(max(0, int(snapshot.realm_index)), len(qi_table) - 1)],
+                    body_table[min(max(0, int(snapshot.physique_index)), len(body_table) - 1)])
+
+        me_doc = me_snapshot.model_copy(deep=True)
+        me_stats = tdb_mod.boost_unit(entry, boost)
+        me_doc.name = str(entry.get("name") or me_doc.name or "我")
+        me_fighter = build_fighter(
+            me_doc, me_doc.name, me_stats["atk"], me_stats["defense"], me_stats["hp"],
+            me_stats["bao"], self.item_index.get, base_rows=_base_rows(me_doc),
+            skill_tables=skill_tables)
         if kind == "player":
             foe = s["entries"][foe_idx]
             foe_name = str(foe["name"])
-            foe_unit = {"atk": int(foe["atk"]), "defense": int(foe["defense"]),
-                        "hp": int(foe["hp"]), "bao": float(foe["bao"])}
+            foe_doc = tdb_mod.combat_doc(foe)
+            foe_doc.name = foe_name
+            foe_fighter = build_fighter(
+                foe_doc, foe_name, int(foe["atk"]), int(foe["defense"]), int(foe["hp"]),
+                float(foe.get("bao", 0.0)), self.item_index.get,
+                base_rows=_base_rows(foe_doc), skill_tables=skill_tables)
         else:
             rng_m = random.Random(f"tdb:beast:{doc.uid}:{int(now)}")
-            foe_unit = tdb_mod.mirror(s["entries"][idx], rng_m)
+            foe_unit = tdb_mod.mirror(entry, rng_m)
             foe_name = tdb_mod.BEAST_NAME
-        rng = random.Random(f"tdb:spar:{doc.uid}:{int(now)}:{int(entry['score'])}")
-        winner, log = battle.spar(
-            battle.Unit(doc.name or "我", me["atk"], me["defense"], me["hp"], me["bao"]),
-            battle.Unit(foe_name, foe_unit["atk"], foe_unit["defense"],
-                        foe_unit["hp"], foe_unit["bao"]), rng,
-        )
+            foe_doc = PlayerDoc(uid=f"tdb:beast:{doc.uid}", name=foe_name,
+                                realm_index=me_snapshot.realm_index,
+                                physique_index=me_snapshot.physique_index,
+                                ext={"base_attack": foe_unit["atk"],
+                                     "base_defense": foe_unit["defense"],
+                                     "base_hp": foe_unit["hp"],
+                                     "linggen": copy.deepcopy(me_snapshot.ext.get("linggen") or {}),
+                                     "gongfa": list(me_snapshot.ext.get("gongfa") or [])})
+            foe_fighter = build_fighter(
+                foe_doc, foe_name, foe_unit["atk"], foe_unit["defense"], foe_unit["hp"],
+                foe_unit["bao"], self.item_index.get, base_rows=_base_rows(foe_doc),
+                skill_tables=skill_tables)
+        opening_log = opening.suiyun_verdict(
+            me_fighter, foe_fighter,
+            self.content.table(me_doc.realm_table) or [], body_table)
+        executed = opening.high_realm_exec(me_fighter, foe_fighter)
+        rng = random.Random(f"tdb:combat:{doc.uid}:{int(now)}:{int(entry['score'])}")
+        if executed:
+            winner, logs = executed[0], list(executed[1])
+        else:
+            result = run_1v1(me_fighter, foe_fighter, rng, max_rounds=40,
+                             opening_log=opening_log)
+            winner, logs = result.winner, list(result.log)
         outcome = "win" if winner == 0 else "lose" if winner == 1 else "draw"
         ok, msg, stones = tdb_mod.duel(s, doc.uid, outcome, kind, foe_name, now)
         if ok:
             doc.stones = int(doc.stones) + stones
-            await self._tdb_flush(cal, s, doc)
-        shown = log[:4] + [f"…（共 {len(log)} 回合）"] if len(log) > 5 else log
+            try:
+                saved = await self._tdb_flush(
+                    cal, s, doc,
+                    remove_items=(doc.uid, {tdb_mod.TICKET_NAME: 1}) if uses_ticket else None)
+            except _TDBMissingTicket:
+                saved = False
+            if not saved:
+                yield event.plain_result(
+                    prefix + "今日挑战次数已用光，明日再来；或到「#天地堂」兑「摘榜令」追加一次。")
+                return
+        shown = logs[:14] + ([f"……共 {len(logs)} 回合"] if len(logs) > 14 else [])
         tail = f"（对手攻击压制，三维补偿 ×{boost}）" if boost > 1 else ""
         yield event.plain_result(prefix + "\n".join(shown) + tail + "\n" + msg)
 
+    @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_BOARD, "天地榜积分")
     async def handle_tdb_board(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13202,9 +16223,10 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         async for r in self._smart(event, prefix + "\n".join(
-                tdb_mod.board_lines(s, doc.uid, time.time())), "天地榜"):
+                tdb_mod.board_lines(s, doc.uid, _TDB_NOW.get() or time.time())), "天地榜"):
             yield r
 
+    @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_SYNC, "更新属性")
     async def handle_tdb_sync(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13223,6 +16245,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, text, "天地榜档案"):
             yield r
 
+    @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_SHOP, "天地堂")
     async def handle_tdb_shop(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13234,9 +16257,11 @@ class ZhutianPlugin(Star):
         idx = tdb_mod.find(s, doc.uid)
         score = int(s["entries"][idx]["score"]) if idx >= 0 else 0
         async for r in self._smart(event, prefix + "\n".join(
-                tdb_mod.shop_lines(self._tdb_rows(), score, time.time())), "天地堂"):
+                tdb_mod.shop_lines(self._tdb_rows(), score,
+                                   _TDB_NOW.get() or time.time())), "天地堂"):
             yield r
 
+    @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_BUY, "积分兑换")
     async def handle_tdb_buy(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13249,11 +16274,13 @@ class ZhutianPlugin(Star):
         if not raw:
             yield event.plain_result(prefix + "格式：「#积分兑换 名称*数量」。可发「#天地堂」查看货架。")
             return
-        ok, msg, item, qty, _cost = tdb_mod.buy(s, doc.uid, raw, self._tdb_rows(), time.time())
+        ok, msg, item, qty, _cost = tdb_mod.buy(
+            s, doc.uid, raw, self._tdb_rows(), _TDB_NOW.get() or time.time())
         if ok:
             await self._tdb_flush(cal, s, items=(doc.uid, {item: qty}))
         yield event.plain_result(prefix + msg)
 
+    @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_RESET, "清空积分")
     async def handle_tdb_reset(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13269,6 +16296,7 @@ class ZhutianPlugin(Star):
         await self._tdb_flush(cal, s)
         yield event.plain_result(prefix + msg)
 
+    @_serialized_tiandibang_command(force_settle=True)
     @filter.command(CMD_TDB_SETTLE, "结算天地榜奖励")
     async def handle_tdb_settle(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -13283,7 +16311,7 @@ class ZhutianPlugin(Star):
         if prefix:
             yield event.plain_result(prefix.rstrip())
             return
-        msg, ops, changed = tdb_mod.maybe_settle(s, time.time(), force=True)
+        msg, ops, changed = tdb_mod.maybe_settle(s, _TDB_NOW.get() or time.time(), force=True)
         if not changed:
             yield event.plain_result(msg)
             return
@@ -13322,15 +16350,31 @@ class ZhutianPlugin(Star):
 
     async def _rev_flush(self, cal: dict, ev: dict, ps: dict,
                          player: PlayerDoc | None = None,
-                         items: tuple[str, dict] | None = None) -> None:
-        """两条全服档 + 玩家档 + 物品在同一事务里落库。"""
-        rev_mod.commit(cal, ev, ps)
-        async with self.db.transaction():
-            await self.db.save_calamity(cal)
-            if player is not None:
-                await self.db.save_player(player.model_dump())
-            if items:
-                await self.db.add_items(items[0], items[1])
+                         items: tuple[str, dict] | None = None,
+                         tianjiao_world: dict | None = None,
+                         *, xutian_lock_held: bool = False) -> None:
+        """Persist realm events without overwriting newer shared Xutian state."""
+        async def save_locked() -> None:
+            latest = await self.db.get_calamity()
+            rev_mod.commit(latest, ev, ps)
+            destroyed = cal.get("destroyed_planes")
+            if isinstance(destroyed, dict):
+                latest.setdefault("destroyed_planes", {}).update(destroyed)
+            async with self.db.transaction():
+                await self.db.save_calamity(latest)
+                if player is not None:
+                    await self.db.save_player(player.model_dump())
+                if items:
+                    await self.db.add_items(items[0], items[1])
+                if tianjiao_world is not None:
+                    await self.db.save_tianjiao(tianjiao_world)
+
+        if xutian_lock_held:
+            await save_locked()
+        else:
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    await save_locked()
 
     def _rev_treasure_candidates(self, cal: dict) -> list[str]:
         owners = (xt_mod.world_of(cal).get("owners") or {})
@@ -13338,6 +16382,42 @@ class ZhutianPlugin(Star):
 
     async def _xb_settle_treasure_event(self, ev: dict, ps: dict, cal: dict,
                                         event: dict, now: float) -> str:
+        # This helper is called from the lazy realm-event path, outside Xutian handlers.
+        # Refresh the shared snapshot after taking the standard world → calamity locks,
+        # then keep them through every settlement flush that persists the unique owner.
+        async with self._xt_world_lock:
+            async with self.db.calamity_lock:
+                latest = await self.db.get_calamity()
+                cal.clear()
+                cal.update(latest)
+                event_id = str(event.get("id") or "")
+                latest_event = latest.get(rev_mod.EVENT_KEY)
+                if isinstance(latest_event, dict):
+                    ev.clear()
+                    ev.update(latest_event)
+                    latest_pass = latest.get(rev_mod.PASS_KEY)
+                    if isinstance(latest_pass, dict):
+                        ps.clear()
+                        ps.update(latest_pass)
+                    current_event = next((row for row in
+                                          list(ev.get("active") or []) + list(ev.get("history") or [])
+                                          if str(row.get("id") or "") == event_id), None)
+                    if current_event is None:
+                        return ""
+                    rev_mod.ensure_treasure_contest(
+                        current_event, tianjiao_list=self._tianjiao_rows(), now=now)
+                    rev_mod.sync_treasure_event(ev, current_event)
+                    event.clear()
+                    event.update(current_event)
+                    for collection_name in ("active", "history"):
+                        rows = ev.get(collection_name) or []
+                        for index, row in enumerate(rows):
+                            if str(row.get("id") or "") == event_id:
+                                rows[index] = event
+                return await self._xb_settle_treasure_event_locked(ev, ps, cal, event, now)
+
+    async def _xb_settle_treasure_event_locked(self, ev: dict, ps: dict, cal: dict,
+                                               event: dict, now: float) -> str:
         result = rev_mod.settle_treasure_event(ev, event, now)
         if not result.get("ok"):
             return ""
@@ -13355,12 +16435,14 @@ class ZhutianPlugin(Star):
                    for row in self._tianjiao_rows()):
                 tianjiao_world = tj_mod.world_ensure(await self.db.get_tianjiao())
                 tianjiao_boss = tj_mod.boss_of(tianjiao_world, tianjiao_name)
-                tianjiao_boss["innate_treasure"] = treasure
-                world.setdefault("owners", {})[treasure] = {
-                    "uid": winner_uid, "name": tianjiao_name, "at": now}
-                xt_mod.set_world(cal, world)
+                if tj_mod.assign_tianjiao_treasure(world, tianjiao_name, treasure, now):
+                    tianjiao_boss["innate_treasure"] = treasure
+                    xt_mod.set_world(cal, world)
+                    rev_mod.mark_treasure_rewarded(ev, event, winner_uid)
+                    lines.append(f"{tianjiao_name} 夺得先天至宝【{treasure}】，可前往讨伐夺回。")
+                else:
+                    lines.append(f"【{treasure}】本体已有归属，本次天骄择主未覆盖现有持有人。")
                 rev_mod.mark_treasure_rewarded(ev, event, winner_uid)
-                lines.append(f"{tianjiao_name} 夺得先天至宝【{treasure}】，可前往讨伐夺回。")
         newly_paid = False
         for uid in list((contest.get("participants") or {})):
             uid = str(uid)
@@ -13386,12 +16468,13 @@ class ZhutianPlugin(Star):
                     lines.append(f"{op.get('name') or uid} 获得{prize.get('prize')}：{treasure}。")
             rev_mod.mark_treasure_rewarded(ev, event, uid)
             xt_mod.set_world(cal, world)
-            await self._rev_flush(cal, ev, ps, player, (uid, items) if items else None)
+            await self._rev_flush(cal, ev, ps, player,
+                                  (uid, items) if items else None, tianjiao_world,
+                                  xutian_lock_held=True)
             newly_paid = True
         if not newly_paid:
-            await self._rev_flush(cal, ev, ps)
-        if tianjiao_world is not None:
-            await self.db.save_tianjiao(tianjiao_world)
+            await self._rev_flush(cal, ev, ps, tianjiao_world=tianjiao_world,
+                                  xutian_lock_held=True)
         return "\n".join(lines)
 
     async def _rev_open(self, event: AstrMessageEvent):
@@ -13446,7 +16529,16 @@ class ZhutianPlugin(Star):
             prefix = "\n\n".join(settlement_notes + ([prefix] if prefix else []))
         rev_mod.commit(cal, ev, ps)
         if fresh_e or fresh_p or pruned or changed1 or changed2 or treasure_state_changed:
-            await self.db.save_calamity(cal)
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    latest = await self.db.get_calamity()
+                    latest[rev_mod.EVENT_KEY] = ev
+                    latest[rev_mod.PASS_KEY] = ps
+                    if "destroyed_planes" in cal:
+                        latest.setdefault("destroyed_planes", {}).update(
+                            cal["destroyed_planes"])
+                    async with self.db.transaction():
+                        await self.db.save_calamity(latest)
         return doc, ev, ps, cal, wy, prefix, None
 
     @filter.command(CMD_REV_BOARD, "诸天大事件")
@@ -14117,6 +17209,10 @@ class ZhutianPlugin(Star):
         state = calamity.ensure(await self.db.get_calamity())
         return state, tb_mod.world_of(state)
 
+    async def _dr_state(self) -> tuple[dict, dict]:
+        state = calamity.ensure(await self.db.get_calamity())
+        return state, dr_mod.world_of(state)
+
     async def _tb_save(self, state: dict, w: dict) -> None:
         tb_mod.set_world(state, w)
         await self.db.save_calamity(state)
@@ -14581,6 +17677,12 @@ class ZhutianPlugin(Star):
         st = self._stats(doc)
         return {"atk": st.atk, "def": st.defense, "hp": st.hp, "bao": st.bao}
 
+    async def _endless_grant_taizun(self, st: dict) -> tuple[bool, dict]:
+        if st.get("taizun_earned") or int(st.get("layer", 0) or 0) < 30:
+            return False, st
+        board_max = endless.board_max_layer(await self.db.all_players())
+        return endless.grant_taizun(st, board_max)
+
     def _endless_panel_data(self, st: dict, base: dict, content: dict, now: float) -> dict:
         stats = endless.run_stats(st, base, content, endless.celestial_of(now))
         world = endless.world_of(content, str(st.get("world") or ""))
@@ -14589,10 +17691,12 @@ class ZhutianPlugin(Star):
         sel = int(st.get("pending_node", 0) or 0)
         nodes = []
         for i, n in enumerate(st.get("starmap") or [], 1):
+            spec = endless.STAR_NODE_TYPES.get(str(n.get("typeId")), {})
             nodes.append({
                 "no": i, "name": n.get("name") or "",
-                "type": endless.NODE_LABEL.get(str(n.get("type")), str(n.get("type"))),
-                "desc": n.get("desc") or "", "selected": i == sel,
+                "type": (f"{spec.get('shortName')}·{n.get('risk')}" if spec
+                         else endless.NODE_LABEL.get(str(n.get("type")), str(n.get("type")))),
+                "desc": n.get("description") or n.get("desc") or "", "selected": i == sel,
             })
         choices = []
         for i, aid in enumerate(st.get("choices") or [], 1):
@@ -14621,7 +17725,7 @@ class ZhutianPlugin(Star):
         phase = {"ready": "星图待定", "choice": "道法三选一",
                  "checkpoint": "劫后问道"}.get(str(st.get("phase")), str(st.get("phase")))
         if str(st.get("phase")) == "ready":
-            hint = "#星图定途 1-3 → #无尽下一关｜撤离：#无尽撤离"
+            hint = f"#星图定途 1-{max(1, len(st.get('starmap') or []) )} → #无尽下一关｜撤离：#无尽撤离"
         elif str(st.get("phase")) == "choice":
             hint = "#无尽选择 1-3"
         elif str(st.get("phase")) == "checkpoint":
@@ -14679,12 +17783,12 @@ class ZhutianPlugin(Star):
         worlds = "、".join(w.get("name", "") for w in (content.get("worlds") or []))
         lines = [
             "--- 无尽劫境 ---",
-            f"入场：{endless.ENTRY_COST:,} 灵石｜第 {endless.ENTRY_REALM} 境",
+            f"入场：{endless.ENTRY_ITEM}×1 + 心神 {endless.SPIRIT_HEART_COST}（命格可调）｜第 {endless.ENTRY_REALM} 境",
             f"难度：{endless.TIERS[min(len(endless.TIERS) - 1, int(st.get('tier', 1)) - 1)]['code']}"
             f"·{endless.TIERS[min(len(endless.TIERS) - 1, int(st.get('tier', 1)) - 1)]['name']}"
             f"｜已解锁至 {endless.TIERS[endless.unlocked_tier(st) - 1]['code']}",
             f"世界：{worlds}",
-            f"累计道痕：{int(st.get('marks_total', 0) or 0):,}｜最高 A{st.get('best_tier', 1)} 第 {st.get('best_layer', 0)} 层",
+            f"累计道痕：{int(st.get('marks_total', 0) or 0):,}｜历史最高 {endless.highest_overall_layer(st, doc)} 层",
             "流程：#开启无尽劫境 [世界] → #劫途星图 → #星图定途 N → #无尽下一关",
             "　　　每 3 层 #劫后抉择，每层后 #无尽选择，随时 #无尽撤离",
             "其他：#无尽构筑 / #无尽难度 A2 / #今日天象 / #无尽排名",
@@ -14710,13 +17814,24 @@ class ZhutianPlugin(Star):
             yield event.plain_result(msg)
             return
         now = time.time()
-        free = endless.weekend_available(st, now)
-        cost = 0 if free else endless.ENTRY_COST
-        if doc.stones < cost:
-            yield event.plain_result(
-                f"【无尽劫境·灵石不足】开启劫境需 {cost:,} 灵石（当前 {doc.stones:,}）。"
-            )
-            return
+        weekend_free = endless.weekend_available(st, now)
+        suiyun_free = endless.suiyun_stage(doc) > 0
+        free = weekend_free or suiyun_free
+        heart_cost = 0 if free else endless.mingge_heart_cost(doc, endless.SPIRIT_HEART_COST)
+        if not free:
+            inventory = await self.db.get_inventory(doc.uid)
+            if int(inventory.get(endless.ENTRY_ITEM, 0) or 0) < 1:
+                yield event.plain_result(
+                    f"【无尽劫境·缺少{endless.ENTRY_ITEM}】开启劫境需 "
+                    f"{endless.ENTRY_ITEM}×1 与心神 {heart_cost} 点。")
+                return
+            heart_now, heart_max = ysh_mod.heart_of(
+                doc.model_copy(deep=True), now)
+            if heart_now < heart_cost:
+                yield event.plain_result(
+                    f"【无尽劫境·心神不足】需 {heart_cost} 点心神"
+                    f"（当前 {heart_now}/{heart_max}）。")
+                return
         base = self._endless_base(doc)
         ok, msg, st2 = endless.start_run(
             st, doc, base, self._endless_content(), (world or "").strip(), now
@@ -14724,12 +17839,23 @@ class ZhutianPlugin(Star):
         if not ok:
             yield event.plain_result(msg)
             return
-        if free:
+        if weekend_free:
             st2["weekend_week"] = endless.week_key(now)
-            msg += "\n（周末免费额度：本次免入场灵石）"
+            msg += "\n（周末免费额度：本次免秘钥与心神）"
+        elif suiyun_free:
+            msg += "\n（岁云特权：本次免秘钥与心神）"
         d = endless.save(doc, st2)
-        d.stones -= cost
-        await self.db.save_player(d.model_dump())
+        if not free:
+            heart_ok, _heart_after, _heart_max = ysh_mod.consume_heart(d, heart_cost, now)
+            if not heart_ok:
+                yield event.plain_result("心神状态已变化，请重新开启劫境。")
+                return
+        async with self.db.transaction():
+            if not free and not await self.db.remove_item(doc.uid, endless.ENTRY_ITEM, 1):
+                yield event.plain_result(
+                    f"{endless.ENTRY_ITEM}数量已变化，请重新开启劫境。")
+                return
+            await self.db.save_player(d.model_dump())
         async for r in self._smart(event, msg, "无尽劫境"):
             yield r
 
@@ -14748,7 +17874,8 @@ class ZhutianPlugin(Star):
         if st.get("phase") != "ready":
             yield event.plain_result("先处理当前的道法/劫后抉择。")
             return
-        async for r in self._endless_send(event, doc, st):
+        text = endless.map_text(st)
+        async for r in self._smart(event, text, "劫途星图"):
             yield r
 
     @filter.command(CMD_ENDLESS_ROUTE, "星图定途")
@@ -14765,7 +17892,8 @@ class ZhutianPlugin(Star):
             return
         raw = (idx or "").strip()
         if not raw.isdigit():
-            yield event.plain_result(f"格式：{CMD_ENDLESS_ROUTE} 1-3（先看 {CMD_ENDLESS_MAP}）")
+            n_opts = max(1, len(st.get("starmap") or []))
+            yield event.plain_result(f"格式：{CMD_ENDLESS_ROUTE} 1-{n_opts}（先看 {CMD_ENDLESS_MAP}）")
             return
         ok, msg, st2 = endless.select_node(st, int(raw))
         if not ok:
@@ -14774,7 +17902,7 @@ class ZhutianPlugin(Star):
         await self.db.save_player(endless.save(doc, st2).model_dump())
         yield event.plain_result(msg + f"\n前进：{CMD_ENDLESS_NEXT}")
 
-    @filter.command(CMD_ENDLESS_NEXT, "无尽下一关")
+    @filter.command(CMD_ENDLESS_NEXT, "无尽下一关", alias=CMD_ENDLESS_NEXT_ALIASES)
     async def handle_endless_next(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -14794,18 +17922,49 @@ class ZhutianPlugin(Star):
         now = time.time()
         rng = _random.Random(f"{doc.uid}:endless:{st.get('layer')}:{now}")
         st2, res = endless.resolve_node(st, self._endless_base(doc),
-                                        self._endless_content(), now, rng)
+                                        self._endless_content(), now, rng,
+                                        player=doc,
+                                        skill_tables=self._battle_skill_tables())
+        taizun_gain = ""
+        if not st2.get("active"):
+            granted, st2 = await self._endless_grant_taizun(st2)
+            if granted:
+                taizun_gain = "登临全服第一，获得专属称号【无尽劫境天尊】！"
         d = endless.save(doc, st2)
-        unlock_name = None
+        memory_sim_gain = endless.record_memory_entry(d, st2, res)
+        gains: list[str] = [taizun_gain] if taizun_gain else []
+        if res.get("win"):
+            layer_now = int(st2.get("layer", 0) or 0)
+            if (layer_now >= endless.TREASURE_UNLOCK_LAYER
+                    and not st2.get("treasure_granted")):
+                tres, gain = endless.grant_random_treasure(
+                    endless.treasury_of(d), _random.Random(
+                        f"{doc.uid}:treasure:{st2.get('run_id')}"))
+                if gain:
+                    d = endless.save_treasury(d, tres)
+                    st2["treasure_granted"] = True
+                    uptxt = (f"（已收集齐，升至 Lv.{gain['level']}）" if gain["upgraded"]
+                             else "")
+                    gains.append(f"· 解锁无尽至宝「{gain['name']}」{uptxt}"
+                                 f"（{CMD_ENDLESS_TREASURE} 装备/升级）")
         if res.get("clear"):
-            tres, unlock_name = endless.grant_treasure(endless.treasury_of(doc), st2)
-            d = endless.save_treasury(d, tres)
+            tier_now = int(st2.get("tier", 1) or 1)
+            tres, gain = endless.grant_tier_treasure(
+                endless.treasury_of(d), tier_now, _random.Random(
+                    f"{doc.uid}:tier-treasure:{st2.get('run_id')}"))
+            if gain:
+                d = endless.save_treasury(d, tres)
+                uptxt = (f"（升至 Lv.{gain['level']}）" if gain["upgraded"] else "！")
+                gains.append(
+                    f"· 自 {endless.TIERS[tier_now - 1]['code']} 通关秘藏获得特殊至宝"
+                    f"「{gain['name']}」{uptxt}")
         await self.db.save_player(d.model_dump())
         lines = [str(res.get("msg") or "")]
-        if unlock_name:
-            lines.append(f"· 解锁无尽至宝「{unlock_name}」（{CMD_ENDLESS_TREASURE} 装备/升级）")
+        lines.extend(gains)
         if res.get("log"):
             lines.append(str(res["log"][-1]))
+        if memory_sim_gain:
+            lines.append(f"记忆命途模拟值 +{memory_sim_gain}%。")
         idx = endless.index(self._endless_content())
         if res.get("choices"):
             lines.append("【道法三选一】")
@@ -14858,7 +18017,7 @@ class ZhutianPlugin(Star):
         await self.db.save_player(endless.save(doc, st2).model_dump())
         yield event.plain_result(msg + f"\n继续：{CMD_ENDLESS_MAP}")
 
-    @filter.command(CMD_ENDLESS_CHECKPOINT, "劫后抉择")
+    @filter.command(CMD_ENDLESS_CHECKPOINT, "劫后抉择", alias=CMD_ENDLESS_CHECKPOINT_ALIASES)
     async def handle_endless_checkpoint(self, event: AstrMessageEvent, idx: str = ""):
         if not self._allowed(event):
             return
@@ -14902,7 +18061,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, text, "无尽构筑"):
             yield r
 
-    @filter.command(CMD_ENDLESS_QUIT, "无尽撤离")
+    @filter.command(CMD_ENDLESS_QUIT, "无尽撤离", alias=CMD_ENDLESS_QUIT_ALIASES)
     async def handle_endless_quit(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -14915,11 +18074,14 @@ class ZhutianPlugin(Star):
             yield event.plain_result("你不在劫境之中。")
             return
         msg, st2 = endless.withdraw(st, time.time())
+        granted, st2 = await self._endless_grant_taizun(st2)
+        if granted:
+            msg += "\n你登临全服第一，获得专属称号【无尽劫境天尊】！"
         await self.db.save_player(endless.save(doc, st2).model_dump())
         async for r in self._smart(event, msg, "无尽撤离"):
             yield r
 
-    @filter.command(CMD_ENDLESS_TIER, "无尽难度")
+    @filter.command(CMD_ENDLESS_TIER, "无尽难度", alias=CMD_ENDLESS_TIER_ALIASES)
     async def handle_endless_tier(self, event: AstrMessageEvent, tier: str = ""):
         if not self._allowed(event):
             return
@@ -14952,7 +18114,7 @@ class ZhutianPlugin(Star):
         await self.db.save_player(endless.save(doc, st2).model_dump())
         yield event.plain_result(msg)
 
-    @filter.command(CMD_ENDLESS_CELESTIAL, "今日天象")
+    @filter.command(CMD_ENDLESS_CELESTIAL, "今日天象", alias=CMD_ENDLESS_CELESTIAL_ALIASES)
     async def handle_endless_celestial(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -14983,8 +18145,9 @@ class ZhutianPlugin(Star):
             return
         lines = ["--- 无尽劫境 · 排名 ---"]
         for i, r in enumerate(rows, 1):
+            title = f"｜【{r['title']}】" if r.get("title") else ""
             lines.append(
-                f"{i}. {r['name']}｜A{r['tier']} 第 {r['layer']} 层｜道痕 {r['marks']:,}"
+                f"{i}. {r['name']}｜A{r['tier']} 第 {r['layer']} 层（总进度 {r['overall_layer']}）｜道痕 {r['marks']:,}{title}"
             )
         async for r in self._smart(event, "\n".join(lines), "无尽排名"):
             yield r
@@ -15039,6 +18202,77 @@ class ZhutianPlugin(Star):
                 await self.db.add_items(doc.uid, items)
         async for r in self._smart(event, msg, "无尽购买"):
             yield r
+
+    @filter.regex(r"^#万象归一\s+(武器|护具|法宝)\*(.+)$")
+    @_serialized_player_command
+    async def handle_endless_fusion(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        m = re.match(r"^#万象归一\s+(武器|护具|法宝)\*(.+)$",
+                     self._msg_of(event).strip())
+        if not m:
+            yield event.plain_result(f"格式：{CMD_ENDLESS_FUSION} 武器/护具/法宝*百分比装备名")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import endless_shop as eshop_mod
+        inv = await self.db.get_inventory(doc.uid)
+        fusion_item = str(self._endless_shop().get("fusionItem") or eshop_mod.FUSION_ITEM)
+        ok, msg, record, consumed = eshop_mod.plan_merge(
+            doc, inv, m.group(1), m.group(2).strip(), self.item_index, fusion_item
+        )
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        try:
+            async with self.db.transaction():
+                for name, qty in consumed.items():
+                    if not await self.db.remove_item(doc.uid, name, qty):
+                        raise RuntimeError("fusion_materials_missing")
+                eshop_mod.commit_record(doc, record)
+                await self.db.save_player(doc.model_dump())
+        except RuntimeError:
+            yield event.plain_result("万象归一失败，材料不足，装备与材料状态未变更。")
+            return
+        async for r in self._smart(event, eshop_mod.fusion_text(record), "万象归一"):
+            yield r
+
+    @filter.command(CMD_ENDLESS_VOUCHER, "使用他化自在体验卡")
+    @_serialized_player_command
+    async def handle_endless_voucher(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        st = endless.state_of(doc)
+        inv = await self.db.get_inventory(doc.uid)
+        if int(inv.get(CMD_ENDLESS_VOUCHER_ITEM, 0) or 0) < 1:
+            yield event.plain_result(
+                f"你的纳戒中没有【{CMD_ENDLESS_VOUCHER_ITEM}】，无法激活他化自在体验。")
+            return
+        st["voucher"] = 1
+        d = endless.save(doc, st)
+        async with self.db.transaction():
+            if not await self.db.remove_item(doc.uid, CMD_ENDLESS_VOUCHER_ITEM, 1):
+                yield event.plain_result(
+                    f"【{CMD_ENDLESS_VOUCHER_ITEM}】数量已变化，请重试。")
+                return
+            await self.db.save_player(d.model_dump())
+        yield event.plain_result("\n".join([
+            "【他化自在体验卡·激活】",
+            "",
+            "一缕残缺的道印自岁月长河浮现，没入你的元神。",
+            "你隐约听见时空深处传来一声轻笑：",
+            "　「下一次……让我看看你的锋芒。」",
+            "",
+            "效果：下一次开启无尽劫境时，必定自带 1 级他化自在法（残缺映照）。",
+            "（开局未使用将保留标记，直至某次无尽劫境消耗）",
+            "",
+        ]))
 
     @filter.command(CMD_ENDLESS_MERCHANT, "劫境商人")
     async def handle_endless_merchant(self, event: AstrMessageEvent):
@@ -15124,6 +18358,11 @@ class ZhutianPlugin(Star):
         if not ok:
             yield event.plain_result(msg)
             return
+        if st2.get("legacy_endless_title") == "无尽劫境天尊":
+            legacy = doc.ext.get("legacy_source")
+            if isinstance(legacy, dict):
+                legacy["当前称号"] = "无尽劫境天尊"
+                doc.ext["legacy_source"] = legacy
         await self.db.save_player(endless.save(doc, st2).model_dump())
         async for r in self._smart(event, msg, "佩戴称号"):
             yield r
@@ -15143,6 +18382,36 @@ class ZhutianPlugin(Star):
             yield r
 
     # ---- B8-3：万劫道碑 / 无尽至宝 / 能力重演 / 扫荡 ----
+
+    @filter.command(CMD_ENDLESS_RECIPE, "参悟无尽秘钥配方")
+    async def handle_endless_recipe(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if doc.ext.get("endless_key_recipe"):
+            yield event.plain_result("你已参悟【无尽秘钥配方】，可直接使用 #合成无尽秘钥*数量")
+            return
+        inv = await self.db.get_inventory(doc.uid)
+        if int(inv.get(CMD_ENDLESS_KEY_ITEM, 0) or 0) < 1:
+            yield event.plain_result(f"你尚未获得【{CMD_ENDLESS_KEY_ITEM}】")
+            return
+        consumed = False
+        async with self.db.transaction():
+            consumed = await self.db.remove_item(doc.uid, CMD_ENDLESS_KEY_ITEM, 1)
+            if consumed:
+                doc.ext["endless_key_recipe"] = True
+                await self.db.save_player(doc.model_dump())
+        if not consumed:
+            yield event.plain_result(f"你尚未获得【{CMD_ENDLESS_KEY_ITEM}】")
+            return
+        yield event.plain_result(
+            "【无尽秘钥配方已参悟】\n"
+            "世界石×3、天外清风×8、星图×1、符纸×20\n"
+            "发送 #合成无尽秘钥*数量 即可炼制。"
+        )
 
     @filter.command(CMD_ENDLESS_META, "万劫道碑")
     async def handle_endless_meta(self, event: AstrMessageEvent):
@@ -15178,7 +18447,8 @@ class ZhutianPlugin(Star):
         d = endless.save_meta(doc, meta2)
         d = endless.save(d, st2)
         if st2.get("active"):
-            d.ext["endless"]["meta"] = endless.meta_effects(meta2)
+            d.ext["endless"]["meta"] = endless.meta_effects(meta2, include_puzzles=False)
+            d.ext["endless"]["puzzle_effects"] = endless.meta_puzzle_effects(meta2)
         await self.db.save_player(d.model_dump())
         async for r in self._smart(event, msg, "参悟道碑"):
             yield r
@@ -15199,9 +18469,9 @@ class ZhutianPlugin(Star):
         if not int(meta.get("spent", 0) or 0):
             yield event.plain_result("万劫道碑尚未投入道痕。")
             return
-        refund = int(int(meta["spent"]) * 0.8)
+        refund = int(int(meta["spent"]) * 0.9)
         yield event.plain_result(
-            f"重置万劫道碑将清空全部节点与流派，返还 80% 道痕（{refund:,}）。\n"
+            f"重置万劫道碑将清空全部节点与流派，返还 90% 道痕（{refund:,}）。\n"
             f"确认请发送「{CMD_ENDLESS_META_RESET_YES}」。"
         )
         # W33：原版 EndlessRealm L1131 确认按钮
@@ -15209,9 +18479,98 @@ class ZhutianPlugin(Star):
                       _uk_btn("endless.meta_no", "保留道碑", uid=doc.uid)],
                      fallback=f"{CMD_ENDLESS_META_RESET_YES}", timeout=60)
         res = self._kb(event, f"**重置万劫道碑**\n\n**预计返还：** {refund:,} 劫境道痕\n\n"
-                         "> 将清空全部节点与流派，仅返还已消耗道痕的 80%。", r_)
+                         "> 将清空全部节点与流派，仅返还已消耗道痕的 90%。", r_)
         if res:
             yield res
+
+    async def _endless_save_meta(self, doc, meta2) -> Any:
+        d = endless.save_meta(doc, meta2)
+        if endless.state_of(d).get("active"):
+            d.ext["endless"]["meta"] = endless.meta_effects(meta2, include_puzzles=False)
+            d.ext["endless"]["puzzle_effects"] = endless.meta_puzzle_effects(meta2)
+        await self.db.save_player(d.model_dump())
+        return d
+
+    @filter.command(CMD_ENDLESS_PUZZLE, "装配厉鬼拼图")
+    async def handle_endless_puzzle_toggle(self, event: AstrMessageEvent, name: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        raw = (name or "").strip()
+        if not raw:
+            yield event.plain_result(f"用法：{CMD_ENDLESS_PUZZLE} 拼图名")
+            return
+        ok, msg, meta2 = endless.toggle_puzzle(endless.meta_state_of(doc), raw)
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        await self._endless_save_meta(doc, meta2)
+        yield event.plain_result(msg)
+
+    @filter.command(CMD_ENDLESS_PUZZLE_OFF, "卸下厉鬼拼图")
+    async def handle_endless_puzzle_unequip(self, event: AstrMessageEvent, name: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        raw = (name or "").strip()
+        if not raw:
+            yield event.plain_result(f"用法：{CMD_ENDLESS_PUZZLE_OFF} 拼图名")
+            return
+        ok, msg, meta2 = endless.unequip_puzzle(endless.meta_state_of(doc), raw)
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        await self._endless_save_meta(doc, meta2)
+        yield event.plain_result(msg)
+
+    @filter.command(CMD_ENDLESS_PUZZLE_SWAP, "更换厉鬼拼图")
+    async def handle_endless_puzzle_swap(self, event: AstrMessageEvent,
+                                         src: str = "", dst: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not (src or "").strip() or not (dst or "").strip():
+            yield event.plain_result(f"用法：{CMD_ENDLESS_PUZZLE_SWAP} 原名 新名")
+            return
+        ok, msg, meta2 = endless.replace_puzzle(
+            endless.meta_state_of(doc), src.strip(), dst.strip()
+        )
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        await self._endless_save_meta(doc, meta2)
+        yield event.plain_result(msg)
+
+    @filter.command(CMD_ENDLESS_PUZZLE_SLOT, "拓展拼图槽")
+    async def handle_endless_puzzle_slot(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        ok, msg, meta2, st2 = endless.expand_puzzle_slots(
+            endless.meta_state_of(doc), endless.state_of(doc)
+        )
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        d = endless.save_meta(doc, meta2)
+        d = endless.save(d, st2)
+        if st2.get("active"):
+            d.ext["endless"]["meta"] = endless.meta_effects(meta2, include_puzzles=False)
+            d.ext["endless"]["puzzle_effects"] = endless.meta_puzzle_effects(meta2)
+        await self.db.save_player(d.model_dump())
+        yield event.plain_result(msg)
 
     @filter.command(CMD_ENDLESS_META_CANCEL, "取消重置万劫道碑")
     async def handle_endless_meta_no(self, event: AstrMessageEvent):
@@ -15363,21 +18722,89 @@ class ZhutianPlugin(Star):
         await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
 
-    @filter.command(CMD_ENDLESS_SWEEP, "扫荡无尽劫境")
-    async def handle_endless_sweep(self, event: AstrMessageEvent):
+    @filter.regex(r"^#(?:扫荡无尽劫境|使用无尽扫荡券)(?:\s*[*×]?\s*\d+)?$")
+    @_serialized_player_command
+    async def handle_endless_sweep(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        st = endless.state_of(doc)
-        ok, msg, st2 = endless.sweep(st, time.time(), endless.celestial_of(time.time()))
-        if not ok:
-            yield event.plain_result(msg)
+        if not endless.can_sweep(doc):
+            yield event.plain_result(f"你正在「{doc.state}」中，无法扫荡无尽劫境。")
             return
-        await self.db.save_player(endless.save(doc, st2).model_dump())
-        yield event.plain_result(msg)
+        raw = (self._msg_of(event) or "").strip()
+        count = endless.parse_sweep_count(raw)
+        if count is None:
+            yield event.plain_result("用法：#扫荡无尽劫境*数量 或 #使用无尽扫荡券*数量；数量为 1～1000。")
+            return
+        st = endless.state_of(doc)
+        best = endless.highest_overall_layer(st, doc)
+        if best < 1:
+            yield event.plain_result("你尚无无尽劫境通关记录，无法进行扫荡。")
+            return
+        now = time.time()
+        ok, plan_text, st2, rewards = endless.sweep(
+            st, best, doc, count,
+            random.Random(f"{doc.uid}:endless-sweep:{best}:{count}:{now}"))
+        if not ok:
+            yield event.plain_result(plan_text)
+            return
+        suiyun_free = bool(rewards["suiyun_free"])
+        required_heart = int(rewards["heart_cost"])
+        inventory = await self.db.get_inventory(doc.uid)
+        missing = []
+        if int(inventory.get(endless.SWEEP_ITEM, 0) or 0) < count:
+            missing.append(f"【{endless.SWEEP_ITEM}】×{count}（持有 {int(inventory.get(endless.SWEEP_ITEM, 0) or 0)}）")
+        if not suiyun_free and int(inventory.get(endless.ENTRY_ITEM, 0) or 0) < count:
+            missing.append(f"【{endless.ENTRY_ITEM}】×{count}（持有 {int(inventory.get(endless.ENTRY_ITEM, 0) or 0)}）")
+        d = doc.model_copy(deep=True)
+        heart_now, heart_max = ysh_mod.heart_of(d, now)
+        if heart_now < required_heart:
+            missing.append(f"心神 {required_heart} 点（当前 {heart_now}/{heart_max}）")
+        if missing:
+            yield event.plain_result("扫荡所需资源不足：" + "、".join(missing))
+            return
+        if required_heart:
+            heart_ok, heart_after, heart_max = ysh_mod.consume_heart(d, required_heart, now)
+            if not heart_ok:
+                yield event.plain_result(f"心神不足：需要 {required_heart} 点，当前 {heart_after}/{heart_max}。")
+                return
+        d.exp += int(rewards["cultivation"])
+        d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + int(rewards["blood"])
+        d.stones += int(rewards["stones"])
+        d.exp += int(rewards.get("potential", 0))
+        y = yuanshi.system_of(d)
+        y["amount"] = int(y.get("amount", 0) or 0) + int(rewards["source_stone"])
+        d.ext["yuanshi"] = y
+        st2["marks_total"] = int(st2.get("marks_total", 0) or 0) + int(rewards["tokens"])
+        st2["marks_earned"] = int(st2.get("marks_earned", 0) or 0) + int(rewards["tokens"])
+        st2["sweep_count"] = int(st2.get("sweep_count", 0) or 0) + count
+        memory_sim_gain = endless.record_sweep_memory(d, count)
+        d = endless.save(d, st2)
+        try:
+            async with self.db.transaction():
+                for item_name, qty in ((endless.SWEEP_ITEM, count), *(([] if suiyun_free else [(endless.ENTRY_ITEM, count)]))):
+                    if not await self.db.remove_item(doc.uid, item_name, qty):
+                        raise RuntimeError(f"材料数量变化：{item_name}")
+                await self.db.save_player(d.model_dump())
+        except Exception as exc:
+            # Heart, rewards and item deductions were all made on a copy or in the same SQLite transaction.
+            logger.error(f"[无尽扫荡] 结算失败 uid={doc.uid}: {exc}")
+            yield event.plain_result("扫荡结算失败，材料、心神与奖励均已回滚，请稍后重试。")
+            return
+        lines = [f"【无尽劫境扫荡完成】次数：{count}次",
+                 f"层数：第 {rewards['start_layer']}～{rewards['end_layer']} 层（最多10层）",
+                 (f"消耗：{endless.SWEEP_ITEM}×{count}（岁云免除秘钥与心神）" if suiyun_free else
+                  f"消耗：{endless.SWEEP_ITEM}×{count}、{endless.ENTRY_ITEM}×{count}、心神{required_heart}点"),
+                 f"修为 +{rewards['cultivation']:,}｜血气 +{rewards['blood']:,}",
+                 f"灵石 +{rewards['stones']:,}｜源石 +{rewards['source_stone']:,}｜劫境道痕 +{rewards['tokens']:,}",
+                 f"剩余心神：{ysh_mod.cur_of(d) if required_heart else heart_now}/{heart_max}"]
+        if memory_sim_gain:
+            lines.append(f"记忆命途模拟值 +{memory_sim_gain}%。")
+        yield event.plain_result("\n".join(lines))
+        return
 
     # ---- B9：沉迷秘境（限时挂机 + 一次性结算） ----
 
@@ -15451,11 +18878,10 @@ class ZhutianPlugin(Star):
         if isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict):
             now = time.time()
             rng = random.Random(f"{doc.uid}:paddict:{int(now)}")
-            ok, msg, gains = dg_mod.settle_plane_addiction(doc, now, rng)
-            async with self.db.transaction():
-                await self.db.save_player(doc.model_dump())
-                if gains:
-                    await self.db.add_items(doc.uid, gains)
+            settled, msg, event_text = await self._settle_player_dungeon_action(
+                doc, now, rng, event=event)
+            if event_text:
+                await self._push_to_subscribers("game", event_text)
             yield event.plain_result(msg or "位面沉迷尚无已到轮次，稍后再来。")
             return
         rec = doc.ext.get("addiction")
@@ -15547,6 +18973,36 @@ class ZhutianPlugin(Star):
             if encounter_msg and arrival_msg:
                 arrival_msg = f"{encounter_msg}\n{arrival_msg}"
             return d, arrival_msg or encounter_msg
+
+    async def _start_xt_ship_passengers(self, owner: PlayerDoc, source: str,
+                                        target: str, now: float, *,
+                                        travel_protected: bool = False,
+                                        member_uids: set[str] | None = None) -> list[str]:
+        """Start the source virtual-boat passengers on the owner's accepted trip."""
+        owner_plane = plane.state_of(owner)
+        world = xt_mod.world_of(await self.db.get_calamity())
+        if not travel_protected or not xt_mod.has_equipped(owner, "虚天舟", world):
+            return []
+        ship_protected = True
+        invitees = xt_mod.ship_members(owner, now)[:3]
+        member_uids = (set(invitees) if member_uids is None
+                       else set(member_uids).intersection(invitees))
+        if not invitees:
+            return []
+        passengers = []
+        for uid in invitees:
+            raw = await self.db.get_player(uid)
+            if raw:
+                passengers.append(PlayerDoc(**raw))
+        travel = owner_plane.get("travel")
+        arrival = float(travel.get("arrive", now) or now) if isinstance(travel, Mapping) else now
+        boarded, _rejected = xt_mod.prepare_ship_passengers(
+            owner, passengers, target, arrival, now, ship_protected=ship_protected,
+            source_plane=source, member_uids=member_uids,
+            destroyed=await self._dead_planes())
+        for passenger in passengers:
+            await self.db.save_player(passenger.model_dump())
+        return [doc.name or doc.uid[:8] for doc in boarded]
     async def _plane_travel_ambush(self, d: PlayerDoc, travel: dict, now: float
                                    ) -> tuple[bool, str | None]:
         """Resolve one due TravelTask-style ambush; a defeat consumes the trip."""
@@ -15792,12 +19248,35 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"格式：{CMD_PLANE_TRAVEL} 位面名（如 {CMD_PLANE_TRAVEL} 仙界）")
             return
         doc, arrived = await self._plane_sync(doc)
-        ok, msg = plane.begin_travel(doc, raw, self._plane_data(), time.time(),
-                                     await self._dead_planes())
+        now = time.time()
+        original = doc.model_copy(deep=True)
+        ship_state = xt_mod.ensure(doc)
+        ship_uids = xt_mod.ship_members(doc, now)[:3]
+        passenger_names = []
+        async with self._pl_locks_for(doc.uid, *ship_uids):
+            async with self.db.transaction(immediate=True):
+                latest = await self.db.get_player(str(doc.uid))
+                if latest is None:
+                    ok, msg = False, "角色档案已变化，请重新踏入仙途。"
+                    doc = original
+                else:
+                    doc = PlayerDoc(**latest)
+                    source_plane = plane.current(plane.state_of(doc))
+                    ok, msg = plane.begin_travel(
+                        doc, raw, self._plane_data(), now, await self._dead_planes())
+                    if ok:
+                        passenger_names = await self._start_xt_ship_passengers(
+                            doc, source_plane,
+                            str((plane.state_of(doc).get("travel") or {}).get("to") or raw), now,
+                            travel_protected=bool((plane.state_of(doc).get("travel") or {}).get(
+                                "travel_protected")),
+                            member_uids=set(ship_uids))
+                        await self.db.save_player(doc.model_dump())
         if not ok:
             yield event.plain_result((arrived + "\n" if arrived else "") + msg)
             return
-        await self.db.save_player(doc.model_dump())
+        if passenger_names:
+            msg += "\n虚天舟乘员同行：" + "、".join(passenger_names) + "。"
         async for r in self._smart(event, (arrived + "\n" if arrived else "") + msg, "穿梭位面"):
             yield r
 
@@ -16050,6 +19529,11 @@ class ZhutianPlugin(Star):
                 f"格式：{CMD_RIFT_EXCHANGE} 名字（可换：{'、'.join(rift.EXCHANGES)}）"
             )
             return
+        if raw == CMD_ENDLESS_KEY_ITEM:
+            inv = await self.db.get_inventory(doc.uid)
+            if doc.ext.get("endless_key_recipe") or int(inv.get(CMD_ENDLESS_KEY_ITEM, 0) or 0) > 0:
+                yield event.plain_result("你已经持有或参悟了【无尽秘钥配方】，无需重复兑换。")
+                return
         ok, msg, got = rift.exchange(doc, raw)
         if not ok:
             yield event.plain_result(msg)
@@ -16452,6 +19936,7 @@ class ZhutianPlugin(Star):
     async def handle_era_status(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
+        dark_notes = await self._dark_world_tick()
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
@@ -16470,6 +19955,7 @@ class ZhutianPlugin(Star):
         if era.get("losses"):
             last = era["losses"][-1]
             lines.append(f"最近位面损失：{last['note']}")
+        lines.extend(dark_notes)
         async for _r in self._smart(event, "\n".join(lines), "纪元"):
             yield _r
 
@@ -16948,6 +20434,7 @@ class ZhutianPlugin(Star):
             f"{tj_mod.format_trace(trace)}（剩 {tj_mod.trace_left(trace, now)} 分钟）。")
 
     @filter.command(CMD_TJ_FIGHT, "讨伐天骄")
+    @_serialized_player_command
     async def handle_tj_fight(self, event: AstrMessageEvent, name: str = ""):
         if not self._allowed(event):
             return
@@ -17035,29 +20522,37 @@ class ZhutianPlugin(Star):
             cleared = int(cleared)
             treasure = str(boss.pop("innate_treasure", "") or "")
             treasure_lines = []
-            calamity_world = None
-            if treasure:
-                cal = await self.db.get_calamity()
-                calamity_world = xt_mod.world_of(cal)
-                if rng.random() < tj_mod.TREASURE_RECOVERY_CHANCE and tj_mod.recover_tianjiao_treasure(
-                        calamity_world, row["name"], treasure, d.uid, d.name or d.uid, now):
-                    treasure_state = xt_mod.ensure(d)
-                    if treasure not in treasure_state["owned"]:
-                        treasure_state["owned"].append(treasure)
-                    if not treasure_state.get("current"):
-                        treasure_state["current"] = treasure
-                    xt_mod.save(d, treasure_state)
-                    treasure_lines.append(f"【至宝夺回】你从「{row['name']}」手中夺回先天至宝【{treasure}】！")
-                else:
-                    tj_mod.release_tianjiao_treasure(calamity_world, row["name"], treasure)
-                    treasure_lines.append(f"【至宝遁走】先天至宝【{treasure}】随天骄道身没入轮回，重新遁入诸天。")
-                xt_mod.set_world(cal, calamity_world)
             tj_mod.on_kill(boss, doc.name or doc.uid, now)
-            async with self.db.transaction():
-                await self.db.save_player(d.model_dump())
-                await self.db.save_tianjiao(world)
-                if calamity_world is not None:
-                    await self.db.save_calamity(cal)
+            if treasure:
+                async with self._xt_world_lock:
+                    async with self.db.calamity_lock:
+                        cal = await self.db.get_calamity()
+                        calamity_world = xt_mod.world_of(cal)
+                        if (rng.random() < tj_mod.TREASURE_RECOVERY_CHANCE
+                                and tj_mod.recover_tianjiao_treasure(
+                                    calamity_world, row["name"], treasure,
+                                    d.uid, d.name or d.uid, now)):
+                            treasure_state = xt_mod.ensure(d)
+                            if treasure not in treasure_state["owned"]:
+                                treasure_state["owned"].append(treasure)
+                            if not treasure_state.get("current"):
+                                treasure_state["current"] = treasure
+                            xt_mod.save(d, treasure_state)
+                            treasure_lines.append(
+                                f"【至宝夺回】你从「{row['name']}」手中夺回先天至宝【{treasure}】！")
+                        elif tj_mod.release_tianjiao_treasure(
+                                calamity_world, row["name"], treasure):
+                            treasure_lines.append(
+                                f"【至宝遁走】先天至宝【{treasure}】随天骄道身没入轮回，重新遁入诸天。")
+                        xt_mod.set_world(cal, calamity_world)
+                        async with self.db.transaction():
+                            await self.db.save_player(d.model_dump())
+                            await self.db.save_tianjiao(world)
+                            await self.db.save_calamity(cal)
+            else:
+                async with self.db.transaction():
+                    await self.db.save_player(d.model_dump())
+                    await self.db.save_tianjiao(world)
             lines = [f"「{row['name']}」道身崩灭，已入轮回！18 小时后转世归来。", *treasure_lines,
                      f"赏金：灵石 +{stones:,}、修为 +{exp:,}"
                      f"{f'（贡献榜第 {rank_pos} 名，+{bonus:.0%}）' if bonus else ''}",
@@ -17248,6 +20743,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(faction.list_text(await self._faction_state(), doc.uid))
 
     @filter.command(CMD_FACTION_JOIN, "加入势力")
+    @_serialized_player_command
     async def handle_faction_join(self, event: AstrMessageEvent, name: str = ""):
         if not self._allowed(event):
             return
@@ -17259,15 +20755,32 @@ class ZhutianPlugin(Star):
         if not target:
             yield event.plain_result(f"格式：{CMD_FACTION_JOIN} 名字（可选：{'、'.join(faction.names())}）")
             return
-        state = await self._faction_state()
-        ok, msg = faction.join(state, target, doc.uid, doc.name or doc.uid[:8], int(doc.realm_index))
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if not raw:
+                yield event.plain_result("玩家档案已变化，请重新操作。")
+                return
+            doc = PlayerDoc(**raw)
+            state = await self._faction_state()
+            from .core import extra_cultivation as extra_mod
+            place = plane.current(plane.state_of(doc))
+            if place in ("太初星墟", "荒古禁地", "北斗", "东荒"):
+                place = "遮天位面"
+            ok, msg, rewards = faction.join_player_from_doc(
+                state, doc, target, place=place,
+                realm_level=extra_mod.level_of(doc, "mijing"), sex=doc.ext.get("sex"))
+            if ok:
+                await self.db.save_faction(state)
+                await self.db.save_player(doc.model_dump())
+                if rewards:
+                    await self.db.add_items(doc.uid, rewards)
         if not ok:
             yield event.plain_result(msg)
             return
-        await self.db.save_faction(state)
         yield event.plain_result(msg + f"\n{faction.status_text(state, doc.uid)}")
 
     @filter.command(CMD_FACTION_LEAVE, "退出势力", alias={"#脱离势力"})
+    @_serialized_player_command
     async def handle_faction_leave(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -17275,23 +20788,42 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        # W33：原版 shili L184 两步确认——首次只发确认面板
-        _fs = await self._faction_state()
-        fkey = faction.faction_of(_fs, doc.uid) or ""
-        if not fkey:
-            yield event.plain_result("你尚未加入任何势力。")
-            return
-        r_ = _uk_row([_uk_btn("faction.quit_yes", "✅确认脱离", uid=doc.uid, style="danger"),
+        now = time.time()
+        token = secrets.token_urlsafe(18)
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if not raw:
+                yield event.plain_result("玩家档案已变化，请重新操作。")
+                return
+            doc = PlayerDoc(**raw)
+            state = await self._faction_state()
+            fkey = faction.faction_of(state, doc.uid) or ""
+            member = faction.member_of(state, fkey, doc.uid) or {}
+            position = str(member.get("position") or "")
+            if dispatch_mod.task_blocks_exit(dispatch_mod.task_of(doc), now * 1000):
+                yield event.plain_result("尚有势力弟子正在执行任务或等待结算，请先处理派遣。")
+                return
+            if not fkey:
+                yield event.plain_result("你尚未加入任何势力。")
+                return
+            doc.ext["faction_leave_confirmation"] = {
+                "uid": doc.uid, "token": token, "faction": fkey,
+                "position": position, "expires_at": now + 60,
+            }
+            await self.db.save_player(doc.model_dump())
+        r_ = _uk_row([_uk_btn("faction.quit_yes", "✅确认脱离", a1=token,
+                              uid=doc.uid, style="danger"),
                       _uk_btn("faction.quit_no", "取消", uid=doc.uid)],
                      fallback=f"{CMD_FACTION_QUIT_CONFIRM} / {CMD_FACTION_QUIT_CANCEL}", timeout=60)
-        res = self._kb(event, f"**脱离势力确认**\n\n**当前身份：** {fkey} 弟子\n"
+        res = self._kb(event, f"**脱离势力确认**\n\n**当前身份：** {fkey} {position}\n"
                          f"> 脱离后职位归零，晋升消耗不予返还。\n"
                          f"> 按钮不可用时，发送 {CMD_FACTION_QUIT_CONFIRM} 确认，或 {CMD_FACTION_QUIT_CANCEL} 取消。", r_)
         if res:
             yield res
 
     @filter.command(CMD_FACTION_QUIT_CONFIRM, "确认脱离势力")
-    async def handle_faction_quit_yes(self, event: AstrMessageEvent):
+    @_serialized_player_command
+    async def handle_faction_quit_yes(self, event: AstrMessageEvent, token: str = ""):
         """W33：脱离势力确认（按钮/指令双入口）。"""
         if not self._allowed(event):
             return
@@ -17299,19 +20831,56 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._faction_state()
-        ok, msg = faction.leave(state, doc.uid)
+        now = time.time()
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if not raw:
+                yield event.plain_result("玩家档案已变化，请重新操作。")
+                return
+            doc = PlayerDoc(**raw)
+            uid = str(event.get_sender_id() or "")
+            if doc.uid != uid:
+                yield event.plain_result("退出确认只属于发起该请求的玩家。")
+                return
+            state = await self._faction_state()
+            current_faction = faction.faction_of(state, doc.uid) or ""
+            member = faction.member_of(state, current_faction, doc.uid) or {}
+            if not faction.leave_confirmation_valid(
+                    doc.ext.get("faction_leave_confirmation"), uid, current_faction,
+                    str(member.get("position") or ""), now, token):
+                yield event.plain_result("退出确认已失效或身份已变化，请重新发送退出命令。")
+                return
+            if dispatch_mod.task_blocks_exit(dispatch_mod.task_of(doc), now * 1000):
+                yield event.plain_result("势力派遣尚未完成或领取，请先处理派遣后再退出。")
+                return
+            ok, msg = faction.leave_player(state, doc, now)
+            doc.ext.pop("faction_leave_confirmation", None)
+            if ok:
+                await self.db.save_faction(state)
+                await self.db.save_player(doc.model_dump())
         if not ok:
             yield event.plain_result(msg)
             return
-        await self.db.save_faction(state)
         yield event.plain_result(msg)
 
     @filter.command(CMD_FACTION_QUIT_CANCEL, "取消脱离势力")
+    @_serialized_player_command
     async def handle_faction_quit_no(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if raw:
+                latest = PlayerDoc(**raw)
+                latest.ext.pop("faction_leave_confirmation", None)
+                await self.db.save_player(latest.model_dump())
         yield event.plain_result("【势力·已取消】已取消脱离，江湖再见。")
 
-    @filter.command("#开启剑云海秘库", "剑云海秘库（每日一次）", alias={"#开启剑宫宝库"})
+    @filter.command('#开启剑云海秘库', '剑云海秘库（每日一次）', alias={'#开启剑宫宝库'})
     @_serialized_player_command
     async def handle_jian_vault(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -17320,24 +20889,62 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._faction_state()
-        cur = faction.faction_of(state, doc.uid) or ""
-        if faction.canonical_name(cur) != "剑云海":
-            yield event.plain_result("【剑云海禁地】非我宗门弟子，不得擅入秘库。")
-            return
-        kind = "vault" if "剑宫宝库" in self._msg_of(event) else "secret"
-        ok, msg, gain, stones = faction.jian_vault_claim(
-            doc, kind, time.time(), random.Random(f"{doc.uid}:{kind}:{int(time.time())}"))
+        kind = 'vault' if '剑宫宝库' in self._msg_of(event) else 'secret'
+        ok, msg = await self._claim_faction_vault(doc.uid, kind)
         if not ok:
             yield event.plain_result(msg)
             return
-        doc.ext["yuanshi"] = int(doc.ext.get("yuanshi", 0) or 0) + int(stones)
-        async with self.db.transaction():
+        async for r in self._smart(event, msg, '剑云海' if kind == 'secret' else '岁云剑宫'):
+            yield r
+
+    async def _claim_faction_vault(self, uid: str, kind: str) -> tuple[bool, str]:
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(uid)
+            if not raw:
+                return (False, '玩家档案已变化，请重新操作。')
+            doc = PlayerDoc(**raw)
+            now = time.time()
+            faction_state = await self._faction_state()
+            cur = faction.canonical_name(faction.faction_of(faction_state, uid) or '')
+            allow_remnant = False
+            if kind == 'secret':
+                if cur != '剑云海':
+                    return (False, '【剑云海禁地】非我宗门弟子，不得擅入秘库。')
+            else:
+                member = faction.member_of(faction_state, '岁云剑宫', uid) or {}
+                allow_remnant = (suiyun_mod.stage_of(doc) > 0
+                                 and (await self._sy_registry()).get('remnant') == uid)
+                if not (cur == '岁云剑宫' and member.get('position') == '宫主') and not allow_remnant:
+                    return (False, '【岁云剑宫禁地】仅宫主可开启宝库。')
+            if self._faction_reward_claimed_today(doc, now):
+                return (False, '今日势力俸禄或宝库奖励已领取，明日再来。')
+            ok, msg, gain, stones = faction.jian_vault_claim(
+                doc, kind, now, random.Random(f'{uid}:{kind}:{int(now)}'),
+                allow_remnant=allow_remnant)
+            if not ok:
+                return (False, msg)
+            if not await self.db.claim_daily_action(uid, 'faction_reward', day_key(now), now):
+                return (False, '今日势力俸禄或宝库奖励已领取，明日再来。')
+            self._credit_faction_reward(doc, stones, now)
             await self.db.save_player(doc.model_dump())
             if gain:
-                await self.db.add_items(doc.uid, gain)
-        async for r in self._smart(event, msg, "剑云海"):
-            yield r
+                await self.db.add_items(uid, gain)
+        return (True, msg)
+
+    def _faction_reward_claimed_today(self, doc: PlayerDoc, now: float) -> bool:
+        marks = doc.ext.get('jian_vault')
+        legacy_day = day_key(now).replace('-', '')
+        return faction.original_salary_claimed_today(doc, now) or (isinstance(marks, dict) and any((marks.get(kind) == legacy_day for kind in ('secret', 'vault'))))
+
+    def _credit_faction_reward(self, doc: PlayerDoc, amount: int, now: float) -> int:
+        old_account = doc.ext.get('yuanshi')
+        account = yuanshi.system_of(doc)
+        if isinstance(old_account, (int, float)):
+            account['amount'] = int(old_account)
+        account['amount'] += amount
+        doc.ext['yuanshi'] = account
+        faction.record_original_salary_claim(doc, now)
+        return account['amount']
 
     @filter.regex(r"^#加入(摇光|瑶池)$")
     async def handle_faction_join_short(self, event: AstrMessageEvent):
@@ -17350,25 +20957,43 @@ class ZhutianPlugin(Star):
         async for r in self.handle_faction_join(event, f"{m.group(1)}圣地"):
             yield r
 
-    @filter.regex(r"^#领取(摇光|瑶池)俸禄$")
+    @filter.regex('^#领取(摇光|瑶池)俸禄$')
+    @_serialized_player_command
     async def handle_faction_salary_named(self, event: AstrMessageEvent):
         """原版写法：#领取摇光俸禄 / #领取瑶池俸禄。"""
         if not self._allowed(event):
             return
-        m = re.match(r"^#领取(摇光|瑶池)俸禄$", self._msg_of(event).strip())
+        m = re.match('^#领取(摇光|瑶池)俸禄$', self._msg_of(event).strip())
         if not m:
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        state = await self._faction_state()
-        cur = faction.faction_of(state, doc.uid) or ""
-        if faction.canonical_name(cur) != f"{m.group(1)}圣地":
-            yield event.plain_result(f"你不在{m.group(1)}圣地，无法领取该势力俸禄。")
-            return
-        async for r in self.handle_faction_salary(event):
-            yield r
+        text = await self._claim_original_faction_salary(doc.uid, f'{m.group(1)}圣地')
+        yield event.plain_result(text)
+
+    async def _claim_original_faction_salary(self, uid: str, expected: str | None=None) -> str:
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(uid)
+            if not raw:
+                return '玩家档案已变化，请重新操作。'
+            doc = PlayerDoc(**raw)
+            now = time.time()
+            state = await self._faction_state()
+            name = faction.faction_of(state, uid) or ''
+            if expected and faction.canonical_name(name) != faction.canonical_name(expected):
+                return f'你不在{expected}，无法领取该势力俸禄。'
+            amount, actual_name, position = faction.original_daily_salary(state, uid)
+            if not actual_name or amount <= 0:
+                return '你当前没有可领取的原版势力俸禄。'
+            if self._faction_reward_claimed_today(doc, now):
+                return '今日势力俸禄或宝库奖励已领取，明日再来。'
+            if not await self.db.claim_daily_action(uid, 'faction_reward', day_key(now), now):
+                return '今日势力俸禄或宝库奖励已领取，明日再来。'
+            balance = self._credit_faction_reward(doc, amount, now)
+            await self.db.save_player(doc.model_dump())
+        return f'【{actual_name}俸禄】{position}领取源石 {amount:,}，当前源石 {balance:,}。'
 
     @filter.command("#职位晋升", "势力职位晋升")
     @_serialized_player_command
@@ -17379,16 +21004,45 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._faction_state()
-        name = faction.faction_of(state, doc.uid) or ""
-        if not name:
-            yield event.plain_result("你尚未加入任何势力。")
-            return
-        st = self._stats(doc)
-        result = faction.promote(
-            state, doc, realm_level=int(doc.realm_index or 0),
-            aptitude=doc.ext.get("aptitude"), yuan_stones=int(doc.stones or 0),
-            exam_roll=random.random(), sex=doc.ext.get("sex"))
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if not raw:
+                yield event.plain_result("玩家档案已变化，请重新操作。")
+                return
+            doc = PlayerDoc(**raw)
+            state = await self._faction_state()
+            name = faction.faction_of(state, doc.uid) or ""
+            if not name:
+                yield event.plain_result("你尚未加入任何势力。")
+                return
+            from .core import extra_cultivation as extra_mod
+            member = faction.member_of(state, name, doc.uid) or {}
+            info = faction.promotion_info(
+                name, str(member.get("position") or ""), doc.ext.get("sex")) or {}
+            account = yuanshi.system_of(doc)
+            result = faction.promote(
+                state, doc, realm_level=extra_mod.level_of(doc, "mijing"),
+                aptitude=ac_mod.aptitude_of(doc),
+                yuan_stones=int(account.get("amount", 0) or 0),
+                exam_roll=random.random() if info.get("exam") else None,
+                sex=doc.ext.get("sex"))
+            if result.get("ok"):
+                cost = int(result.get("cost", 0) or 0)
+                account["amount"] = max(0, int(account.get("amount", 0) or 0) - cost)
+                doc.ext["yuanshi"] = account
+                old_role = str(member.get("role") or "")
+                if old_role in ("圣子", "圣女", "长老", "势力长老", "传人", "宫主"):
+                    state["factions"][name]["members"][doc.uid]["role"] = str(result.get("position") or "")
+                items = result.get("items") or {}
+                await self.db.save_faction(state)
+                await self.db.save_player(doc.model_dump())
+                if items:
+                    await self.db.add_items(doc.uid, items)
+            elif result.get("reason") == "exam_failed":
+                fee = int(result.get("failure_fee", 0) or 0)
+                account["amount"] = max(0, int(account.get("amount", 0) or 0) - fee)
+                doc.ext["yuanshi"] = account
+                await self.db.save_player(doc.model_dump())
         if not result.get("ok"):
             reason = str(result.get("reason") or "")
             need = result.get("required") or {}
@@ -17397,23 +21051,16 @@ class ZhutianPlugin(Star):
                 "not_member": "你尚未加入任何势力。",
                 "realm": f"境界不足：晋升需第 {need.get('realm', '?')} 境以上。",
                 "aptitude": f"资质不足：晋升需 {faction.APTITUDE_ORDER[min(len(faction.APTITUDE_ORDER) - 1, int(need.get('aptitude', 2) or 2))]} 以上。",
-                "currency": f"灵石不足：晋升需 {int(result.get('cost', 0) or 0):,}。",
+                "currency": f"源石不足：晋升需 {int(result.get('cost', 0) or 0):,}。",
                 "exam_required": "此阶需通过势力考核，请先完成对应试炼。",
-                "exam_failed": f"考核未过（通过率约 {float(result.get('exam_pass_rate', 0) or 0):.0%}），明日再来。",
+                "exam_failed": f"考核未过（通过率约 {float(result.get('exam_pass_rate', 0) or 0):.0%}），扣除手续费 {int(result.get('failure_fee', 0) or 0):,} 源石，明日再来。",
             }
             yield event.plain_result(table.get(reason, "晋升条件未满足。"))
             return
         cost = int(result.get("cost", 0) or 0)
-        doc.stones = max(0, int(doc.stones or 0) - cost)
-        items = result.get("items") or {}
-        async with self.db.transaction():
-            await self.db.save_faction(state)
-            await self.db.save_player(doc.model_dump())
-            if items:
-                await self.db.add_items(doc.uid, items)
         extra = ("；另得 " + "、".join(f"{k}×{v}" for k, v in items.items())) if items else ""
         yield event.plain_result(
-            f"【势力·晋升】{name} 职位提升为「{result.get('position', '?')}」（耗 {cost:,} 灵石）{extra}。\n"
+            f"【势力·晋升】{name} 职位提升为「{result.get('position', '?')}」（耗 {cost:,} 源石）{extra}。\n"
             + faction.status_text(state, doc.uid))
 
     @filter.command(CMD_FACTION_CONTRIB, "势力贡献")
@@ -17443,7 +21090,8 @@ class ZhutianPlugin(Star):
             await self.db.save_faction(state)
         yield event.plain_result(msg + "\n" + faction.status_text(state, doc.uid))
 
-    @filter.command(CMD_FACTION_SALARY, "势力俸禄")
+    @filter.command(CMD_FACTION_SALARY, '势力俸禄')
+    @_serialized_player_command
     async def handle_faction_salary(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -17451,24 +21099,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        now = time.time()
-        last = float(doc.ext.get("faction_salary_ts") or 0)
-        if now - last < faction.SALARY_COOLDOWN:
-            remain = int(faction.SALARY_COOLDOWN - (now - last))
-            yield event.plain_result(f"今日俸禄已领，{remain // 3600} 时 {(remain % 3600) // 60} 分后再来。")
-            return
-        state = await self._faction_state()
-        ok, msg, amount = faction.pay(state, doc.uid)
-        if not ok:
-            yield event.plain_result(msg)
-            return
-        d = doc.model_copy(deep=True)
-        d.stones += amount
-        d.ext["faction_salary_ts"] = now
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            await self.db.save_faction(state)
-        yield event.plain_result(msg)
+        yield event.plain_result(await self._claim_original_faction_salary(doc.uid))
 
     @filter.command(CMD_FACTION_STATUS, "势力状态")
     async def handle_faction_status(self, event: AstrMessageEvent):
@@ -18610,7 +22241,8 @@ class ZhutianPlugin(Star):
         st = self._stats(doc)
         hp_cur, hp_max = self._hp_pair(doc)
         lookup = self.item_index.get
-        me = build_fighter(doc, doc.name or "道友", st.atk, st.defense, hp_cur, st.bao, lookup)
+        me = build_fighter(doc, doc.name or "道友", st.atk, st.defense, hp_cur, st.bao, lookup,
+                           skill_tables=self._battle_skill_tables())
         scale = mem_mod.titan_scale(doc)
         idx = int(mem_mod.state_of(doc).get("titan", 0)) + 1
         enemy = Fighter(name=f"泰坦记忆·第{idx}试炼",
@@ -18806,6 +22438,7 @@ class ZhutianPlugin(Star):
     # ---- W8-B2b：元神与精神宇宙（15 门法门 / 9 处位面 / 内景地修炼） ----
 
     @filter.command(CMD_YS_CONSOLIDATE, "凝练元神")
+    @_serialized_player_command
     async def handle_ys_consolidate(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -18820,6 +22453,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_PANEL, alias={"#元神"})
+    @_serialized_player_command
     async def handle_ys_panel(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -18873,6 +22507,7 @@ class ZhutianPlugin(Star):
         yield self._kb_next(event, "【元神·下一步】", row, f"下一步：{CMD_YS_CONSOLIDATE} / {CMD_YS_ENTER}")
 
     @filter.command(CMD_YS_PILL, "服食天药")
+    @_serialized_player_command
     async def handle_ys_pill(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -18894,6 +22529,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_UNIVERSE, "精神宇宙")
+    @_serialized_player_command
     async def handle_ys_universe(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -18908,6 +22544,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_ENTER, "神游")
+    @_serialized_player_command
     async def handle_ys_enter(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -18926,6 +22563,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_OBSERVE, "观想")
+    @_serialized_player_command
     async def handle_ys_observe(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -18954,6 +22592,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_CHOOSE, "抉择")
+    @_serialized_player_command
     async def handle_ys_choose(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -18965,6 +22604,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.regex(r"^#抉择([1-3])$")
+    @_serialized_player_command
     async def handle_ys_choose_star(self, event: AstrMessageEvent):
         """兼容原版写法 #抉择1（无空格）。"""
         import re as _re
@@ -18975,6 +22615,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_DEEP, "深入")
+    @_serialized_player_command
     async def handle_ys_deep(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -18992,6 +22633,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_BACK, "归位")
+    @_serialized_player_command
     async def handle_ys_back(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19009,6 +22651,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_STATUS, "神识状态")
+    @_serialized_player_command
     async def handle_ys_status(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19022,6 +22665,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_YS_INNER, "内景地修炼")
+    @_serialized_player_command
     async def handle_ys_inner(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -19266,6 +22910,35 @@ class ZhutianPlugin(Star):
 
     # ---- 彼岸世界 / 真世界（基础世界层：世界 / 坐标 / 星辰 / 探索 / 道标） ----
 
+    def _tw_fight_campaign_boss(self, doc: PlayerDoc, boss: Mapping, current_hp: int,
+                                star: str = ""):
+        """Fight one encounter against the shared campaign boss HP snapshot."""
+        from .core.combat.loadout import build_fighter
+        from .core.combat import run_1v1
+        from .core.combat.engine import Fighter
+        from .core import other_shore_expedition as ex_mod
+        stats = self._stats(doc)
+        hp_cur, hp_max = self._hp_pair(doc)
+        player = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
+                               hp_cur, stats.bao, self.item_index.get)
+        # 原版 createExpeditionEnemy：共享首领按星档位乘攻/防/速并带能力标记，
+        # 剩余血量仍取全服共享世界状态的当前值。
+        profile = ex_mod.boss_profile(star)
+        enemy = Fighter(
+            name=f"{boss['name']}·纪元残躯",
+            atk=max(1, int(stats.atk * float(profile["attack"]))),
+            defense=max(1, int(stats.defense * float(profile["defense"]))),
+            hp=max(1, int(current_hp)), hp_max=max(1, int(current_hp)),
+            bao=0.10, speed=max(1, int(1150 * float(profile["speed"]))),
+            tags={"能力标记": list(profile["abilities"]), "boss": True},
+        )
+        now = time.time()
+        result = run_1v1(player, enemy, random.Random(f"{doc.uid}:osboss:{boss['id']}:{int(now)}"))
+        damage = max(0, int(current_hp) - int(result.b_hp))
+        hp_after = max(0, min(hp_max, int(result.a_hp)))
+        return result.winner == 0, damage, hp_after, result.log
+
+
     def _osw_remain(self, message: str, cmd: str) -> str:
         if not isinstance(message, str) or not cmd:
             return ""
@@ -19307,6 +22980,723 @@ class ZhutianPlugin(Star):
                 if prefer_visited and not (best.get("phase") == "cleared"):
                     continue
         return best or center
+
+    def _osw_player_position(self, doc: PlayerDoc, world: Mapping | None = None) -> str:
+        """Use the player's persisted true-world coordinate for event gates."""
+        tw = other_shore_true_world.state_of(doc)
+        position = f"{int(tw.get('q', 0) or 0)},{int(tw.get('r', 0) or 0)}"
+        if world is not None and not any(str(row.get("id")) == position for row in world.get("stars", [])):
+            return "0,0"
+        return position
+
+    def _osw_is_resident(doc: PlayerDoc) -> bool:
+        session = doc.ext.get("other_shore_session")
+        plane_state = doc.ext.get("plane")
+        return bool(isinstance(session, Mapping) and session.get("active")
+                    and session.get("world_id") == "canglan-prime-v1"
+                    and isinstance(plane_state, Mapping)
+                    and plane_state.get("current") == "彼岸世界")
+
+    def _osw_resident_error(self, doc: PlayerDoc) -> str:
+        if self._osw_is_resident(doc):
+            return ""
+        return (f"你尚未进入彼岸世界。身处太初星墟并持有完整【裂界残忆】后，"
+                f"可发送 {CMD_OSW_ENTER}。")
+
+    def _osw_shared_resident(self, world: Mapping, doc: PlayerDoc) -> bool:
+        session = doc.ext.get("other_shore_session")
+        residents = world.get("residents")
+        row = residents.get(str(doc.uid)) if isinstance(residents, Mapping) else None
+        session_id = str(session.get("session_id") or "") if isinstance(session, Mapping) else ""
+        return bool(self._osw_is_resident(doc) and session_id
+                    and isinstance(row, Mapping)
+                    and str(row.get("session_id") or "") == session_id)
+
+    def _osw_skill_tables(self) -> dict[str, list[dict]]:
+        return self._battle_skill_tables()
+
+    async def _osw_threat_ensure(self, world: dict, now: float) -> dict:
+        from .core import other_shore_threat as threat_mod
+        event = threat_mod.maintain(world, now)
+        cal = await self.db.get_calamity()
+        event["innate_owners"] = xt_mod.world_of(cal).get("owners") or {}
+        await self._osw_owner_treasure_signals(world, now)
+        await self.db.save_other_shore(world)
+        return event
+
+    async def _osw_owner_treasure_signals(self, world: dict, now: float) -> None:
+        from .core import other_shore_threat as threat_mod
+        cal = await self.db.get_calamity()
+        treasure_world = xt_mod.world_of(cal)
+        owners = treasure_world.get("owners") or {}
+        candidates = {str(uid): str(name) for name, owner in owners.items()
+                      if isinstance(owner, Mapping)
+                      for uid in (owner.get("uid"),) if uid}
+        for raw in await self.db.all_players():
+            try:
+                player = PlayerDoc(**raw)
+            except (TypeError, ValueError):
+                continue
+            for treasure in xt_mod.ensure(player).get("owned") or []:
+                if xt_mod.is_innate_item_name(treasure):
+                    candidates.setdefault(str(player.uid), str(treasure))
+        for uid, treasure_name in candidates.items():
+            if not uid:
+                continue
+            raw = await self.db.get_player(uid)
+            if not raw:
+                continue
+            doc = PlayerDoc(**raw)
+            position = self._osw_player_position(doc, world)
+            phase = (world.get("states") or {}).get(position, {}).get("phase")
+            if phase in ("visited", "anchored", "cleared"):
+                threat_mod.signal_treasure(world, position, uid, doc.name or uid,
+                                           str(treasure_name), now)
+
+    async def _advance_other_shore_threat(self, now: float) -> None:
+        from .core import other_shore_threat as threat_mod
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                world = await self._osw_ensure()
+                await self._osw_threat_ensure(world, now)
+                event = threat_mod._event(world, now)
+                if event.get("phase") != "purge":
+                    return
+                route_index = int(((event.get("purge") or {}).get("route_index", 0)) or 0)
+                event_id = str(event.get("event_id") or "")
+                pending = threat_mod.reconcile_purge_siege(world, now)
+                if not pending:
+                    return
+                for star_id, siege in pending:
+                    await self._apply_other_shore_camp_siege(
+                        world, star_id, siege, event_id, now)
+                threat_mod.acknowledge_purge_siege(world, event_id, route_index, now)
+                await self.db.save_other_shore(world)
+
+    async def _apply_other_shore_camp_siege(self, world: dict[str, Any], star_id: str,
+                                             siege: Mapping, event_id: str,
+                                             now: float) -> None:
+        from .core import other_shore_expedition as ex_mod
+        receipt = f"purge:{event_id}:route:{star_id}"
+        shared = ex_mod.ensure_shared_state(world)
+        camp = ex_mod.shared_camp_state(world, str(star_id))
+        if int(camp.get("build", 0) or 0) <= 0:
+            return
+        ex_mod.apply_camp_siege(shared, str(star_id), siege, receipt, now)
+
+    async def _other_shore_loop(self) -> None:
+        """Advance shared threat clocks and apply pending camp route effects."""
+        try:
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await self._advance_other_shore_threat(time.time())
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 彼岸威胁定时推进失败：{exc}")
+        except asyncio.CancelledError:
+            pass
+
+    @filter.command(CMD_OSW_ENTER, "进入彼岸世界")
+    @_serialized_player_command
+    async def handle_other_shore_enter(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        async with self.db.transaction():
+            raw = await self.db.get_player(str(doc.uid))
+            if not raw:
+                yield event.plain_result("玩家存档不存在。")
+                return
+            doc = PlayerDoc(**raw)
+            if self._osw_is_resident(doc):
+                yield event.plain_result("你已经身处彼岸世界。")
+                return
+            plane_state = plane.state_of(doc)
+            if plane_state.get("current") != "太初星墟":
+                yield event.plain_result("裂界坐标只会在太初星墟显化，你需先抵达太初星墟。")
+                return
+            memory = doc.ext.get("rift_memory")
+            if not isinstance(memory, Mapping) or not memory.get("unlocked"):
+                yield event.plain_result("你尚未掌握完整【裂界残忆】，灾厄魔主的残魂中或许藏着彼岸坐标。")
+                return
+            if doc.state != "空闲":
+                yield event.plain_result(f"你正在进行【{doc.state or '其他行动'}】，此刻难以穿过裂界。")
+                return
+            world = await self.db.get_other_shore() or await self._osw_ensure()
+            now = time.time()
+            pos = self._osw_player_position(doc, world)
+            session_id = uuid.uuid4().hex
+            doc.ext["other_shore_session"] = {
+                "active": True, "world_id": "canglan-prime-v1",
+                "session_id": session_id, "position": pos, "entered_at": now,
+            }
+            plane_state["current"] = "彼岸世界"
+            doc.ext["plane"] = plane_state
+            residents = world.setdefault("residents", {})
+            residents[str(doc.uid)] = {"session_id": session_id, "entered_at": now}
+            await self.db.save_other_shore(world)
+            await self.db.save_player(doc.model_dump())
+        yield event.plain_result("【裂界彼岸·沧澜祖星】你已横渡裂界，发送 #彼岸世界状态 查看星图。")
+
+    @filter.command("#彼岸威胁总览", "彼岸威胁入口状态")
+    async def handle_other_shore_threat_overview(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import other_shore_threat as threat_mod
+        async with self._other_shore_lock:
+            world = await self._osw_ensure()
+            await self._osw_threat_ensure(world, time.time())
+            await self._osw_owner_treasure_signals(world, time.time())
+            text = threat_mod.overview(world, doc.uid,
+                                       self._osw_player_position(doc, world), time.time())
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_THREAT, "彼岸威胁状态与禁宝司防线", alias={CMD_OS_THREAT_ALIAS})
+    async def handle_other_shore_threat(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import other_shore_threat as threat_mod
+        async with self._other_shore_lock:
+            world = await self._osw_ensure()
+            await self._osw_threat_ensure(world, time.time())
+            await self._osw_owner_treasure_signals(world, time.time())
+            position = self._osw_player_position(doc, world)
+            text = threat_mod.view(world, doc.uid, position, time.time())
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_THREAT_KILL, "讨伐彼岸同源灾厄", alias={CMD_OS_THREAT_KILL_ALIAS})
+    @_serialized_player_command
+    async def handle_other_shore_threat_kill(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_threat as threat_mod
+        async with self._other_shore_lock:
+            world = await self.db.get_other_shore() or await self._osw_ensure()
+            event_state = threat_mod._event(world, time.time())
+            event_id = str(event_state.get("event_id") or "")
+            player_key = f"other_shore_threat_battle_at:{event_id}:{doc.uid}"
+            player_token = uuid.uuid4().hex
+            event_key = f"other_shore_threat_event:{event_id}"
+            event_token = uuid.uuid4().hex
+            now = time.time()
+            try:
+                player_reserved = await self.db.reserve_action_reservation(
+                    player_key, player_token, now, 300)
+            except BaseException:
+                await self.db.release_action_reservation(player_key, player_token)
+                raise
+            if not player_reserved:
+                yield event.plain_result("彼岸征战尚在调息，请稍后再挑战。")
+                return
+            try:
+                event_reserved = await self.db.reserve_action_reservation(
+                    event_key, event_token, now, 180)
+            except BaseException:
+                await self.db.release_action_reservation(player_key, player_token)
+                await self.db.release_action_reservation(event_key, event_token)
+                raise
+            if not event_reserved:
+                await self.db.release_action_reservation(player_key, player_token)
+                yield event.plain_result("本轮彼岸威胁正在结算另一场交锋，请稍后再试。")
+                return
+            committed = False
+            checked = False
+            try:
+                async with self.db.transaction():
+                    raw = await self.db.get_player(str(doc.uid))
+                    if not raw:
+                        raise ValueError("玩家存档不存在。")
+                    doc = PlayerDoc(**raw)
+                    world = await self.db.get_other_shore() or await self._osw_ensure()
+                    if not self._osw_shared_resident(world, doc):
+                        raise ValueError(self._osw_resident_error(doc))
+                    await self._osw_threat_ensure(world, now)
+                    await self._osw_owner_treasure_signals(world, now)
+                    position = self._osw_player_position(doc, world)
+                    event_state = threat_mod._event(world, now)
+                    if event_state.get("event_id") != event_id or event_state.get("phase") != "calamity":
+                        raise ValueError("当前彼岸灾厄已经变化或没有可讨伐的灾厄。")
+                    if float(doc.ext.get(f"other_shore_threat_battle_at:{event_id}", 0) or 0) + 300 > now:
+                        raise ValueError("彼岸征战尚在调息，请稍后再挑战。")
+                    if position != event_state.get("star_id"):
+                        raise ValueError(f"需先抵达事件大星 {event_state['star_id']}。")
+                    defeat_id = f"{event_id}:{doc.uid}:{uuid.uuid4().hex}"
+                    avg_rows = []
+                    for raw_player in await self.db.all_players():
+                        try:
+                            sample = PlayerDoc(**raw_player)
+                        except (TypeError, ValueError):
+                            continue
+                        sample_stats = self._stats(sample)
+                        avg_rows.append({"uid": str(sample.uid), "atk": sample_stats.atk,
+                                         "defense": sample_stats.defense, "hp": sample_stats.hp,
+                                         "bao": sample_stats.bao, "speed": battle.speed_of(sample),
+                                         "level_id": int(sample.realm_index) + 1,
+                                         "physique_id": int(sample.physique_index) + 1})
+                    avg = calamity.average_stats(avg_rows[:50])
+                    actor_row = next((row for row in avg_rows if str(row.get("uid") or "") == doc.uid), None)
+                    if actor_row:
+                        avg = dict(actor_row, samples=len(avg_rows[:50]))
+                    foe_row = threat_mod.calamity_variant(
+                        world, avg, doc, doc.uid, now, random.Random(defeat_id))
+                    stats = self._stats(doc)
+                    hp, hp_max = self._hp_pair(doc)
+                    from .core.combat.engine import Fighter, run_1v1
+                    from .core.combat.loadout import build_fighter
+                    player = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
+                                           hp, stats.bao, self.item_index.get,
+                                           skill_tables=self._osw_skill_tables())
+                    foe = build_fighter(
+                        doc, foe_row["name"], foe_row["atk"], foe_row["defense"],
+                        foe_row["hp"], foe_row["bao"], self.item_index.get,
+                        skill_tables=self._osw_skill_tables())
+                    foe.speed = int(foe_row["speed"])
+                    foe.hp_max = max(1, int(foe_row["hp_max"]))
+                    foe.hp = min(foe.hp_max, int(foe_row["hp"]))
+                    foe.effects["damage_reduction"] = float(foe_row.get("减伤比例", 0) or 0)
+                    result = run_1v1(player, foe, random.Random(defeat_id))
+                    doc.ext["hp"] = max(0, min(hp_max, int(result.a_hp)))
+                    doc.ext[f"other_shore_threat_battle_at:{event_id}"] = now
+                    text, _ = threat_mod.record_calamity(
+                        world, doc.uid, doc.name or doc.uid, position, now,
+                        variant_id=defeat_id, won=result.winner == 0)
+                    threat_cooldown_token = player_token
+                    if not await self.db.finalize_action_reservation_with_players(
+                            player_key, player_token, now + 300, [doc.model_dump()],
+                            extra_writes=lambda db: db.save_other_shore(world),
+                            reservations=[(event_key, event_token)],
+                            cooldown_token=threat_cooldown_token,
+                            valid_at=now):
+                        raise RuntimeError("彼岸灾厄战斗预留已失去所有权")
+                    committed = True
+            except ValueError as exc:
+                yield event.plain_result(str(exc))
+                return
+            except BaseException:
+                raise
+            finally:
+                if not committed:
+                    await self.db.release_action_reservation(player_key, player_token)
+                    await self.db.release_action_reservation(event_key, event_token)
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_OVERLORD_FIGHT, "讨伐共享彼岸魔主")
+    @_serialized_player_command
+    async def handle_other_shore_overlord_fight(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_threat as threat_mod
+        from .core.combat.engine import Fighter, run_team_battle
+        async with self._other_shore_lock:
+            world = await self._osw_ensure()
+            now = time.time()
+            await self._osw_threat_ensure(world, now)
+            position = self._osw_player_position(doc, world)
+            event_state = threat_mod._event(world, now)
+            event_id = str(event_state["event_id"])
+            if event_state.get("phase") != "overlord":
+                yield event.plain_result("彼岸魔主尚未降临或已经伏诛。")
+                return
+            if position != event_state["star_id"]:
+                yield event.plain_result(f"需先抵达事件大星 {event_state['star_id']}。")
+                return
+            cooldown_key = f"other_shore_threat_boss:{event_state['event_id']}:{doc.uid}"
+            cooldown_token = uuid.uuid4().hex
+            try:
+                cooldown_reserved = await self.db.reserve_action_reservation(
+                    cooldown_key, cooldown_token, now, 180)
+            except BaseException:
+                await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                raise
+            if not cooldown_reserved:
+                yield event.plain_result("彼岸征战尚在调息，请稍后再挑战。")
+                return
+            event_lock_key = f"other_shore_threat_boss_event:{event_id}"
+            event_lock_token = uuid.uuid4().hex
+            try:
+                event_reserved = await self.db.reserve_action_reservation(
+                    event_lock_key, event_lock_token, now, 180)
+            except BaseException:
+                await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                await self.db.release_action_reservation(event_lock_key, event_lock_token)
+                raise
+            if not event_reserved:
+                await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                yield event.plain_result("本轮魔主正在与其他修士交锋，请稍后再试。")
+                return
+            committed = False
+            try:
+                async with self.db.transaction():
+                    raw = await self.db.get_player(str(doc.uid))
+                    if not raw:
+                        raise ValueError("玩家存档不存在。")
+                    doc = PlayerDoc(**raw)
+                    world = await self.db.get_other_shore() or await self._osw_ensure()
+                    if not self._osw_shared_resident(world, doc):
+                        raise ValueError(self._osw_resident_error(doc))
+                    await self._osw_threat_ensure(world, now)
+                    position = self._osw_player_position(doc, world)
+                    latest = threat_mod._event(world, now)
+                    if latest.get("event_id") != event_id or latest.get("phase") != "overlord":
+                        raise ValueError("彼岸魔主状态已变化，请重新查看彼岸威胁。")
+                    if position != latest["star_id"]:
+                        raise ValueError(f"需先抵达事件大星 {latest['star_id']}。")
+                    stats = self._stats(doc)
+                    hp, hp_max = self._hp_pair(doc)
+                    from .core.combat.loadout import build_fighter
+                    player = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
+                                           hp, stats.bao, self.item_index.get,
+                                           skill_tables=self._osw_skill_tables())
+                    boss_state = copy.deepcopy(latest["overlord"])
+                    attack_skill = next((row for row in self.content.table("item/技能组/攻击技能") or []
+                                         if str(row.get("name") or "") == "魔神斩天诀"), None)
+                    boss_source = threat_mod.get_event_boss_combatant(
+                        world, now, attack_skills=[attack_skill] if attack_skill else [])
+                    foe = Fighter(boss_source["name"], int(boss_source["atk"]),
+                                  int(boss_source["defense"]), int(boss_source["hp"]),
+                                  int(boss_source["hp_max"]), bao=float(boss_source.get("bao", 0.1)),
+                                  speed=int(boss_source.get("speed", 1000)))
+                    foe.effects["damage_reduction"] = float(boss_source.get("减伤比例", 0.7))
+                    foe.effects["damage_reduction_cap"] = float(boss_source.get("减伤比例", 0.7))
+                    foe.tags["atk_skills"] = list(boss_source.get("atk_skills") or [])
+                    if boss_source.get("revive_payload"):
+                        foe.effects["revive"] = dict(boss_source["revive_payload"])
+                    clones = [Fighter(row["name"], row["atk"], row["defense"],
+                                      row["hp"], row["hp_max"], bao=row["bao"],
+                                      speed=row["speed"])
+                              for row in boss_source.get("分身", [])]
+                    result = run_team_battle([player], [foe, *clones],
+                                             random.Random(f"{doc.uid}:os-threat:{now}"))
+                    doc.ext["hp"] = max(1, min(hp_max, int(result.a_hp)))
+                    revived_transition = bool(
+                        foe.effects.get("battle_revived") and not boss_state.get("revived"))
+                    damage = (0 if revived_transition else
+                              max(0, int(boss_state.get("hp", 0) or 0) - int(foe.hp)))
+                    text, _defeated, _dealt = threat_mod.record_overlord_battle(
+                        world, doc.uid, doc.name or doc.uid, position, damage,
+                        result.winner == 0, now, revived=revived_transition,
+                        after_hp=max(0, int(foe.hp)))
+                    boss_cooldown_token = cooldown_token
+                    if not await self.db.finalize_action_reservation_with_players(
+                                cooldown_key, cooldown_token, now + 300, [doc.model_dump()],
+                                extra_writes=lambda db: db.save_other_shore(world),
+                                reservations=[(event_lock_key, event_lock_token)],
+                                cooldown_token=boss_cooldown_token,
+                                valid_at=now):
+                        raise RuntimeError("彼岸魔主战斗/调息预留已失去所有权")
+                    committed = True
+            except ValueError as exc:
+                yield event.plain_result(str(exc))
+                return
+            except BaseException:
+                raise
+            finally:
+                if not committed:
+                    await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                    await self.db.release_action_reservation(event_lock_key, event_lock_token)
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_OVERLORD_KILL, "斩灭彼岸魔主（仅击杀者）")
+    async def handle_other_shore_overlord_kill(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_threat as threat_mod
+        async with self._pl_lock(str(doc.uid)):
+            async with self._other_shore_lock:
+                try:
+                    async with self.db.transaction():
+                        raw = await self.db.get_player(str(doc.uid))
+                        if not raw:
+                            yield event.plain_result("玩家存档不存在。")
+                            return
+                        doc = PlayerDoc(**raw)
+                        world = await self.db.get_other_shore() or await self._osw_ensure()
+                        if not self._osw_shared_resident(world, doc):
+                            yield event.plain_result(self._osw_resident_error(doc))
+                            return
+                        now = time.time()
+                        position = self._osw_player_position(doc, world)
+                        if position != str(threat_mod._event(world, now).get("star_id") or ""):
+                            yield event.plain_result(
+                                f"需先返回事件大星 {threat_mod._event(world, now).get('star_id')} 再裁定魔主归宿。")
+                            return
+                        text = threat_mod.execute_decision(world, doc.uid, "kill", doc, now, position)
+                        await self.db.save_other_shore(world)
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_OVERLORD_REFINE, "炼化彼岸魔主（天魔化生）")
+    async def handle_other_shore_overlord_refine(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_threat as threat_mod
+        async with self._pl_lock(str(doc.uid)):
+            async with self._other_shore_lock:
+                try:
+                    async with self.db.transaction():
+                        raw = await self.db.get_player(str(doc.uid))
+                        if not raw:
+                            yield event.plain_result("玩家存档不存在。")
+                            return
+                        doc = PlayerDoc(**raw)
+                        world = await self.db.get_other_shore() or await self._osw_ensure()
+                        if not self._osw_shared_resident(world, doc):
+                            yield event.plain_result(self._osw_resident_error(doc))
+                            return
+                        now = time.time()
+                        position = self._osw_player_position(doc, world)
+                        if position != str(threat_mod._event(world, now).get("star_id") or ""):
+                            yield event.plain_result(
+                                f"需先返回事件大星 {threat_mod._event(world, now).get('star_id')} 再炼化魔主。")
+                            return
+                        text = threat_mod.execute_decision(
+                            world, doc.uid, "refine", doc, now, position)
+                        await self.db.save_other_shore(world)
+                        await self.db.save_player(doc.model_dump())
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_PURGE, "抗击禁宝司清剿使")
+    async def handle_other_shore_purge(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_threat as threat_mod
+        from .core.combat.engine import Fighter, run_1v1
+        async with self._pl_lock(str(doc.uid)):
+            async with self._other_shore_lock:
+                now = time.time()
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                event_id = str(threat_mod._event(world, now).get("event_id") or "")
+                cooldown_key = f"other_shore_purge_cooldown:{event_id}:{doc.uid}"
+                cooldown_token = uuid.uuid4().hex
+                event_key = f"other_shore_purge_event:{event_id}"
+                event_token = uuid.uuid4().hex
+                try:
+                    cooldown_reserved = await self.db.reserve_action_reservation(
+                        cooldown_key, cooldown_token, now, 300)
+                except BaseException:
+                    await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                    raise
+                if not cooldown_reserved:
+                    yield event.plain_result("防线征战尚在调息，请稍后再挑战。")
+                    return
+                committed = False
+                cooldown_started = False
+                reservation_owned = False
+                try:
+                    event_reserved = await self.db.reserve_action_reservation(
+                        event_key, event_token, now, 180)
+                except BaseException:
+                    await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                    await self.db.release_action_reservation(event_key, event_token)
+                    raise
+                if not event_reserved:
+                    await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                    yield event.plain_result("禁宝司防线正在结算另一场交锋，请稍后再试。")
+                    return
+                reservation_owned = True
+                committed = False
+                cooldown_started = False
+                try:
+                    async with self.db.transaction():
+                        raw = await self.db.get_player(str(doc.uid))
+                        if not raw:
+                            raise ValueError("玩家存档不存在。")
+                        doc = PlayerDoc(**raw)
+                        world = await self.db.get_other_shore() or await self._osw_ensure()
+                        if not self._osw_shared_resident(world, doc):
+                            raise ValueError(self._osw_resident_error(doc))
+                        threat_mod.maintain(world, now)
+                        current = threat_mod._event(world, now)
+                        if current.get("event_id") != event_id or current.get("phase") != "purge":
+                            raise ValueError("禁宝司清剿状态已经变化，请重新查看彼岸威胁。")
+                        position = self._osw_player_position(doc, world)
+                        purge = current["purge"]
+                        if position != purge["current_star"]:
+                            raise ValueError(f"需前往清剿使当前所在大星 {purge['current_star']}。")
+                        if doc.uid in (purge.get("defenders") or {}):
+                            raise ValueError("你已完成本轮防线贡献")
+                        if any(value.startswith(f"{event_id}:") and owner == doc.uid
+                               for value, owner in (purge.get("battle_receipts") or {}).items()):
+                            raise ValueError("你已完成本轮防线贡献")
+                        from .core.combat.loadout import build_fighter
+                        stats = self._stats(doc)
+                        hp, hp_max = self._hp_pair(doc)
+                        player = build_fighter(doc, doc.name or "道友", stats.atk,
+                                               stats.defense, hp, stats.bao, self.item_index.get,
+                                               skill_tables=self._osw_skill_tables())
+                        pressure = max(1, int(purge.get("pressure", 1) or 1))
+                        foe_row = threat_mod.purge_envoy_variant(
+                            {"atk": stats.atk, "defense": stats.defense, "hp": stats.hp,
+                             "bao": stats.bao, "speed": battle.speed_of(doc),
+                             "crit_damage": min(max(0.0, stats.bao) + battle.CRIT_BASE,
+                                                 battle.CRIT_CAP),
+                             "dodge": float(doc.ext.get("dodge", 0) or 0),
+                             "lifesteal": float(doc.ext.get("lifesteal", 0) or 0),
+                             "linggen": dict(doc.ext.get("linggen") or {}),
+                             "orb": float((doc.ext.get("linggen") or {}).get("orb", 0) or 0),
+                             "techniques": list(doc.ext.get("gongfa") or []),
+                             "damage_reduction": float(doc.ext.get("damage_reduction", 0) or 0)},
+                            doc.name or doc.uid, event_id, doc.uid, position, pressure,
+                            current.get("escalation") or {}, now,
+                            random.Random(f"{doc.uid}:purge-variant:{event_id}:{pressure}"))
+                        # The original purge envoy mirrors the challenged player. Keep the
+                        # fully assembled skills/effects while substituting scaled stats.
+                        foe = copy.deepcopy(player)
+                        foe.name = str(foe_row["name"])
+                        foe.atk = int(foe_row["atk"])
+                        foe.defense = int(foe_row["defense"])
+                        foe.hp_max = max(1, int(foe_row["hp_max"]))
+                        foe.hp = min(foe.hp_max, int(foe_row["hp"]))
+                        foe.bao = float(foe_row["bao"])
+                        foe.speed = int(foe_row["speed"])
+                        foe.action_bar = 0
+                        foe.effects["damage_reduction"] = foe_row["减伤比例"]
+                        battle_result = run_1v1(
+                            player, foe, random.Random(f"{doc.uid}:purge:{int(now)}"))
+                        settled_at = time.time()
+                        text, _resolved, defense_receipt = threat_mod.record_purge_defense(
+                            world, doc.uid, doc.name or doc.uid, position,
+                            battle_result.winner == 0, settled_at,
+                            battle_id=f"{event_id}:{event_token}", include_receipt=True)
+                        doc.ext["hp"] = max(1, min(hp_max, int(battle_result.a_hp)))
+                        if defense_receipt:
+                            doc.ext["other_shore_prestige"] = int(
+                                doc.ext.get("other_shore_prestige", 0) or 0) + 5
+                        async def save_purge_result(db):
+                            if defense_receipt:
+                                await db.add_items(doc.uid, {"彼岸威望": 5})
+                            await db.save_other_shore(world)
+                        purge_cooldown_token = cooldown_token
+                        if not await self.db.finalize_action_reservation_with_players(
+                                cooldown_key, cooldown_token, settled_at + 300,
+                                [doc.model_dump()],
+                                extra_writes=save_purge_result,
+                                reservations=[(event_key, event_token)],
+                                cooldown_token=purge_cooldown_token, valid_at=settled_at):
+                            raise RuntimeError("防线征战预留已失去所有权")
+                        reservation_owned = False
+                        committed = True
+                        cooldown_started = True
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                except BaseException:
+                    raise
+                finally:
+                    if reservation_owned:
+                        await self.db.release_action_reservation(cooldown_key, cooldown_token)
+                        await self.db.release_action_reservation(event_key, event_token)
+                    if not cooldown_started:
+                        await self.db.release_action_reservation(cooldown_key, cooldown_token)
+        yield event.plain_result(text)
+
+    @filter.command(CMD_OS_THREAT_CLAIM, "领取彼岸威胁战果")
+    @_serialized_player_command
+    async def handle_other_shore_threat_claim(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_threat as threat_mod
+        now = time.time()
+        async with self._other_shore_lock:
+            world = await self._osw_ensure()
+            await self._osw_threat_ensure(world, now)
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                if not self._osw_is_resident(doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                world = await self.db.get_other_shore() or world
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                pending = threat_mod.pending_reward(world, doc.uid)
+                if not pending:
+                    yield event.plain_result("当前没有待领取的彼岸战果。")
+                    return
+                event_id, contribution = pending
+                if not await self.db.claim_other_shore_threat_reward(event_id, doc.uid, now):
+                    yield event.plain_result("该轮彼岸战果已经领取。")
+                    return
+                if not threat_mod.apply_reward_claim(world, event_id, doc.uid):
+                    raise RuntimeError("彼岸战果回执与 SQLite 领取回执不一致")
+                tier = str(contribution.get("tier") or "participant")
+                grants = {"participant": (0, 10, 1), "major": (1, 25, 2), "epoch": (2, 50, 4)}
+                era_gain, prestige_gain, fragments_gain = grants.get(tier, grants["participant"])
+                gained = fashan.add_era(doc, era_gain)
+                doc.ext["other_shore_prestige"] = int(doc.ext.get("other_shore_prestige", 0) or 0) + prestige_gain
+                doc.ext["other_shore_fragments"] = int(doc.ext.get("other_shore_fragments", 0) or 0) + fragments_gain
+                history = doc.ext.setdefault("other_shore_threat_rewards", {})
+                history[event_id] = {"tier": tier, "score": contribution.get("score", 0),
+                                     "damage": contribution.get("damage", 0), "at": now}
+                text = (f"【彼岸战果·{tier}】纪元积累 +{gained}、彼岸威望 +{prestige_gain}、"
+                        f"彼岸古史残章 +{fragments_gain}。")
+                if not await self.db.complete_other_shore_threat_reward(event_id, doc.uid):
+                    raise RuntimeError("彼岸战果 SQLite 回执状态异常")
+                await self.db.save_other_shore(world)
+                await self.db.save_player(doc.model_dump())
+        yield event.plain_result(text)
 
     async def _osw_ensure(self, seed: str = "canglan") -> dict:
         doc = await self.db.get_other_shore()
@@ -19357,7 +23747,8 @@ class ZhutianPlugin(Star):
         stats = self._stats(doc)
         hp_cur, hp_max = self._hp_pair(doc)
         me = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
-                           hp_cur, stats.bao, self.item_index.get)
+                           hp_cur, stats.bao, self.item_index.get,
+                           skill_tables=self._battle_skill_tables())
         foe = Fighter(name=str(foe_stats.get("name") or "敌群"),
                       atk=max(1, int(foe_stats.get("atk", 0) or 0)),
                       defense=max(1, int(foe_stats.get("def", 0) or 0)),
@@ -19365,7 +23756,7 @@ class ZhutianPlugin(Star):
                       hp_max=max(1, int(foe_stats.get("hp", 0) or 0)),
                       bao=0.10, speed=1150)
         rng = random.Random(f"{doc.uid}:twf:{int(time.time() * 10)}")
-        result = run_1v1([me], [foe], rng)
+        result = run_1v1(me, foe, rng)
         won = result.winner == 0
         hp_after = max(0, min(hp_max, int(result.a_hp))) if won else 1
         return won, hp_after, hp_max
@@ -19379,19 +23770,39 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
         star = (arg or "").strip()
         if not star:
             from .core import other_shore_true_world as tw_mod
             st = tw_mod.state_of(doc)
             star = f"{int(st.get('q', 0) or 0)},{int(st.get('r', 0) or 0)}"
-        ok, msg = ex_mod.start_run(doc, star)
-        if ok:
-            await self.db.save_player(doc.model_dump())
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                operation_id = _event_operation_id(event, f"start:{doc.uid}:{star}")
+                replay = ex_mod.operation_receipt(world, operation_id, doc.uid)
+                if replay:
+                    ok, msg = True, replay["message"]
+                else:
+                    ok, msg = ex_mod.start_run(
+                        doc, star, world, operation_id=operation_id, now=time.time())
+                if ok:
+                    await self.db.save_other_shore(world)
+                    await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
     @filter.command(CMD_EXP_ADVANCE, "推进彼岸战役（battle/boss 阶段触发真实战斗）")
-    @_serialized_player_command
     async def handle_exp_advance(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19399,24 +23810,253 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
-        st = ex_mod.state_of(doc)
-        found = ex_mod._run_of(st)
         now = time.time()
-        battle_cb = None
-        if found:
-            star, _run = found
-            tier = ex_mod.battle_tier_of(st, star)
-            if tier is not None:
-                def battle_cb(tier_row):
-                    won, hp_after, _m = self._tw_fight_enemy(doc, tier_row, 0)
-                    doc.ext["hp"] = hp_after
-                    return won, hp_after
-        ok, msg = ex_mod.advance(doc, now, random.Random(f"{doc.uid}:exp:{int(now)}"),
-                                 battle_cb=battle_cb)
-        if ok:
-            async with self.db.transaction():
-                await self.db.save_player(doc.model_dump())
+        msg = "没有进行中的彼岸远征（先 #进入区域远征）。"
+        operation_id = _event_operation_id(event, f"advance:{doc.uid}")
+        pre_world = await self.db.get_other_shore()
+        pre_replay = (ex_mod.shared_operation_result(pre_world, str(doc.uid), operation_id)
+                      if pre_world else None)
+        pre_run = ex_mod.shared_run_of(pre_world, str(doc.uid)) if pre_world else None
+        if pre_run is None:
+            pre_run = next((run for run in ex_mod.state_of(doc)["runs"].values()
+                            if run.get("status") == "waiting_boss"), None)
+        locked = {str(doc.uid)}
+        if pre_run and pre_run.get("status") == "waiting_boss":
+            star_id = str(pre_run.get("star_id") or "")
+            runs = ((pre_world or {}).get("expedition") or {}).get("runs") or {}
+            for uid, run in runs.items():
+                downed_waiter = (run.get("status") == "downed"
+                                 and (run.get("downed") or {}).get("resume_status") == "waiting_boss")
+                if str(run.get("star_id") or "") == star_id and (
+                        run.get("status") == "waiting_boss" or downed_waiter):
+                    locked.add(str(uid))
+        battle_reservation_key = ""
+        battle_reservation_token = ""
+        battle_event_key = ""
+        battle_event_token = ""
+        reservation_busy = False
+        if not pre_replay and pre_run and pre_run.get("status") in {"active", "waiting_boss"}:
+            star_id = str(pre_run.get("star_id") or "")
+            run_id = str(pre_run.get("run_id") or "")
+            stage_index = int(pre_run.get("stage_index", 0) or 0)
+            is_boss = pre_run.get("status") == "waiting_boss"
+            is_battle = (not is_boss and ex_mod.battle_tier_of(
+                {"runs": {star_id: pre_run}}, star_id) is not None)
+            if is_boss or is_battle:
+                battle_reservation_key = (
+                    f"other_shore_expedition:{'boss-cooldown' if is_boss else 'stage-cooldown'}:"
+                    f"{run_id}:{stage_index}:{doc.uid}")
+                battle_reservation_token = uuid.uuid4().hex
+                try:
+                    reserved = await self.db.reserve_action_reservation(
+                        battle_reservation_key, battle_reservation_token, now,
+                        ex_mod.BATTLE_LEASE_SECONDS)
+                except BaseException:
+                    await self.db.release_action_reservation(
+                        battle_reservation_key, battle_reservation_token)
+                    raise
+                if not reserved:
+                    reservation_busy = True
+                elif is_boss:
+                    campaign = ex_mod.CAMPAIGN_BY_STAR.get(star_id) or {}
+                    battle_event_key = (
+                        f"other_shore_expedition:boss-event:{campaign.get('id') or star_id}")
+                    battle_event_token = uuid.uuid4().hex
+                    try:
+                        event_reserved = await self.db.reserve_action_reservation(
+                            battle_event_key, battle_event_token, now,
+                            ex_mod.BATTLE_LEASE_SECONDS)
+                    except BaseException:
+                        await self.db.release_action_reservation(
+                            battle_reservation_key, battle_reservation_token)
+                        raise
+                    if not event_reserved:
+                        await self.db.release_action_reservation(
+                            battle_reservation_key, battle_reservation_token)
+                        reservation_busy = True
+        lease_state = {"keep_cooldown": False}
+        try:
+          async with AsyncExitStack() as locks:
+            if battle_reservation_key and not reservation_busy:
+                async def release_battle_reservations():
+                    if not lease_state["keep_cooldown"]:
+                        await self.db.release_action_reservation(
+                            battle_reservation_key, battle_reservation_token)
+                    if battle_event_key:
+                        await self.db.release_action_reservation(
+                            battle_event_key, battle_event_token)
+                locks.push_async_callback(release_battle_reservations)
+            for uid in sorted(locked):
+                await locks.enter_async_context(self._pl_lock(uid))
+            async with self._other_shore_lock:
+                async with self.db.transaction():
+                    raw = await self.db.get_player(str(doc.uid))
+                    if not raw:
+                        yield event.plain_result("玩家存档不存在。")
+                        return
+                    doc = PlayerDoc(**raw)
+                    world = await self.db.get_other_shore() or await self._osw_ensure()
+                    if not self._osw_shared_resident(world, doc):
+                        yield event.plain_result(self._osw_resident_error(doc))
+                        return
+                    previous = ex_mod.shared_operation_result(world, str(doc.uid), operation_id)
+                    if previous is not None:
+                        msg = previous[1]
+                    else:
+                        found = ex_mod.shared_run_view(world, doc)
+                        if found and found[1].get("status") == "downed":
+                            msg = "道躯处于濒危状态，请等待同星修士 #救援彼岸修士，或 #彼岸强撤。"
+                        elif found and found[1].get("status") == "waiting_boss":
+                            star, run = found
+                            if reservation_busy or not battle_reservation_key or not battle_event_key:
+                                msg = "区域首领正在交战或调息，请稍后再试。"
+                                found = None
+                            if found is None:
+                                pass
+                            else:
+                                try:
+                                    async with self.db.transaction():
+                                        player_raw = await self.db.get_player(str(doc.uid))
+                                        if not player_raw:
+                                            raise ValueError("玩家存档不存在。")
+                                        doc = PlayerDoc(**player_raw)
+                                        world = await self.db.get_other_shore() or {}
+                                        if not self._osw_shared_resident(world, doc):
+                                            raise ValueError(self._osw_resident_error(doc))
+                                        found = ex_mod.shared_run_view(world, doc)
+                                        if not found or found[1].get("status") != "waiting_boss":
+                                            raise ValueError("彼岸远征阶段已经变化，请重新查看状态。")
+                                        star, run = found
+                                        campaign = ex_mod.CAMPAIGN_BY_STAR[star]
+                                        boss = campaign["boss"]
+                                        shared_boss = ex_mod.ensure_shared_state(world)["campaigns"][star]["boss"]
+                                        permitted, why = ex_mod.reserve_battle(
+                                            world, doc, now,
+                                            reservation_token=battle_event_token)
+                                        if not permitted:
+                                            raise ValueError(why)
+                                        if shared_boss.get("defeated"):
+                                            raise ValueError("区域首领已被镇压，重发命令同步战役完成状态。")
+                                        won, damage, hp_after, _log = self._tw_fight_campaign_boss(
+                                            doc, boss,
+                                            int(shared_boss.get("hp", boss["hp"]) or boss["hp"]),
+                                            star)
+                                        settled_at = time.time()
+                                        doc.ext["hp"] = hp_after
+                                        waiting_docs = [doc]
+                                        for uid in sorted(locked - {str(doc.uid)}):
+                                            player_raw = await self.db.get_player(uid)
+                                            if player_raw:
+                                                waiting_docs.append(PlayerDoc(**player_raw))
+                                        ok, msg, _dealt, defeated, completed_ids = ex_mod.apply_shared_boss_hit(
+                                            world, doc, settled_at, damage, won, waiting_docs,
+                                            operation_id=operation_id,
+                                            reservation_token=battle_event_token)
+                                        if not ex_mod.finalize_battle_reservation(
+                                                world, doc, settled_at, battle_event_token, settled=ok):
+                                            raise RuntimeError("彼岸首领战斗预留已失去所有权")
+                                        if defeated:
+                                            completed = set(completed_ids)
+                                            completed.update(
+                                                str(uid) for uid, shared_run in
+                                                ex_mod.ensure_shared_state(world)["runs"].items()
+                                                if shared_run.get("star_id") == star and (
+                                                    shared_run.get("status") == "evac_ready" or
+                                                    (shared_run.get("status") == "downed" and
+                                                     (shared_run.get("downed") or {}).get("resume_status")
+                                                     == "evac_ready")))
+                                            by_uid = {str(row.uid): row for row in waiting_docs}
+                                            for uid in sorted(completed & locked):
+                                                recipient = by_uid.get(uid)
+                                                if recipient is None:
+                                                    player_raw = await self.db.get_player(uid)
+                                                    recipient = PlayerDoc(**player_raw) if player_raw else None
+                                                if recipient:
+                                                    ex_mod.sync_player_shared_run(world, recipient, settled_at)
+                                                    by_uid[uid] = recipient
+                                        if not await self.db.finalize_action_reservation_with_players(
+                                                battle_reservation_key, battle_reservation_token,
+                                                settled_at + ex_mod.BATTLE_COOLDOWN_SECONDS,
+                                                [row.model_dump() for row in waiting_docs
+                                                 if str(row.uid) == str(doc.uid) or
+                                                 (defeated and str(row.uid) in completed & locked)],
+                                                extra_writes=lambda db: db.save_other_shore(world),
+                                                reservations=[(battle_event_key, battle_event_token, 0.0)],
+                                                cooldown_token=battle_reservation_token,
+                                                valid_at=settled_at):
+                                            raise RuntimeError("彼岸首领跨进程冷却预留已失去所有权")
+                                        lease_state["pending_commit"] = True
+                                except ValueError as exc:
+                                    msg = str(exc)
+                                except BaseException:
+                                    raise
+                        elif found:
+                            star, run = found
+                            tier = ex_mod.battle_tier_of({"runs": {star: found[1]}}, star)
+                            if tier is None:
+                                ok, msg = ex_mod.advance(
+                                    doc, now, random.Random(f"{doc.uid}:exp:{int(now)}"),
+                                    world=world, operation_id=operation_id,
+                                    expected_stage_index=int(run.get("stage_index", 0) or 0))
+                            else:
+                                if reservation_busy or not battle_reservation_key:
+                                    ok, msg = False, "区域战斗尚在调息，请稍后再试。"
+                                    tier = None
+                            if tier is not None:
+                                permitted, why = ex_mod.reserve_battle(
+                                    world, doc, now,
+                                    reservation_token=battle_reservation_token)
+                                if not permitted:
+                                    ok, msg = False, why
+                                else:
+                                    try:
+                                        def battle_cb(tier_row):
+                                            won, hp_after, _hp_max = self._tw_fight_enemy(
+                                                doc, tier_row, self._hp_pair(doc)[0])
+                                            doc.ext["hp"] = hp_after
+                                            return won, hp_after
+                                        settled_at = time.time()
+                                        ok, msg = ex_mod.advance(
+                                            doc, settled_at, random.Random(f"{doc.uid}:exp:{int(now)}"),
+                                            battle_cb=battle_cb, world=world, operation_id=operation_id,
+                                            expected_stage_index=int(run.get("stage_index", 0) or 0),
+                                            reservation_token=battle_reservation_token,
+                                            battle_cooldown_until=settled_at + ex_mod.BATTLE_COOLDOWN_SECONDS)
+                                        if not ex_mod.finalize_battle_reservation(
+                                                world, doc, settled_at, battle_reservation_token, settled=ok):
+                                            raise RuntimeError("彼岸阶段战斗预留已失去所有权")
+                                        if not await self.db.finalize_action_reservation_with_players(
+                                                battle_reservation_key, battle_reservation_token,
+                                                (settled_at + ex_mod.BATTLE_COOLDOWN_SECONDS if ok else 0.0),
+                                                [doc.model_dump()],
+                                                extra_writes=lambda db: db.save_other_shore(world),
+                                                cooldown_token=battle_reservation_token,
+                                                valid_at=settled_at):
+                                            raise RuntimeError("彼岸阶段跨进程冷却预留已失去所有权")
+                                        if ok:
+                                            lease_state["pending_commit"] = True
+                                        else:
+                                            await self.db.release_action_reservation(
+                                                battle_reservation_key, battle_reservation_token)
+                                    except BaseException:
+                                        ex_mod.finalize_battle_reservation(
+                                            world, doc, now, battle_reservation_token, settled=False)
+                                        raise
+                            if ok and tier is None:
+                                await self.db.save_player(doc.model_dump())
+                                await self.db.save_other_shore(world)
+            lease_state["keep_cooldown"] = bool(lease_state.get("pending_commit"))
+        except BaseException:
+            if battle_reservation_key and not lease_state["keep_cooldown"]:
+                await self.db.release_action_reservation(
+                    battle_reservation_key, battle_reservation_token)
+            if battle_event_key:
+                await self.db.release_action_reservation(battle_event_key, battle_event_token)
+            raise
         yield event.plain_result(msg)
 
     @filter.command(CMD_EXP_CAMP, "建设前线营地（每轮远征限一次）", alias={CMD_EXP_CAMP_ALIAS})
@@ -19429,12 +24069,28 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import other_shore_expedition as ex_mod
-        ok, msg = ex_mod.build_camp(doc, None)
-        if ok:
-            await self.db.save_player(doc.model_dump())
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                ok, msg = ex_mod.build_camp(
+                    doc, None, world,
+                    operation_id=_event_operation_id(event, f"camp:{doc.uid}"), now=time.time(),
+                    player_position=self._osw_player_position(doc, world))
+                if ok:
+                    await self.db.save_other_shore(world)
+                    await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
     @filter.command(CMD_EXP_PANEL, "彼岸行囊/区域战役面板")
+    @_serialized_player_command
     async def handle_exp_panel(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19442,8 +24098,26 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
-        yield event.plain_result(ex_mod.panel(doc))
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                ex_mod.sync_player_shared_run(world, doc, time.time())
+                text = ex_mod.panel(doc, world)
+                await self.db.save_player(doc.model_dump())
+                await self.db.save_other_shore(world)
+        yield event.plain_result(text)
 
     @filter.command(CMD_EXP_DEPOSIT, "存放彼岸战利品（营地封存）")
     @_serialized_player_command
@@ -19454,10 +24128,30 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
-        ok, msg = ex_mod.deposit(doc)
-        if ok:
-            await self.db.save_player(doc.model_dump())
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                operation_id = _event_operation_id(event, f"deposit:{doc.uid}")
+                replay = ex_mod.operation_receipt(world, operation_id, doc.uid)
+                if replay:
+                    ok, msg = True, replay["message"]
+                else:
+                    ok, msg = ex_mod.deposit(doc, world, now=time.time(), operation_id=operation_id)
+                if ok:
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_other_shore(world)
         yield event.plain_result(msg)
 
     @filter.command(CMD_EXP_EVAC, "彼岸撤离（营地韧性护航，物资无损）")
@@ -19469,10 +24163,31 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
-        ok, msg = ex_mod.evacuate(doc, forced=False)
-        if ok:
-            await self.db.save_player(doc.model_dump())
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                operation_id = _event_operation_id(event, f"evacuate:{doc.uid}")
+                replay = ex_mod.operation_receipt(world, operation_id, doc.uid)
+                if replay:
+                    ok, msg = True, replay["message"]
+                else:
+                    ok, msg = ex_mod.evacuate(doc, forced=False, world=world, now=time.time(),
+                                              operation_id=operation_id)
+                if ok:
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_other_shore(world)
         yield event.plain_result(msg)
 
     @filter.command(CMD_EXP_FORCE, "彼岸强撤（物资损失 30%）", alias={CMD_EXP_FORCE_ALIAS})
@@ -19484,10 +24199,31 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
-        ok, msg = ex_mod.evacuate(doc, forced=True)
-        if ok:
-            await self.db.save_player(doc.model_dump())
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                operation_id = _event_operation_id(event, f"evacuate:{doc.uid}")
+                replay = ex_mod.operation_receipt(world, operation_id, doc.uid)
+                if replay:
+                    ok, msg = True, replay["message"]
+                else:
+                    ok, msg = ex_mod.evacuate(doc, forced=True, world=world, now=time.time(),
+                                              operation_id=operation_id)
+                if ok:
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_other_shore(world)
         yield event.plain_result(msg)
 
     @filter.command(CMD_EXP_CLAIM, "领取彼岸远征战果")
@@ -19499,14 +24235,124 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         from .core import other_shore_expedition as ex_mod
-        ok, msg, items, _era, keys = ex_mod.claim(doc)
-        if ok:
+        now = time.time()
+        msg = "没有待领取的远征战果。"
+        async with self._other_shore_lock:
             async with self.db.transaction():
-                await self.db.save_player(doc.model_dump())
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                if not self._osw_is_resident(doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                operation_id = _event_operation_id(event, f"claim:{doc.uid}")
+                plan = ex_mod.allocate_claim_rewards(world, doc, now, operation_id)
+                if plan:
+                    msg = str(plan["message"])
+                if plan and not plan["replayed"]:
+                    await self.db.add_items(str(doc.uid), plan["inventory"])
+                    await self.db.save_player(doc.model_dump())
+                await self.db.save_other_shore(world)
         yield event.plain_result(msg)
 
     # ---- 秦门兵字秘传承（原版 bingziLegacy） ----
+
+    @filter.command(CMD_EXP_RECOVER, "追回本人同星未过期的遗失行囊")
+    @_serialized_player_command
+    async def handle_exp_recover(self, event: AstrMessageEvent, cache_id: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        from .core import other_shore_expedition as ex_mod
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                world = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(world, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                operation = _event_operation_id(event, f"recover:{doc.uid}")
+                ok, msg = ex_mod.recover_lost_cache(
+                    world, doc, time.time(), operation, str(cache_id or "").strip())
+                if ok:
+                    await self.db.save_player(doc.model_dump())
+                await self.db.save_other_shore(world)
+        yield event.plain_result(msg)
+
+    @filter.command(CMD_EXP_RESCUE, "同星救援濒危修士（不恢复气血）")
+    async def handle_exp_rescue(self, event: AstrMessageEvent, target: str = ""):
+        if not self._allowed(event):
+            return
+        from .core import other_shore_expedition as ex_mod
+        uid = str(event.get_sender_id())
+        sender_raw = await self.db.get_player(uid)
+        if not sender_raw:
+            yield event.plain_result("玩家存档不存在。")
+            return
+        sender_doc = PlayerDoc(**sender_raw)
+        if not self._osw_is_resident(sender_doc):
+            yield event.plain_result(self._osw_resident_error(sender_doc))
+            return
+        target_uid = self._at_target(event) or str(target or "").strip()
+        if not target_uid:
+            async with self._other_shore_lock:
+                world = await self._osw_ensure()
+                raw = await self.db.get_player(uid)
+                if raw:
+                    position = self._osw_player_position(PlayerDoc(**raw), world)
+                    entries = (ex_mod.ensure_shared_state(world).get("downed") or {}).get(position) or {}
+                    target_uid = next((str(value) for value in entries if str(value) != uid), "")
+        if not target_uid:
+            yield event.plain_result("当前没有同星求援；可发送 #救援彼岸修士 @道友 指定目标。")
+            return
+        msg = "同星求援信号已经消散。"
+        async with AsyncExitStack() as locks:
+            for player_uid in sorted({uid, target_uid}):
+                await locks.enter_async_context(self._pl_lock(player_uid))
+            doc, err = await self._require_player(event)
+            if err:
+                msg = err
+            else:
+                async with self._other_shore_lock:
+                    async with self.db.transaction():
+                        sender_raw = await self.db.get_player(uid)
+                        target_raw = await self.db.get_player(target_uid)
+                        if sender_raw and target_raw:
+                            doc, target_doc = PlayerDoc(**sender_raw), PlayerDoc(**target_raw)
+                            if not self._osw_is_resident(doc):
+                                msg = self._osw_resident_error(doc)
+                            else:
+                                world = await self.db.get_other_shore() or await self._osw_ensure()
+                                if not self._osw_shared_resident(world, doc):
+                                    msg = self._osw_resident_error(doc)
+                                else:
+                                    operation = _event_operation_id(event, f"rescue:{uid}:{target_uid}")
+                                    ok, msg = ex_mod.rescue(world, doc, target_doc, time.time(), operation)
+                                    if ok:
+                                        await self.db.save_player(doc.model_dump())
+                                        await self.db.save_player(target_doc.model_dump())
+                                        await self.db.save_other_shore(world)
+        yield event.plain_result(msg)
 
     @filter.command(CMD_BZ_INFO, "秦门兵图：兵字秘事件详情/进度")
     async def handle_bz_info(self, event: AstrMessageEvent):
@@ -20133,12 +24979,13 @@ class ZhutianPlugin(Star):
         stats = self._stats(doc)
         hp_cur, hp_max = self._hp_pair(doc)
         me = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
-                           hp_cur, stats.bao, self.item_index.get)
+                           hp_cur, stats.bao, self.item_index.get,
+                           skill_tables=self._battle_skill_tables())
         foe = Fighter(name=tier["name"], atk=max(1, int(tier["atk"])),
                       defense=max(1, int(tier["def"])), hp=max(1, int(enemy["hp"])),
                       hp_max=max(1, int(tier["hp"])), bao=0.10, speed=1150)
         rng = random.Random(f"{doc.uid}:twf:{int(now)}")
-        result = run_1v1([me], [foe], rng)
+        result = run_1v1(me, foe, rng)
         won = result.winner == 0
         ok, msg, _mats = tw_mod.battle_outcome(doc, won, rng, now)
         hp_after = max(0, min(hp_max, int(result.a_hp) if won else 1))
@@ -20173,32 +25020,88 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._osw_ensure()
-        await self._osw_save(state)
-        yield event.plain_result("【沧澜界·离开】已离开沧澜界，世界状态已写回。")
+        from .core import other_shore_expedition as expedition_mod
+        async with self._pl_lock(str(doc.uid)):
+            async with self._other_shore_lock:
+                async with self.db.transaction():
+                    state = await self._osw_ensure()
+                    raw = await self.db.get_player(str(doc.uid))
+                    if not raw:
+                        yield event.plain_result("玩家存档不存在。")
+                        return
+                    doc = PlayerDoc(**raw)
+                    state = await self._osw_ensure()
+                    if not self._osw_shared_resident(state, doc):
+                        yield event.plain_result(self._osw_resident_error(doc))
+                        return
+                    now = time.time()
+                    expedition_mod.sync_run_projection_for_all(
+                        state, await self.db.all_players(), now)
+                    current_raw = await self.db.get_player(str(doc.uid))
+                    if not current_raw:
+                        yield event.plain_result("玩家存档不存在。")
+                        return
+                    doc = PlayerDoc(**current_raw)
+                    ok, message, departure = expedition_mod.leave_other_shore(
+                        state, doc, now)
+                    if not ok:
+                        yield event.plain_result(message)
+                        return
+                    doc.ext["other_shore_last_departure"] = departure
+                    residents = state.get("residents")
+                    if isinstance(residents, dict):
+                        resident = residents.get(str(doc.uid))
+                        session = doc.ext.get("other_shore_session")
+                        session_id = str(session.get("session_id") or "") if isinstance(session, Mapping) else ""
+                        if (isinstance(resident, Mapping) and isinstance(session, Mapping)
+                                and session_id
+                                and str(resident.get("session_id") or "") == session_id):
+                            residents.pop(str(doc.uid), None)
+                    await self.db.save_other_shore(state)
+                    await self.db.save_player(doc.model_dump())
+        yield event.plain_result(message)
 
     @filter.command(CMD_OSW_STATUS, "彼岸世界状态")
     async def handle_other_shore_status(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        state = await self._osw_ensure()
-        center = other_shore_world._normalize_coordinate(0, 0)
-        star = other_shore_world.require_star(state, center)
-        center_state = state["states"].get(star["id"], {})
-        lines = [
-            f"【沧澜界状态】中心星「{star.get('name')}」：阶段 {center_state.get('phase')}，探索贡献 {center_state.get('contribution')}",
-            "贡献来源：" + "、".join(f"{name}={v}" for name, v in (center_state.get("contributors") or {}).items()) or "无",
-        ]
-        discovered = [
-            f"{item.get('name')}（{item.get('phase')}）：贡献 {item.get('contribution')}"
-            for item in state.get("stars", [])
-            if item.get("discovered")
-        ]
-        if discovered:
-            lines.append("星辰进度：")
-            lines.extend(discovered)
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
-            yield r
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
+        async with self._other_shore_lock:
+            state = await self._osw_ensure()
+            await self._osw_threat_ensure(state, time.time())
+            position = self._osw_player_position(doc, state)
+            star = other_shore_world.require_star(state, position)
+            center_state = state["states"].get(star["id"], {})
+            heart_cur, heart_cap = ysh_mod.heart_of(doc)
+            tw_st = other_shore_true_world.state_of(doc)
+            lines = [
+                f"【沧澜界状态】当前位置「{star.get('name')}」({position})：阶段 {center_state.get('phase')}，探索贡献 {center_state.get('contribution')}",
+                "贡献来源：" + "、".join(f"{name}={v}" for name, v in (center_state.get("contributors") or {}).items()) or "无",
+                f"心神：{heart_cur}/{heart_cap}｜余程：{int(tw_st.get('mind_remainder', 0) or 0)}"
+                f"｜界压：{int(tw_st.get('pressure', 0) or 0)}",
+            ]
+            discovered = [
+                f"{item.get('name')}（{item.get('phase')}）：贡献 {item.get('contribution')}"
+                for item in state.get("stars", [])
+                if item.get("discovered")
+            ]
+            if discovered:
+                lines.append("星辰进度：")
+                lines.extend(discovered)
+            from .core import other_shore_expedition as expedition_mod
+            expedition_lines = [line for line in expedition_mod.panel(doc, state).splitlines()
+                                if line.startswith("前线营地 ")]
+            if expedition_lines:
+                lines.append("营地防线：")
+                lines.extend(expedition_lines)
+            async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+                yield r
         doc, err = await self._require_player(event)
         if not err and doc:
             # W34 铺开：无参下一步按钮（观测彼岸星图 / 最近星辰，B16）
@@ -20208,6 +25111,9 @@ class ZhutianPlugin(Star):
             ], fallback=f"{CMD_OSW_OBSERVE} / {CMD_OSW_NEAREST}", timeout=600)
             yield self._kb_next(event, "【彼岸世界·下一步】", row,
                                 f"下一步：{CMD_OSW_OBSERVE} / {CMD_OSW_NEAREST}")
+        async with self._other_shore_lock:
+            world = await self._osw_ensure()
+            await self._osw_threat_ensure(world, time.time())
 
     @filter.command(CMD_OSW_COORD, "彼岸坐标")
     async def handle_other_shore_coord(self, event: AstrMessageEvent):
@@ -20245,27 +25151,90 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_OSW_GOTO, "前往星辰")
+    @_serialized_player_command
     async def handle_other_shore_goto(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        state = await self._osw_ensure()
-        explicit_coord = self._osw_explicit_coord(event.message_str, CMD_OSW_GOTO)
-        coord = explicit_coord or self._osw_center()
-        star, star_error = other_shore_world.find_star(state, coord)
-        if star is None:
-            yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
             return
-        try:
-            new_state = other_shore_world.visit_other_shore_star(state, coord)
-        except ValueError as exc:
-            yield event.plain_result(str(exc))
-            return
-        await self._osw_save(new_state)
-        lines = [f"【沧澜界·前往】已前往「{star.get('name')}」，坐标 {coord['q']},{coord['r']}。"]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        text = ""
+        star = None
+        travel = {}
+        heart_need = 0
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                state = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(state, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                explicit_coord = self._osw_explicit_coord(event.message_str, CMD_OSW_GOTO)
+                coord = explicit_coord or self._osw_center()
+                star, star_error = other_shore_world.find_star(state, coord)
+                if star is None:
+                    yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
+                    return
+                origin = self._osw_player_position(doc, state)
+                path = other_shore_world.find_other_shore_shortest_path(state, origin, coord)
+                if not path:
+                    yield event.plain_result("无法锚定前往目标大星的路径。")
+                    return
+                # 原版横渡星海：按境界档位计算心神路程（余程写回），未锚定格耗心神。
+                tw_travel = other_shore_true_world.state_of(doc)
+                realm_name = realm_entry(doc, self.content.table("Level/练气境界")).get("level")
+                try:
+                    travel = other_shore_world.calculate_other_shore_travel(
+                        state, path, {"realm": realm_name},
+                        float(tw_travel.get("mind_remainder", 0) or 0))
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                heart_need = int(ysh_mod.heart_cost(doc, int(travel.get("cost", 0) or 0)) or 0)
+                if heart_need > 0:
+                    heart_cur, heart_max = ysh_mod.heart_of(doc)
+                    if heart_cur < heart_need:
+                        yield event.plain_result(
+                            f"心神不足：需要 {heart_need} 点，当前 {heart_cur}/{heart_max}。")
+                        return
+                new_state = state
+                try:
+                    current_coord = other_shore_world._normalize_coordinate(origin)
+                    for star_id in path[1:]:
+                        new_state = other_shore_world.observe_other_shore_stars(new_state, current_coord, 1)
+                        new_state = other_shore_world.visit_other_shore_star(new_state, star_id)
+                        current_coord = other_shore_world._normalize_coordinate(star_id)
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                if heart_need > 0:
+                    consumed, _cur, _cap = ysh_mod.consume_heart(doc, heart_need)
+                    if not consumed:
+                        yield event.plain_result("心神不足，横渡星海失败。")
+                        return
+                await self._osw_save(new_state)
+                tw_mod = other_shore_true_world.state_of(doc)
+                tw_mod["q"], tw_mod["r"] = int(coord["q"]), int(coord["r"])
+                tw_mod["mind_remainder"] = int(travel.get("remainder", 0) or 0)
+                tw_mod["mind_tier"] = str(travel.get("tier") or "")
+                tw_mod["pressure"] = min(100, max(
+                    0, int(tw_mod.get("pressure", 0) or 0)
+                    + int(travel.get("unanchoredSteps", 0) or 0) * 3))
+                other_shore_true_world.save(doc, tw_mod)
+                await self.db.save_player(doc.model_dump())
+                text = (f"【沧澜界·前往】横渡 {travel.get('totalSteps', 0)} 格抵达「{star.get('name')}」，"
+                        f"其中 {travel.get('unanchoredSteps', 0)} 格未锚定，消耗心神 {heart_need} 点，"
+                        f"坐标 {coord['q']},{coord['r']}。")
+        async for r in self._smart(event, text, "彼岸世界"):
             yield r
 
     @filter.command(CMD_OSW_EXPLORE, "贡献探索")
+    @_serialized_player_command
     async def handle_other_shore_explore(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -20273,7 +25242,9 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._osw_ensure()
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
+            return
         raw = self._osw_remain(event.message_str, CMD_OSW_EXPLORE)
         amount = 1
         if raw.strip():
@@ -20285,17 +25256,42 @@ class ZhutianPlugin(Star):
         if amount <= 0:
             yield event.plain_result("探索贡献必须大于 0。")
             return
-        coord = self._osw_explicit_coord(event.message_str, CMD_OSW_EXPLORE) or self._osw_nearest(state)
-        star, star_error = other_shore_world.find_star(state, coord)
-        if star is None:
-            yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
-            return
-        try:
-            new_state = other_shore_world.contribute_other_shore_exploration(state, coord, doc.uid, amount)
-        except ValueError as exc:
-            yield event.plain_result(str(exc))
-            return
-        await self._osw_save(new_state)
+        explicit_coord = self._osw_explicit_coord(event.message_str, CMD_OSW_EXPLORE)
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                state = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(state, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                coord = explicit_coord or self._osw_nearest(state)
+                star, star_error = other_shore_world.find_star(state, coord)
+                if star is None:
+                    yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
+                    return
+                try:
+                    before_contribution = float(
+                        ((state.get("states") or {}).get(star["id"], {}) or {}).get("contribution", 0) or 0)
+                    new_state = other_shore_world.contribute_other_shore_exploration(
+                        state, coord, doc.uid, amount)
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                after_contribution = float(
+                    ((new_state.get("states") or {}).get(star["id"], {}) or {}).get("contribution", 0) or 0)
+                if after_contribution > before_contribution:
+                    # 原版探索推进按星险累加界压（上限 100）。
+                    tw_explore = other_shore_true_world.state_of(doc)
+                    tw_explore["pressure"] = min(100, max(
+                        0, int(tw_explore.get("pressure", 0) or 0)
+                        + max(1, int(star.get("risk", 1) or 1))))
+                    other_shore_true_world.save(doc, tw_explore)
+                    await self.db.save_player(doc.model_dump())
+                await self.db.save_other_shore(new_state)
         lines = [
             f"【沧澜界·贡献】已贡献探索度 {amount} 至「{star.get('name')}」，当前贡献 {new_state['states'][star['id']].get('contribution')}。",
             "达成「建立道标」阈值后可 #建立道标，完成后可 #完成大星。",
@@ -20304,6 +25300,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_OSW_ANCHOR, "建立道标")
+    @_serialized_player_command
     async def handle_other_shore_anchor(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -20311,23 +25308,45 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._osw_ensure()
-        coord = self._osw_explicit_coord(event.message_str, CMD_OSW_ANCHOR) or self._osw_nearest(state, prefer_visited=True)
-        star, star_error = other_shore_world.find_star(state, coord)
-        if star is None:
-            yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
+        if not self._osw_is_resident(doc):
+            yield event.plain_result(self._osw_resident_error(doc))
             return
-        try:
-            new_state = other_shore_world.anchor_other_shore_star(state, coord)
-        except ValueError as exc:
-            yield event.plain_result(str(exc))
-            return
-        await self._osw_save(new_state)
+        explicit_coord = self._osw_explicit_coord(event.message_str, CMD_OSW_ANCHOR)
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                state = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(state, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                coord = explicit_coord or self._osw_nearest(state, prefer_visited=True)
+                star, star_error = other_shore_world.find_star(state, coord)
+                if star is None:
+                    yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
+                    return
+                try:
+                    before_phase = str(((state.get("states") or {}).get(star["id"], {}) or {}).get("phase") or "")
+                    new_state = other_shore_world.anchor_other_shore_star(state, coord)
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                if before_phase != "anchored":
+                    # 原版建立星锚后界压 -8。
+                    tw_anchor = other_shore_true_world.state_of(doc)
+                    tw_anchor["pressure"] = max(0, int(tw_anchor.get("pressure", 0) or 0) - 8)
+                    other_shore_true_world.save(doc, tw_anchor)
+                    await self.db.save_player(doc.model_dump())
+                await self.db.save_other_shore(new_state)
         lines = [f"【沧澜界·道标】已为「{star.get('name')}」建立道标（需贡献达阈值 {star.get('anchorRequirement')}）。"]
         async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
             yield r
 
     @filter.command(CMD_OSW_CLEAR, "完成大星")
+    @_serialized_player_command
     async def handle_other_shore_clear(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -20335,31 +25354,43 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        state = await self._osw_ensure()
-        coord = self._osw_explicit_coord(event.message_str, CMD_OSW_CLEAR) or self._osw_nearest(state, prefer_visited=False)
-        star, star_error = other_shore_world.find_star(state, coord)
-        if star is None:
-            yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
-            return
-        before_phase = str((state.get("states", {}).get(star["id"], {}) or {}).get("phase") or "")
-        try:
-            new_state = other_shore_world.clear_other_shore_campaign_star(state, coord)
-        except ValueError as exc:
-            yield event.plain_result(str(exc))
-            return
-        await self._osw_save(new_state)
-        lines = [f"【沧澜界·完成】「{star.get('name')}」已完成（{new_state['states'][star['id']].get('phase')}）。"]
-        if before_phase != "cleared":
-            # W7-5a：首次完成大星 → 彼岸炼器材料 + 层解锁进度
-            st_osf = osf.ensure(doc)
-            st_osf["clears"] = int(st_osf.get("clears", 0) or 0) + 1
-            osf.add_materials(st_osf, osf.CLEAR_BUNDLE)
-            await self.db.save_player(doc.model_dump())
-            lines.append("【彼岸战利】炼器材料已入炉库：" +
-                         "、".join(f"{osf.MATERIAL_NAMES[k]}×{v}"
-                                  for k, v in osf.CLEAR_BUNDLE.items()))
-            if st_osf["clears"] == 1:
-                lines.append("【真世界开启】完成首颗大星，可铸【三宝归墟法】等真世界至宝。")
+        lines = []
+        async with self._other_shore_lock:
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    yield event.plain_result("玩家存档不存在。")
+                    return
+                doc = PlayerDoc(**raw)
+                state = await self.db.get_other_shore() or await self._osw_ensure()
+                if not self._osw_shared_resident(state, doc):
+                    yield event.plain_result(self._osw_resident_error(doc))
+                    return
+                coord = (self._osw_explicit_coord(event.message_str, CMD_OSW_CLEAR)
+                         or self._osw_nearest(state, prefer_visited=False))
+                star, star_error = other_shore_world.find_star(state, coord)
+                if star is None:
+                    yield event.plain_result(star_error or "沧澜界坐标无法识别，请使用 q,r 格式。")
+                    return
+                before_phase = str((state.get("states", {}).get(star["id"], {}) or {}).get("phase") or "")
+                try:
+                    new_state = other_shore_world.clear_other_shore_campaign_star(state, coord)
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                await self._osw_save(new_state)
+                lines = [f"【沧澜界·完成】「{star.get('name')}」已完成（{new_state['states'][star['id']].get('phase')}）。"]
+                if before_phase != "cleared":
+                    # W7-5a：首次完成大星 → 彼岸炼器材料 + 层解锁进度
+                    st_osf = osf.ensure(doc)
+                    st_osf["clears"] = int(st_osf.get("clears", 0) or 0) + 1
+                    osf.add_materials(st_osf, osf.CLEAR_BUNDLE)
+                    await self.db.save_player(doc.model_dump())
+                    lines.append("【彼岸战利】炼器材料已入炉库：" +
+                                 "、".join(f"{osf.MATERIAL_NAMES[k]}×{v}"
+                                          for k, v in osf.CLEAR_BUNDLE.items()))
+                    if st_osf["clears"] == 1:
+                        lines.append("【真世界开启】完成首颗大星，可铸【三宝归墟法】等真世界至宝。")
         async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
             yield r
 
@@ -21112,6 +26143,14 @@ class ZhutianPlugin(Star):
         table = self.content.table("item/寻宝列表")
         return table if isinstance(table, dict) else {}
 
+    @filter.regex(r"^#寻宝$")
+    async def handle_hunt_overview(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        from .core import treasure_hunt as th_mod
+        async for r in self._smart(event, th_mod.overview(self._hunt_data()), "全部寻宝地点"):
+            yield r
+
     @filter.regex(r"^#寻宝(挖矿|砍树|种植|钓鱼|特殊)$")
     async def handle_hunt_category(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -21153,7 +26192,9 @@ class ZhutianPlugin(Star):
             yield event.plain_result(msg)
             return
         place = (data.get("treasureMaps") or {}).get(name) or {}
-        gain = th_mod.settle(place, random.Random(f"{doc.uid}:{name}:{int(now)}"))
+        rng = random.Random(f"{doc.uid}:{name}:{int(now)}")
+        gain = th_mod.settle(place, rng)
+        gain, pet_luck = th_mod.apply_pet_luck(doc, gain, rng)
         doc.stones = max(0, int(doc.stones or 0) - cost)
         th_mod.mark(doc, name, now)
         async with self.db.transaction():
@@ -21161,7 +26202,10 @@ class ZhutianPlugin(Star):
             for item, amount in take.items():
                 await self.db.remove_item(doc.uid, item, amount)
             await self.db.add_items(doc.uid, gain)
-        async for r in self._smart(event, th_mod.result_text(name, gain), name):
+        result = th_mod.result_text(name, gain)
+        if pet_luck:
+            result += "\n幸运仙宠触发，寻宝收获翻倍！"
+        async for r in self._smart(event, result, name):
             yield r
 
     @filter.command(CMD_SEARCH, "秘境寻宝")
@@ -21207,12 +26251,7 @@ class ZhutianPlugin(Star):
         from .core.combat.loadout import build_fighter as _build_fighter
         me_fighter = _build_fighter(
             doc, me.name, st.atk, st.defense, hp_cur, st.bao, self.item_index.get,
-            skill_tables={
-                "atk": self.content.table("item/技能组/攻击技能") or [],
-                "def": self.content.table("item/技能组/防御技能") or [],
-                "heal": self.content.table("item/技能组/治疗技能") or [],
-                "boost": self.content.table("item/技能组/灵根增幅技能") or [],
-            },
+            skill_tables=self._battle_skill_tables(),
         )
         me_fighter.hp = hp_cur   # 战斗从当前气血打起
 
@@ -21248,12 +26287,7 @@ class ZhutianPlugin(Star):
             if step:
                 me_fighter = _build_fighter(
                     doc, me.name, st.atk, st.defense, me.hp, st.bao, self.item_index.get,
-                    skill_tables={
-                        "atk": self.content.table("item/技能组/攻击技能") or [],
-                        "def": self.content.table("item/技能组/防御技能") or [],
-                        "heal": self.content.table("item/技能组/治疗技能") or [],
-                        "boost": self.content.table("item/技能组/灵根增幅技能") or [],
-                    },
+                    skill_tables=self._battle_skill_tables(),
                 )
                 me_fighter.hp = me.hp
             sess, me, step_flavor, fled = secret.explore(
@@ -22035,17 +27069,98 @@ class ZhutianPlugin(Star):
             yield r
 
 
+    def _gongfa_data(self, name: str) -> dict | None:
+        """Read current technique pools, including limited/custom source metadata."""
+        wanted = str(name or "").strip()
+        dynamic = getattr(self, "_dynamic_gongfa", {}).get(wanted)
+        if isinstance(dynamic, dict):
+            return dynamic
+        for table_name in ("item/功法列表", "Timelimit/限定功法"):
+            rows = self.content.table(table_name) or []
+            for row in rows if isinstance(rows, list) else []:
+                if isinstance(row, dict) and row.get("name") == wanted and row.get("class") == "功法":
+                    return row
+        row = self.item_index.get(wanted)
+        return row if isinstance(row, dict) and row.get("class") == "功法" else None
+
+    def _gongfa_cultivation_bonus(self, doc: PlayerDoc) -> float:
+        from .core import gongfa_teaching as gt_mod
+        learned = [str(name) for name in doc.ext.get("gongfa") or []]
+        source = {
+            str(row.get("name")): row
+            for table_name in ("item/功法列表", "Timelimit/限定功法")
+            for row in (self.content.table(table_name) or [])
+            if isinstance(row, Mapping) and row.get("name")
+        }
+        registry = {name: self._gongfa_data(name) or source.get(name, {}) for name in learned}
+        return gt_mod.cultivation_bonus(doc, registry)
+
+    async def _sync_dynamic_emperor_sutra(self, doc: PlayerDoc, now: float) -> bool:
+        """Repair and persist source-compatible authored technique metadata."""
+        from .core import gongfa_teaching as gt_mod
+        from .core import ownway as ow_mod
+        async with self.db.calamity_lock:
+            state = await self.db.get_calamity()
+            changed = gt_mod.add_authored_gongfa(doc, state, now)
+            changed = ow_mod.add_authored_battle_skill(doc, state, now) or changed
+            if changed:
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_calamity(state)
+            self._dynamic_gongfa = gt_mod.dynamic_gongfa_index(state)
+            self._dynamic_battle_skills = ow_mod.dynamic_battle_skill_index(state)
+            self._dynamic_battle_skill_rows = ow_mod.dynamic_battle_skill_rows(state)
+            return changed
+
+    async def _sync_all_authored_gongfa(self, world: dict, now: float) -> bool:
+        """Repair legacy owners before a globally unique authored-name check.
+
+        Caller holds calamity_lock so the registry snapshot and its subsequent
+        producer write share one serialized boundary.
+        """
+        from .core import gongfa_teaching as gt_mod
+        from .core import ownway as ow_mod
+        changed = False
+        for raw in await self.db.all_players():
+            doc = PlayerDoc(**raw)
+            changed = gt_mod.add_authored_gongfa(doc, world, now) or changed
+            changed = ow_mod.add_authored_battle_skill(doc, world, now) or changed
+        return changed
+
+    async def _save_ownway_state(self, doc: PlayerDoc, now: float) -> None:
+        from .core import gongfa_teaching as gt_mod
+        async with self.db.calamity_lock:
+            world = await self.db.get_calamity()
+            gt_mod.add_authored_gongfa(doc, world, now)
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+                await self.db.save_calamity(world)
+            self._dynamic_gongfa = gt_mod.dynamic_gongfa_index(world)
+            self._dynamic_battle_skills = ow_mod.dynamic_battle_skill_index(world)
+            self._dynamic_battle_skill_rows = ow_mod.dynamic_battle_skill_rows(world)
+
+    def _gongfa_names(self) -> set[str]:
+        names = set(self.item_index)
+        for table_name in ("item/功法列表", "Timelimit/限定功法"):
+            rows = self.content.table(table_name) or []
+            names.update(str(row.get("name")) for row in rows
+                         if isinstance(row, dict) and row.get("name"))
+        names.update(getattr(self, "_dynamic_gongfa", {}))
+        return names
+
+    def _battle_skill_tables(self) -> dict[str, list[dict]]:
+        return self.content.battle_skill_tables(
+            getattr(self, "_dynamic_battle_skill_rows", []))
+
     def _gongfa_tier(self, name: str) -> tuple[int, str]:
         """功法名 → (层级, 类别)：查功法列表的 type 字段（原版 GONGFA_HIERARCHY 键）。"""
-        row = self.item_index.get(str(name or "").strip()) or {}
+        row = self._gongfa_data(name) or {}
         gtype = str(row.get("type") or row.get("class") or "")
         from .core import gongfa_teaching as gt_mod
         return gt_mod.gongfa_level(gtype), gtype
 
     def _learner_aptitude(self, doc: PlayerDoc) -> str:
-        legacy = doc.ext.get("legacy_source") if isinstance(doc.ext.get("legacy_source"), dict) else {}
-        root = (doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), dict) else None) or legacy.get("灵根") or {}
-        return str(root.get("资质") or "平庸之资")
+        return ac_mod.aptitude_of(doc)
 
     @filter.command(CMD_TEACH_GONGFA, "传授功法@玩家（带功法名单传，不带传全部可授）")
     @_serialized_player_command
@@ -22064,6 +27179,7 @@ class ZhutianPlugin(Star):
         if str(target_uid) == str(teacher.uid):
             yield event.plain_result("不能传授给自己。")
             return
+        await self._sync_dynamic_emperor_sutra(teacher, time.time())
         from .core import gongfa_teaching as gt_mod
         if not gt_mod.can_teach_gongfa(teacher):
             yield event.plain_result("传功需权柄达到 12 档（先提升境界）。")
@@ -22083,6 +27199,8 @@ class ZhutianPlugin(Star):
             yield event.plain_result("对方尚未踏入仙途，无法传授。")
             return
         learner = PlayerDoc(**learner)
+        await self._sync_dynamic_emperor_sutra(learner, time.time())
+        await self._sync_dynamic_emperor_sutra(teacher, time.time())
         learner_known = {str(x) for x in (learner.ext.get("gongfa") or [])}
         known = set(learned) & learner_known
         teachable = [g for g in learned if g not in learner_known]
@@ -22093,14 +27211,23 @@ class ZhutianPlugin(Star):
             return
         results = []
         taught_any = False
+        learner_root = learner.ext.get("linggen") if isinstance(learner.ext.get("linggen"), Mapping) else {}
+        batch_transfer = not bool(arg_names)
         for name in want[:10]:
             tier, gtype = self._gongfa_tier(name)
             apt = self._learner_aptitude(learner)
+            requirement = gt_mod.check_teaching_requirement(
+                name, gtype, apt, target=learner,
+                gongfa_data=self._gongfa_data(name), target_root=learner_root,
+                batch=batch_transfer, purpose="transfer")
+            if not requirement["ok"]:
+                results.append(f"「{name}」：目标不符合传授条件（{requirement['reason']}），未习得。")
+                continue
             rate = gt_mod.teaching_success_rate(tier, apt, gt_mod.learning_chance_multiplier(learner, time.time()))
             costs = gt_mod.teaching_costs(tier, learner)
             state = {"remaining_potential": int(learner.ext.get("potential", 0) or 0),
                      "remaining_spirit": int(learner.stones or 0)}
-            res = gt_mod.reserve_teaching_costs(state, tier, learner)
+            res = gt_mod.reserve_teaching_costs(state, requirement["level"], learner)
             if not res["ok"]:
                 lack = "潜力" if res["reason"] == "potential" else "灵石"
                 results.append(f"「{name}」：学员{lack}不足（需潜力 {costs['potential']:,}、灵石 {costs['spirit']:,}），未习得。")
@@ -22444,6 +27571,13 @@ class ZhutianPlugin(Star):
                 f"查无此配方或暂未开放：「{pill_name}」。发「{CMD_RECIPES}」查看。"
             )
             return
+        required_inheritance = str(recipe.get("传承要求") or "")
+        inheritance_known = (xt_mod.has_xutian_inheritance(doc)
+                             if required_inheritance == "虚天之主传承"
+                             else bool(doc.ext.get(required_inheritance)))
+        if required_inheritance and not inheritance_known:
+            yield event.plain_result(f"你尚未获得【{required_inheritance}】，无法理解{pill_name}的丹方。")
+            return
         qty = max(1, min(int(qty or 1), 10))
         alchemy_exp = int(doc.ext.get("alchemy_exp", 0))
         lv = alchemy.level_of(alchemy_exp)
@@ -22474,6 +27608,13 @@ class ZhutianPlugin(Star):
         failed = qty - made
         d = doc.model_copy(deep=True)
         d.ext["alchemy_exp"] = new_exp
+        # 原版 zhizuo_dan：万道神炉「万道开炉」待用 → 本炉丹药产出 ×2/×3（一次性）
+        furnace_mult = 1
+        if not any(recipe.get(k) for k in ("唯一", "全服唯一", "任务物品", "固定唯一奖励")):
+            pending = xt_mod.consume_furnace_pending(d, "alchemy", time.time())
+            if pending and int(pending.get("multiplier", 1) or 1) > 1:
+                furnace_mult = int(pending["multiplier"])
+                buckets = {name: n * furnace_mult for name, n in buckets.items()}
         gain: dict[str, int] = {}
         parts: list[str] = []
         if "" in buckets:  # 特殊丹直接产出
@@ -22507,6 +27648,8 @@ class ZhutianPlugin(Star):
                        "丹炉尽力运转，但仍有炉次炸炉" if made == 0 else
                        f"丹炉结算完成（成功 {made} 炉、失败 {failed} 炉）")
         text = f"{result_text}：{'、'.join(parts) if parts else '本次无丹药产出'}。"
+        if furnace_mult > 1:
+            text += f"\n【万道神炉】万道炉火共鸣，本炉丹药产出提升至 {furnace_mult} 倍。"
         yield event.plain_result(f"{text}\n累计经验 {new_exp}{lv_note}{occ_note}")
 
     @filter.command(CMD_ALCHEMY_LV, "炼丹等级")
@@ -22965,39 +28108,306 @@ class ZhutianPlugin(Star):
                 lines.append(f"副职：{f['职业名']}（{int(f.get('职业等级', 1))} 级）")
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
-    def _timed_action_start(self, doc: PlayerDoc, action: str, minutes: int,
-                            period: int, cycles: int) -> tuple[bool, str, PlayerDoc]:
+    def _timed_action_start(self, doc: PlayerDoc, action: str, minutes: int, period: int, cycles: int) -> tuple[bool, str, PlayerDoc]:
         """采集类定时动作（对齐原版 plant/mine：周期档钳制 + state 机）。"""
-        if doc.state != "空闲":
-            return False, f"道友正在「{doc.state}」中，无法分心。", doc
+        if doc.state != '空闲':
+            return (False, f'道友正在「{doc.state}」中，无法分心。', doc)
         t = max(period, min(int(minutes), period * cycles))
         d = doc.model_copy(deep=True)
         d.state = action
         d.state_start = time.time()
         time_multiplier = timed_action_mod.multiplier(d, d.state_start)
-        d.ext["action_minutes"] = t
-        d.ext["action_time_multiplier"] = time_multiplier
-        timing = (f"预计实时时长 {math.ceil(t * time_multiplier)} 分钟" if time_multiplier < 1
-                  else f"{t}分钟")
-        return True, f"现在开始{action}{t}分钟（{timing}），完成后发对应「#结束{action[:2]}」结算。", d
+        d.ext['action_minutes'] = t
+        d.ext['action_time_multiplier'] = time_multiplier
+        d.ext['action_ends_at'] = d.state_start + t * time_multiplier * 60
+        timing = f'预计实时时长 {math.ceil(t * time_multiplier)} 分钟' if time_multiplier < 1 else f'{t}分钟'
+        return (True, f'现在开始{action}{t}分钟（{timing}），完成后发对应「#结束{action[:2]}」结算。', d)
 
     def _timed_action_end(self, doc: PlayerDoc, action: str, period: int, cycles: int) -> tuple[bool, int, PlayerDoc]:
         """结算采集时长：实际分钟按周期向下取整，不足一个周期 0 收益。"""
         if doc.state != action:
-            return False, 0, doc
+            return (False, 0, doc)
         cap = period * cycles
         now = time.time()
-        credited = timed_action_mod.credited_minutes(
-            doc.state_start, now, doc.ext.get("action_time_multiplier", 1.0))
-        planned = doc.ext.get("action_minutes")
+        credited = timed_action_mod.credited_minutes(doc.state_start, now, doc.ext.get('action_time_multiplier', 1.0))
+        planned = doc.ext.get('action_minutes')
         counted = min(float(credited), float(planned) if planned else float(cap), float(cap))
         floored = int(counted // period) * period
         d = doc.model_copy(deep=True)
-        d.state = "空闲"
+        d.state = '空闲'
         d.state_start = 0.0
-        d.ext.pop("action_minutes", None)
-        d.ext.pop("action_time_multiplier", None)
-        return True, floored, d
+        d.ext.pop('action_minutes', None)
+        d.ext.pop('action_time_multiplier', None)
+        d.ext.pop('action_ends_at', None)
+        return (True, floored, d)
+
+    def _occupation_deadline(self, doc: PlayerDoc) -> float | None:
+        explicit = doc.ext.get('action_ends_at')
+        if explicit:
+            try:
+                return float(explicit)
+            except (TypeError, ValueError):
+                return None
+        spec = self._OCCUPATION_STATES.get(str(doc.state or ''))
+        if not spec:
+            return None
+        _action, _job, kind = spec
+        period, cycles = (occupation.plant_period(), occupation.plant_cycles()) if kind == 'plant' else (occupation.mine_period(), occupation.mine_cycles()) if kind == 'mine' else (15, 48) if kind == 'hunt' else (15, 480)
+        planned = doc.ext.get('action_minutes')
+        if planned is None:
+            return None
+        try:
+            minutes = max(period, min(int(planned), period * cycles))
+            multiplier = float(doc.ext.get('action_time_multiplier', 1.0) or 1.0)
+            started = float(doc.state_start or 0)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if started <= 0 or multiplier <= 0:
+            return None
+        return started + minutes * multiplier * 60
+
+    def _settle_plant_action(self, doc: PlayerDoc) -> tuple[PlayerDoc | None, dict[str, int], list[str]]:
+        ok, minutes, settled = self._timed_action_end(doc, '采药中', occupation.plant_period(), occupation.plant_cycles())
+        if not ok:
+            return (None, {}, [])
+        realm_id = max(0, doc.realm_index) + 1
+        level, exp_now = self._ensure_occ(doc)
+        herbs, exp = occupation.plant_yield(minutes, level, realm_id, random.Random(f'{doc.uid}:plant:{time.time()}'))
+        bonus = mingge.bonus(doc, '采药加成')
+        if bonus > 0:
+            herbs = {name: max(1, int(qty * (1.0 + bonus))) for name, qty in herbs.items()}
+        new_level, new_exp = occupation.add_exp(level, exp_now, exp, self.occ_exp_table)
+        settled.ext['occupation_level'], settled.ext['occupation_exp'] = (new_level, new_exp)
+        lines = [f'采药归来（{minutes} 分钟）：获得职业经验 {exp}' + (f'，升到 {new_level} 级！' if new_level > level else '')]
+        if herbs:
+            lines.extend((f'· {qty}×{name}' for name, qty in herbs.items()))
+        else:
+            lines.append('· 产出不足一株，草药散于风中')
+        return (settled, herbs, lines)
+
+    def _settle_mine_action(self, doc: PlayerDoc) -> tuple[PlayerDoc | None, dict[str, int], list[str]]:
+        ok, minutes, settled = self._timed_action_end(doc, '采矿中', occupation.mine_period(), occupation.mine_cycles())
+        if not ok:
+            return (None, {}, [])
+        level, exp_now = self._ensure_occ(doc)
+        materials, exp = occupation.mine_yield_full(minutes, level, self.occ_exp_table, random.Random(f'{doc.uid}:mine:{time.time()}'))
+        bonus = mingge.bonus(doc, '采矿加成')
+        if bonus > 0:
+            materials = {name: max(1, int(qty * (1.0 + bonus))) for name, qty in materials.items()}
+        new_level, new_exp = occupation.add_exp(level, exp_now, exp, self.occ_exp_table)
+        settled.ext['occupation_level'], settled.ext['occupation_exp'] = (new_level, new_exp)
+        lines = [f'采矿归来（{minutes} 分钟）：获得职业经验 {exp}' + (f'，升到 {new_level} 级！' if new_level > level else '')]
+        if materials:
+            lines.extend((f'· {qty}×{name}' for name, qty in materials.items()))
+        else:
+            lines.append('· 产出不足以装满一筐')
+        return (settled, materials, lines)
+
+    def _settle_source_action(self, doc: PlayerDoc, action_name: str, job: str, kind: str) -> tuple[PlayerDoc | None, dict[str, int], list[str]]:
+        period, cycles = (15, 48) if kind == 'hunt' else (15, 480)
+        ok, minutes, settled = self._timed_action_end(doc, f'{action_name}中', period, cycles)
+        if not ok:
+            return (None, {}, [])
+        level, old_exp = self._ensure_occ(doc)
+        rng = random.Random(f'{doc.uid}:{kind}:{int(time.time())}')
+        if kind == 'hunt':
+            items, exp = (occupation.hunt_yield(minutes, level, rng), minutes * 100)
+        elif kind == 'source':
+            items, exp = (occupation.source_yield(doc, minutes, level, self.occ_exp_table, rng), minutes * 100)
+        elif kind == 'earth_qi':
+            items, exp = (occupation.earth_qi_yield(doc, minutes, level, self.occ_exp_table), minutes * 100)
+        elif kind == 'vein':
+            items, exp = (occupation.vein_yield(doc, minutes, level, self.occ_exp_table, rng), minutes * 100)
+        else:
+            return (None, {}, [])
+        new_level, new_exp = occupation.add_exp(level, old_exp, exp, self.occ_exp_table)
+        settled.ext['occupation_level'], settled.ext['occupation_exp'] = (new_level, new_exp)
+        lines = [f'【{action_name}归来】{minutes} 分钟｜{job}职业经验 +{exp}']
+        lines.extend((f'· {name} ×{qty}' for name, qty in items.items()))
+        if not items:
+            lines.append('· 本次时长未达到产出周期，未获得物品。')
+        return (settled, items, lines)
+
+    _OCCUPATION_STATES = {'采药中': ('采药', '采药师', 'plant'), '采矿中': ('采矿', '采矿师', 'mine'), '狩猎中': ('狩猎', '猎户', 'hunt'), '寻源中': ('寻源', '源师', 'source'), '地脉引气中': ('地脉引气', '源地师', 'earth_qi'), '寻脉定源中': ('寻脉定源', '源天师', 'vein')}
+
+    def _settle_occupation_action(self, doc: PlayerDoc) -> tuple[PlayerDoc | None, dict[str, int], list[str]]:
+        state = str(doc.state or '')
+        if state == '采药中':
+            return self._settle_plant_action(doc)
+        if state == '采矿中':
+            return self._settle_mine_action(doc)
+        spec = self._OCCUPATION_STATES.get(state)
+        if not spec:
+            return (None, {}, [])
+        return self._settle_source_action(doc, *spec)
+
+    async def _source_task_start(self, event: AstrMessageEvent, action: str, job: str, requested: str='', *, period: int=15, max_minutes: int=7200, minimum: int=30):
+        action_name = action.removeprefix('#')
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if str(doc.ext.get('occupation') or '') != job:
+            if action == CMD_HUNT:
+                d = doc.model_copy(deep=True)
+                d.stones = max(0, int(d.stones) - 2000)
+                await self.db.save_player(d.model_dump())
+                yield event.plain_result('你的狩猎许可证呢？盗猎是吧？罚款2000灵石。')
+                return
+            yield event.plain_result(f'「{action_name}」需转职为{job}。')
+            return
+        message = self._msg_of(event).strip()
+        raw = message[len(action):].strip() if message.startswith(action) else (requested or '').strip()
+        digits = ''.join((ch for ch in raw if ch.isdigit()))
+        minutes = int(digits) if digits else minimum
+        minutes = min(max_minutes, max(minimum, minutes // period * period))
+        ok, text, d = self._timed_action_start(doc, f'{action_name}中', minutes, period, max_minutes // period)
+        if ok:
+            await self.db.save_player(d.model_dump())
+        yield event.plain_result(text)
+
+    async def _source_task_finish(self, event: AstrMessageEvent, action: str, job: str, kind: str):
+        action_name = action.removeprefix('#')
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        response = ''
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            if not latest_raw:
+                response = '玩家档案已变化，请重新操作。'
+            else:
+                latest = PlayerDoc(**latest_raw)
+                settled, items, lines = self._settle_source_action(latest, action_name, job, kind)
+                if settled is None:
+                    response = f'道友并未进行{action_name}。'
+                else:
+                    await self.db.save_player(settled.model_dump())
+                    if items:
+                        await self.db.add_items(latest.uid, items)
+                    response = '\n'.join(lines)
+        yield event.plain_result(response)
+
+    async def _occupation_task_finish(self, event: AstrMessageEvent, action: str) -> str:
+        doc, err = await self._require_player(event)
+        if err:
+            return err
+        response = ''
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            if not latest_raw:
+                response = '玩家档案已变化，请重新操作。'
+            else:
+                fresh = PlayerDoc(**latest_raw)
+                if fresh.state != f'{action}中':
+                    response = f'道友并未{action}。'
+                else:
+                    settled, items, lines = self._settle_occupation_action(fresh)
+                    if settled is None:
+                        response = f'道友并未{action}。'
+                    else:
+                        await self.db.save_player(settled.model_dump())
+                        if items:
+                            await self.db.add_items(fresh.uid, items)
+                        response = '\n'.join(lines)
+        return response
+
+    @filter.command(CMD_HUNT, '狩猎（猎户）')
+    @_serialized_player_command
+    async def handle_hunt(self, event: AstrMessageEvent, minutes: str=''):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, CMD_HUNT, '猎户', minutes, period=30, max_minutes=7200):
+            yield result
+
+    @filter.regex('^#狩猎(\\d+)分?钟?$')
+    @_serialized_player_command
+    async def handle_hunt_attached(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, CMD_HUNT, '猎户', period=30, max_minutes=7200):
+            yield result
+
+    @filter.command(CMD_HUNT_END, '结束狩猎（猎户）')
+    @_serialized_player_command
+    async def handle_hunt_end(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_finish(event, CMD_HUNT[1:], '猎户', 'hunt'):
+            yield result
+
+    @filter.command(CMD_SOURCE, '寻源（源师）')
+    @_serialized_player_command
+    async def handle_source(self, event: AstrMessageEvent, minutes: str=''):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, CMD_SOURCE, '源师', minutes):
+            yield result
+
+    @filter.regex('^#寻源(\\d+)分?钟?$')
+    @_serialized_player_command
+    async def handle_source_attached(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, CMD_SOURCE, '源师'):
+            yield result
+
+    @filter.command(CMD_SOURCE_END, '结束寻源（源师）')
+    @_serialized_player_command
+    async def handle_source_end(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_finish(event, CMD_SOURCE[1:], '源师', 'source'):
+            yield result
+
+    @filter.command('#地脉引气', '地脉引气（源地师）')
+    @_serialized_player_command
+    async def handle_earth_qi(self, event: AstrMessageEvent, minutes: str=''):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, '#地脉引气', '源地师', minutes):
+            yield result
+
+    @filter.regex('^#地脉引气(\\d+)分?钟?$')
+    @_serialized_player_command
+    async def handle_earth_qi_attached(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, '#地脉引气', '源地师'):
+            yield result
+
+    @filter.command('#结束地脉引气', '结束地脉引气（源地师）')
+    @_serialized_player_command
+    async def handle_earth_qi_end(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_finish(event, '地脉引气', '源地师', 'earth_qi'):
+            yield result
+
+    @filter.command('#寻脉定源', '寻脉定源（源天师）')
+    @_serialized_player_command
+    async def handle_vein(self, event: AstrMessageEvent, minutes: str=''):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, '#寻脉定源', '源天师', minutes):
+            yield result
+
+    @filter.regex('^#寻脉定源(\\d+)分?钟?$')
+    @_serialized_player_command
+    async def handle_vein_attached(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_start(event, '#寻脉定源', '源天师'):
+            yield result
+
+    @filter.command('#结束寻脉定源', '结束寻脉定源（源天师）')
+    @_serialized_player_command
+    async def handle_vein_end(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        async for result in self._source_task_finish(event, '寻脉定源', '源天师', 'vein'):
+            yield result
 
     @filter.command(CMD_PLANT, "采药")
     async def handle_plant(self, event: AstrMessageEvent, minutes: str = ""):
@@ -23017,38 +28427,13 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
 
-    @filter.command(CMD_PLANT_END, "结束采药")
+    @filter.command(CMD_PLANT_END, '结束采药')
+    @_serialized_player_command
     async def handle_plant_end(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
-        if err:
-            yield event.plain_result(err)
-            return
-        ok, minutes, d = self._timed_action_end(doc, "采药中", occupation.plant_period(), occupation.plant_cycles())
-        if not ok:
-            yield event.plain_result("道友并未采药。")
-            return
-        realm_id = max(0, doc.realm_index) + 1
-        lv, _ = self._ensure_occ(doc)
-        import random as _random
-        herbs, exp = occupation.plant_yield(minutes, lv, realm_id, _random.Random(f"{doc.uid}:plant:{time.time()}"))
-        herb_b = mingge.bonus(doc, "采药加成")     # 命格·草木通灵（W4-2）
-        if herb_b > 0:
-            herbs = {k: max(1, int(v * (1.0 + herb_b))) for k, v in herbs.items()}
-        nlv, nexp = occupation.add_exp(lv, self._ensure_occ(doc)[1], exp, self.occ_exp_table)
-        d.ext["occupation_level"] = nlv
-        d.ext["occupation_exp"] = nexp
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            if herbs:
-                await self.db.add_items(doc.uid, herbs)
-        lines = [f"采药归来（{minutes} 分钟）：获得职业经验 {exp}" + (f"，升到 {nlv} 级！" if nlv > lv else "")]
-        if herbs:
-            lines += [f"· {n}×{c}" for n, c in herbs.items()]
-        else:
-            lines.append("· 产出不足一株，草药散于风中")
-        async for _r in self._smart(event, "\n".join(lines)):
+        response = await self._occupation_task_finish(event, '采药')
+        async for _r in self._smart(event, response, '采药归来'):
             yield _r
     @filter.command(CMD_DEITY_FORM, "凝聚道宫神祇")
     @_serialized_player_command
@@ -23286,37 +28671,13 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
 
-    @filter.command(CMD_MINE_END, "结束采矿")
+    @filter.command(CMD_MINE_END, '结束采矿')
+    @_serialized_player_command
     async def handle_mine_end(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
-        if err:
-            yield event.plain_result(err)
-            return
-        ok, minutes, d = self._timed_action_end(doc, "采矿中", occupation.mine_period(), occupation.mine_cycles())
-        if not ok:
-            yield event.plain_result("道友并未采矿。")
-            return
-        lv, exp_now = self._ensure_occ(doc)
-        import random as _random
-        mats, exp = occupation.mine_yield_full(minutes, lv, self.occ_exp_table, _random.Random(f"{doc.uid}:mine:{time.time()}"))
-        mine_b = mingge.bonus(doc, "采矿加成")     # 命格·地脉亲和（W4-2）
-        if mine_b > 0:
-            mats = {k: max(1, int(v * (1.0 + mine_b))) for k, v in mats.items()}
-        nlv, nexp = occupation.add_exp(lv, exp_now, exp, self.occ_exp_table)
-        d.ext["occupation_level"] = nlv
-        d.ext["occupation_exp"] = nexp
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            if mats:
-                await self.db.add_items(doc.uid, mats)
-        lines = [f"采矿归来（{minutes} 分钟）：获得职业经验 {exp}" + (f"，升到 {nlv} 级！" if nlv > lv else "")]
-        if mats:
-            lines += [f"· {n}×{c}" for n, c in mats.items()]
-        else:
-            lines.append("· 产出不足以装满一筐")
-        async for _r in self._smart(event, "\n".join(lines)):
+        response = await self._occupation_task_finish(event, '采矿')
+        async for _r in self._smart(event, response, '采矿归来'):
             yield _r
     @filter.command(CMD_MAKE, "制作符箓")
     async def handle_make(self, event: AstrMessageEvent, fu_name: str = "", qty: int = 1):
@@ -23562,7 +28923,7 @@ class ZhutianPlugin(Star):
             f"发「{CMD_SEARCH}」寻宝，「{CMD_FLEE}」撤离。"
         )
 
-    # ---- 锻造炼器 / 比试（M6） ----
+    # ---- 锻造炼器 / 友谊比试（M6） ----
 
     @filter.command(CMD_FORGE_RECIPES, "锻造图纸")
     async def handle_forge_recipes(self, event: AstrMessageEvent):
@@ -23689,7 +29050,7 @@ class ZhutianPlugin(Star):
             + (f"，距 {lv + 1} 级还需 {nxt - exp}" if nxt else "，已臻大成") + "）"
         )
 
-    @filter.command(CMD_BISHI, "比试")
+    @filter.command(CMD_BISHI, "友谊比试")
     async def handle_bishi(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -23702,17 +29063,17 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"格式：{CMD_BISHI} @道友")
             return
         if target_uid == doc.uid:
-            yield event.plain_result("自己跟自己比试，赢了也不光彩。")
+            yield event.plain_result("自己跟自己友谊比试，赢了也不光彩。")
             return
         now = time.time()
         cd = int(self._val("SPAR_COOLDOWN_SECONDS", 60))
         last = float(doc.ext.get("duel_ts") or 0)
         if now - last < cd:
-            yield event.plain_result(f"比试冷却中，{int(cd - (now - last))} 秒后再战。")
+            yield event.plain_result(f"友谊比试冷却中，{int(cd - (now - last))} 秒后再战。")
             return
         raw = await self.db.get_player(target_uid)
         if not raw:
-            yield event.plain_result("对方尚未踏入仙途，无法比试。")
+            yield event.plain_result("对方尚未踏入仙途，无法友谊比试。")
             return
         foe = PlayerDoc(**raw)
 
@@ -23726,7 +29087,7 @@ class ZhutianPlugin(Star):
             battle.Unit(name_b, sb.atk, sb.defense, sb.hp, sb.bao),
             rng,
         )
-        # 比试为友好切磋积分制：无战损，只计分
+        # 友谊比试保留本移植的无战损积分制，不占用原版天地榜挑战命令。
         d1 = doc.model_copy(deep=True)
         d1.ext["duel_ts"] = now
         pts_a = int(d1.ext.get("duel_points", 0))
@@ -23744,14 +29105,14 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d2.model_dump())
 
         result = (
-            f"比试结果：{name_a} 胜！（+3 分）" if winner == 0
-            else f"比试结果：{name_b} 胜！（+3 分）" if winner == 1
-            else "比试结果：势均力敌，平局（各 +1 分）"
+            f"友谊比试结果：{name_a} 胜！（+3 分）" if winner == 0
+            else f"友谊比试结果：{name_b} 胜！（+3 分）" if winner == 1
+            else "友谊比试结果：势均力敌，平局（各 +1 分）"
         )
         shown = log[:6] + [f"…（共 {len(log)} 回合）"] if len(log) > 7 else log
         if self.render_on:
             duel_data = {
-                "title": "比试", "sub": "积分制", "footer": "诸天修仙",
+                "title": "友谊比试", "sub": "积分制", "footer": "诸天修仙",
                 "side_a": {"name": name_a, "atk": sa.atk, "defense": sa.defense, "hp": sa.hp},
                 "side_b": {"name": name_b, "atk": sb.atk, "defense": sb.defense, "hp": sb.hp},
                 "log": shown, "result": result,
@@ -23768,16 +29129,16 @@ class ZhutianPlugin(Star):
             + f" · {name_b} 积分 {d2.ext['duel_points']}"
         )
 
-    @filter.command(CMD_DUEL_RANK, "比试榜")
+    @filter.command(CMD_DUEL_RANK, "友谊比试积分榜", alias={CMD_DUEL_RANK_ALIAS})
     async def handle_duel_rank(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         players = [p for p in await self.db.all_players() if int((p.get("ext") or {}).get("duel_points", 0)) > 0]
         if not players:
-            yield event.plain_result(f"尚无比试记录。发「{CMD_BISHI} @道友」开启战端。")
+            yield event.plain_result(f"尚无友谊比试记录。发「{CMD_BISHI} @道友」开启战端。")
             return
         players.sort(key=lambda p: -int((p.get("ext") or {}).get("duel_points", 0)))
-        lines = ["--- 比试榜 · 积分前十 ---"]
+        lines = ["--- 友谊比试榜 · 积分前十 ---"]
         for i, p in enumerate(players[:10], 1):
             name = p.get("name") or p["uid"][:8] + "…"
             ext = p.get("ext") or {}
@@ -23860,6 +29221,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(f"【宝石·拆下】已从{slot}位拆下「{gem_name}」，回到纳戒。")
 
     @filter.command(CMD_GONGFA_LEARN, "学习功法")
+    @_serialized_player_command
     async def handle_gongfa_learn(self, event: AstrMessageEvent, name: str = ""):
         if not self._allowed(event):
             return
@@ -23868,9 +29230,30 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         name = (name or "").strip()
-        g = self.item_index.get(name)
+        await self._sync_dynamic_emperor_sutra(doc, time.time())
+        g = self._gongfa_data(name)
+        dao_world = dt_mod.world_of(await self.db.get_calamity())
+        g = self._gongfa_data(name)
         if not g or g.get("class") != "功法":
             yield event.plain_result(f"「{name}」不是功法。功法现世于坊市与拍卖行。")
+            return
+        from .core import gongfa_teaching as gt_mod
+        root = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), Mapping) else {}
+        gate = gt_mod.check_teaching_requirement(
+            name, str(g.get("type") or g.get("class") or ""), ac_mod.aptitude_of(doc),
+            target=doc, gongfa_data=g, target_root=root)
+        if not gate["ok"]:
+            if gate.get("reason") == "aptitude":
+                message = f"天资不足：学习「{name}」需要{gate.get('required_aptitude')}。"
+            elif gate.get("reason") == "sealed_aptitude":
+                message = "天资【无化如是】无法学习任何功法。"
+            elif gate.get("reason") == "foolish_aptitude":
+                message = "天资【生而愚痴】只能学习武学和修炼功法。"
+            elif gate.get("reason") == "flower_path_required":
+                message = "呼吸法只与花粉进化路相合，你当前修炼的额外体系无法承载此法。"
+            else:
+                message = f"当前灵根/资质不符合学习「{name}」的条件（{gate.get('reason')}）。"
+            yield event.plain_result(message)
             return
         learned = doc.ext.get("gongfa") or []
         if name in learned:
@@ -23905,6 +29288,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        await self._sync_dynamic_emperor_sutra(doc, time.time())
         learned = doc.ext.get("gongfa") or []
         if not learned:
             yield event.plain_result(f"尚未参悟任何功法。发「{CMD_GONGFA_LEARN} 功法名」学习。")
@@ -23912,7 +29296,7 @@ class ZhutianPlugin(Star):
         lines = ["--- 已参悟功法 ---"]
         total = 0
         for n in learned:
-            g = self.item_index.get(n) or {}
+            g = self._gongfa_data(n) or {}
             b = int(g.get("修炼加成") or 0)
             total += b
             lines.append(f"· {n}（闭关效率 +{b}%）")
@@ -24173,12 +29557,11 @@ class ZhutianPlugin(Star):
             return
         lv_cap = int((info or {}).get("等级上限", 100) or 100)
         lv = min(int(my_pet.get("level", 1)), lv_cap)
-        base_b = float((info or {}).get("初始加成") or 0)
-        per_lv = float((info or {}).get("每级增加") or 0)
-        bonus = base_b + per_lv * (lv - 1)
+        bonus = pet.stored_bonus({**(info or {}), **my_pet, "level": lv})
         st = self._stats(doc)
         tal = pet.talent_of(my_pet)
         tal_line = f"天赋：「{tal['name']}」（{tal['rarity']}）{talent_desc(tal)}" if tal else "天赋：未觉醒（进阶时随机觉醒）"
+        grade = str((info or {}).get("品级", my_pet.get("品级", "仙胎")))
         pet_data = {
             "pet_name": my_pet["name"], "grade": (info or {}).get("品级", "?"),
             "level": lv, "cap": lv_cap,
@@ -24198,12 +29581,13 @@ class ZhutianPlugin(Star):
             f"三维加成 +{bonus:.1%}",
             f" desc：{((info or {}).get('desc') or '')[:60]}",
             f"当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}",
-            f"喂养：{CMD_PET_FEED} 灵石数（每 1000 灵石 = 1 级）",
+            f"喂养：{CMD_PET_FEED} 口粮名称*数量（当前品级每级所需 {pet.advance_item(grade) or '已达上限'}）",
         ]
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
-    @filter.command(CMD_PET_FEED, "喂养仙宠")
-    async def handle_pet_feed(self, event: AstrMessageEvent, stones: int = 0):
+    @filter.command(CMD_PET_FEED, "喂养仙宠 口粮名称*数量")
+    @_serialized_player_command
+    async def handle_pet_feed(self, event: AstrMessageEvent, food_arg: str = ""):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
@@ -24214,28 +29598,61 @@ class ZhutianPlugin(Star):
         if not my_pet:
             yield event.plain_result("道友尚无仙宠。")
             return
-        stones = int(stones or 0)
-        if stones < 1000:
-            yield event.plain_result(f"格式：{CMD_PET_FEED} 灵石数（每 1000 灵石升 1 级，最少 1000）")
+        if not isinstance(info, Mapping):
+            yield event.plain_result("宠物图鉴数据异常，无法喂养。")
             return
-        lv_cap = int((info or {}).get("等级上限", 100) or 100)
-        lv = min(int(my_pet.get("level", 1)), lv_cap)
-        if lv >= lv_cap:
-            yield event.plain_result(f"「{my_pet['name']}」已达等级上限 {lv_cap}。")
+        raw_arg = self._adm_tail(event).strip() or str(food_arg or "").strip()
+        match = re.fullmatch(r"(.+?)[*×](\d+)", raw_arg)
+        if not match:
+            yield event.plain_result(f"格式：{CMD_PET_FEED} 口粮名称*数量。")
             return
-        stones = min(stones, doc.stones)
-        gain_lv = min(lv_cap - lv, stones // 1000)
-        spent = gain_lv * 1000
-        if gain_lv < 1:
-            yield event.plain_result("灵石不足升级（每级 1000）。")
+        food_name, quantity = match.group(1).strip(), int(match.group(2))
+        if quantity <= 0:
+            yield event.plain_result("口粮数量必须大于零。")
             return
-        d = doc.model_copy(deep=True, update={"stones": doc.stones - spent})
-        d.ext["pet"] = {"name": my_pet["name"], "level": lv + gain_lv}
-        await self.db.save_player(d.model_dump())
-        st = self._stats(d)
+        food_rows = [*(self.content.table("仙宠口粮列表") or []),
+                     *(self.content.table("高级仙宠口粮列表") or [])]
+        inventory = await self.db.get_inventory(doc.uid)
+        if int(inventory.get(food_name, 0) or 0) < quantity:
+            yield event.plain_result(f"【{food_name}】数量不足。")
+            return
+        habitat = doc.ext.get("xiaoshijie")
+        ok, message, updated_pet, updated_world, _gained = pet.feed_active_pet(
+            {**dict(info), **dict(my_pet)}, food_name, quantity, food_rows,
+            habitat=habitat if isinstance(habitat, Mapping) else None)
+        if not ok:
+            yield event.plain_result(message)
+            return
+        updated_doc = None
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            if not latest_raw:
+                raise RuntimeError("玩家档案已变化，请重试喂养。")
+            latest = PlayerDoc(**latest_raw)
+            if latest.ext.get("pet") != my_pet or latest.ext.get("xiaoshijie") != habitat:
+                raise RuntimeError("仙宠状态已变化，请重新查看后再喂养。")
+            if int((await self.db.get_inventory(doc.uid)).get(food_name, 0) or 0) < quantity:
+                raise RuntimeError(f"【{food_name}】数量不足。")
+            latest.ext["pet"] = updated_pet
+            if updated_world is not None:
+                latest.ext["xiaoshijie"] = updated_world
+            if not await self.db.remove_item(doc.uid, food_name, quantity):
+                raise RuntimeError("仙宠口粮已被其他操作消耗，请重试。")
+            await self.db.save_player(latest.model_dump())
+            updated_doc = latest
+        habitat_note = ""
+        if updated_world is not None:
+            residents = updated_world.get("pets", updated_world.get("栖息地", []))
+            resident = next((entry for entry in residents if isinstance(entry, Mapping)
+                             and entry.get("name") == updated_pet.get("name")), None)
+            if resident:
+                energy = resident.get("精力", resident.get("energy", 0))
+                maximum = resident.get("最大精力", resident.get("max_energy", 100))
+                habitat_note = f"\n栖息地中的{my_pet['name']}恢复了精力（当前{energy}/{maximum}）。"
+        st = self._stats(updated_doc)
         yield event.plain_result(
-            f"「{my_pet['name']}」升至 {lv + gain_lv} 级（耗 {spent} 灵石）！加成上涨。\n"
-            f"当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}"
+            f"{message}（消耗{food_name}×{quantity}）。\n"
+            f"当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}{habitat_note}"
         )
 
     @filter.command(CMD_PET_FREE, "放生仙宠")
@@ -24369,6 +29786,7 @@ class ZhutianPlugin(Star):
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
     @filter.command(CMD_PET_ADV, "进阶仙宠")
+    @_serialized_player_command
     async def handle_pet_advance(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -24380,7 +29798,7 @@ class ZhutianPlugin(Star):
         if not mine or not info:
             yield event.plain_result("道友尚无仙宠。")
             return
-        grade = str(info.get("品级", "仙胎"))
+        grade = str(mine.get("品级", info.get("品级", "仙胎")))
         if grade not in pet.GRADE_CHAIN:
             yield event.plain_result("品级数据异常。")
             return
@@ -24398,31 +29816,33 @@ class ZhutianPlugin(Star):
         if not nxt_info:
             yield event.plain_result(f"「{mine['name']}」暂无可用的进阶形态。")
             return
-        food, food_qty = pet.ADVANCE_FOOD.get(grade, ("", 0))
-        cost = pet.advance_cost(grade)
+        stone = pet.advance_item(grade)
+        if not stone:
+            yield event.plain_result("仙宠品级数据异常，无法进阶。")
+            return
         inv = await self.db.get_inventory(doc.uid)
-        lack = []
-        if food and inv.get(food, 0) < food_qty:
-            lack.append(f"{food}(需{food_qty}有{inv.get(food, 0)})")
-        if doc.stones < cost:
-            lack.append(f"灵石(需{cost}有{doc.stones})")
-        if lack:
-            yield event.plain_result(
-                f"进阶材料不足：{'、'.join(lack)}。口粮出自秘境灵物与坊市。"
-            )
+        if int(inv.get(stone, 0) or 0) < 1:
+            yield event.plain_result(f"你没有[{stone}]。")
             return
         import random as _random
         talent = pet.roll_talent(_random.Random(f"talent:{doc.uid}:{nxt_info['name']}:{time.time()}"))
-        d = doc.model_copy(deep=True, update={"stones": doc.stones - cost})
-        d.ext["pet"] = {
-            "name": str(nxt_info["name"]), "level": int(mine.get("level", 1)),
-            "exp": int(mine.get("exp", 0)), "talent": talent["name"],
-        }
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            if food:
-                if not await self.db.remove_item(doc.uid, food, food_qty):
-                    raise RuntimeError("INSUFFICIENT")
+        next_pet = pet.evolve_instance(mine, nxt_info, talent["name"])
+        evolved_doc = None
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            if not latest_raw:
+                raise RuntimeError("玩家档案已变化，请重试仙宠进阶。")
+            latest = PlayerDoc(**latest_raw)
+            if latest.ext.get("pet") != mine:
+                raise RuntimeError("仙宠状态已变化，请重新查看后再进阶。")
+            if int((await self.db.get_inventory(doc.uid)).get(stone, 0) or 0) < 1:
+                raise RuntimeError(f"你没有[{stone}]。")
+            latest.ext["pet"] = next_pet
+            if not await self.db.remove_item(doc.uid, stone, 1):
+                raise RuntimeError("仙石已被其他操作消耗，请重试。")
+            await self.db.save_player(latest.model_dump())
+            evolved_doc = latest
+        d = evolved_doc
         st = self._stats(d)
         yield event.plain_result(
             f"天降灵韵！「{mine['name']}」进阶为「{nxt_info['name']}」（{nxt_info.get('品级')}，"
@@ -24442,7 +29862,8 @@ class ZhutianPlugin(Star):
                 if qty > 0:
                     await self.db.add_items(doc.uid, {name: qty})
                 elif qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
+                    if not await self.db.remove_item(doc.uid, name, -qty):
+                        raise RuntimeError(f"活动材料数量变化：{name}")
 
     @filter.command(CMD_FL_START, "踏上花粉路")
     async def handle_fl_start(self, event: AstrMessageEvent):
@@ -26502,12 +31923,13 @@ class ZhutianPlugin(Star):
         typ = parts[0] if parts else ""
         name = parts[1] if len(parts) > 1 else ""
         ok, msg = ow_mod.create(doc, typ, name, time.time())
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
         if ok:
+            await self._save_ownway_state(doc, time.time())
             async for r in self._smart(event, msg, "大道初开"):
                 yield r
         else:
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
             yield event.plain_result(msg)
 
     @filter.command(CMD_OW_CULTIVATE, "修炼自身之道*次数（每次150k×段位乘数）")
@@ -26523,11 +31945,12 @@ class ZhutianPlugin(Star):
         except ValueError:
             times = 1
         ok, msg = ow_mod.cultivate(doc, times, time.time())
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
         if ok:
+            await self._save_ownway_state(doc, time.time())
             yield event.plain_result(msg)
         else:
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
             yield event.plain_result(msg)
 
     @filter.command(CMD_OW_BREAK, "突破自身之道：段满破入下一段")
@@ -26539,11 +31962,15 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         ok, msg = ow_mod.breakthrough(doc, time.time())
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
+        if ok:
+            await self._save_ownway_state(doc, time.time())
+        else:
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
     @filter.command(CMD_OW_SUTRA, "创造帝经：大帝著经，一人一部")
+    @_serialized_player_command
     async def handle_ow_sutra(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -26551,14 +31978,47 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg, delta = ow_mod.emperor_sutra(doc, arg, time.time())
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            for name, qty in (delta or {}).items():
-                if qty > 0:
-                    await self.db.add_items(doc.uid, {name: qty})
-                elif qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
+        from .core import gongfa_teaching as gt_mod
+        now = time.time()
+        async with self.db.calamity_lock:
+            calamity_state = await self.db.get_calamity()
+            name = (arg or "").strip().strip("《》")
+            registry_changed = await self._sync_all_authored_gongfa(calamity_state, now)
+            existing = gt_mod.dynamic_gongfa_index(calamity_state)
+            source_rows = self.content.table("item/功法列表") or []
+            limited_rows = self.content.table("Timelimit/限定功法") or []
+            known_names = {str(row.get("name")) for row in (*source_rows, *limited_rows)
+                           if isinstance(row, dict) and row.get("name")}
+            known_names.update(name for name, item in self.item_index.items()
+                               if isinstance(item, Mapping) and item.get("class") == "功法")
+            if not (1 <= len(name) <= 10):
+                ok, msg, delta = False, "帝经名需为 1~10 字，例：#创造帝经 岁月剑经。", {}
+            elif gt_mod.authored_emperor_sutra_name(doc, calamity_state):
+                ok, msg, delta = False, "你已著就一部自身之道帝经，不能再创第二部。", {}
+            elif name in existing or name in known_names:
+                ok, msg, delta = False, f"诸天已有功法【{name}】，不可重名创经。", {}
+            else:
+                ok, msg, delta = ow_mod.emperor_sutra(doc, arg, now)
+                if ok:
+                    gt_mod.add_emperor_sutra(doc, calamity_state, now)
+                    async with self.db.transaction():
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(calamity_state)
+                        for item_name, qty in (delta or {}).items():
+                            if qty > 0:
+                                await self.db.add_items(doc.uid, {item_name: qty})
+                            elif qty < 0:
+                                await self.db.remove_item(doc.uid, item_name, -qty)
+                    self._dynamic_gongfa = gt_mod.dynamic_gongfa_index(calamity_state)
+                else:
+                    if registry_changed:
+                        async with self.db.transaction():
+                            await self.db.save_calamity(calamity_state)
+                            await self.db.save_player(doc.model_dump())
+                        self._dynamic_gongfa = gt_mod.dynamic_gongfa_index(calamity_state)
+                    else:
+                        async with self.db.transaction():
+                            await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
     @filter.command(CMD_OW_JIDAO, "祭道：路尽仙帝+己道400段+全服十帝（岁云必成）")
@@ -27095,10 +32555,13 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        async for r in self._ac_finish(event, doc, ac_mod.xinghai_sign(doc, time.time()), "星海之缘"):
+        async for r in self._ac_finish(event, doc, ac_mod.xinghai_sign(
+                doc, time.time(), mingge.multiplier(doc, "签到奖励倍率"),
+                1), "星海之缘"):
             yield r
 
     @filter.command(CMD_AC_GACHA, "召唤爱莉希雅（消耗1次召唤）")
+    @_serialized_player_command
     async def handle_ac_gacha(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -27110,7 +32573,8 @@ class ZhutianPlugin(Star):
                 doc, 1, time.time(), random.Random(f"{doc.uid}:gacha:{int(time.time())}")), "召唤"):
             yield r
 
-    @filter.command(CMD_AC_GACHA10, "疯狂召唤爱莉希雅（消耗10次）")
+    @filter.command(CMD_AC_GACHA10, "疯狂召唤爱莉希雅（消耗全部剩余次数）")
+    @_serialized_player_command
     async def handle_ac_gacha10(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -27119,36 +32583,110 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         async for r in self._ac_finish(event, doc, ac_mod.gacha(
-                doc, 10, time.time(), random.Random(f"{doc.uid}:gacha10:{int(time.time())}")), "疯狂召唤"):
+                doc, 999_999, time.time(), random.Random(f"{doc.uid}:gacha10:{time.time_ns()}"),
+                exhaustive=True), "疯狂召唤"):
             yield r
 
-    @filter.command(CMD_AC_ZHENWO, "真我觉醒：乐土之章×3")
-    async def handle_ac_zhenwo(self, event: AstrMessageEvent):
+    @filter.command("#一键召唤爱莉希雅", "原版一键消耗全部爱莉希雅召唤次数")
+    @_serialized_player_command
+    async def handle_ac_gacha_all(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        ok, msg = ac_mod.awaken_zhenwo(doc)
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-        yield event.plain_result(msg)
-        # W33：原版 DAILY_SIGN_BUTTONS
-        res = self._kb(event, "", self._daily_sign_rows())
-        if res:
-            yield res
+        async for r in self._ac_finish(event, doc, ac_mod.gacha(
+                doc, 999_999, time.time(), random.Random(f"{doc.uid}:gacha-all:{time.time_ns()}"),
+                exhaustive=True), "一键召唤"):
+            yield r
 
+    @filter.regex(r"^#奏响往世乐土之章\s+(.+)$")
+    @_serialized_player_command
+    async def handle_ac_zhenwo_quantity(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("往世乐土仪式仅支持群聊。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        raw = str(arg or self._msg_of(event) or event.get_message_str() or "").strip()
+        match = re.fullmatch(r"#奏响往世乐土之章\s+(\d+)", raw)
+        value = match.group(1) if match else raw
+        inv = await self.db.get_inventory(doc.uid)
+        pending = ac_mod.state_of(doc).get("zhenwo_pending")
+        try:
+            choice_or_count = int(value)
+        except (TypeError, ValueError):
+            choice_or_count = 0
+        if isinstance(pending, Mapping) and pending.get("step") == "choice":
+            ok, msg, delta = ac_mod.choose_zhenwo(
+                doc, choice_or_count, inv, self.content, time.time())
+        else:
+            ok, msg, delta = ac_mod.exchange_chapters_for_summons(
+                doc, choice_or_count, inv, now=time.time())
+        async for r in self._ac_finish(event, doc, (ok, msg, delta), "往世乐土"):
+            yield r
+
+    @filter.command(CMD_AC_ZHENWO, "爱莉希雅灵根进阶（秘境等级15/19及指定材料）")
+    @_serialized_player_command
+    async def handle_ac_zhenwo_advance(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("真我觉醒仅支持群聊。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        avatar = str((doc.ext.get("zhutian") or {}).get("current") or "")
+        avatar = avatar or zhutian.active_legacy_avatar_name(
+            (doc.ext.get("linggen") or {}).get("name"))
+        ok, msg, delta = ac_mod.advance_zhenwo(
+            doc, await self.db.get_inventory(doc.uid), self.content, active_avatar=avatar)
+        async for r in self._ac_finish(event, doc, (ok, msg, delta), "真我觉醒"):
+            yield r
+
+    @filter.command("#奏响往世乐土之章", "开启往世乐土仪式，接着发送1献出灵根或2并肩")
+    @_serialized_player_command
+    async def handle_ac_zhenwo(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("往世乐土仪式仅支持群聊。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        inv = await self.db.get_inventory(doc.uid)
+        ok, msg, _ = ac_mod.begin_zhenwo(doc, inv, time.time())
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        row = _uk_row([
+            _uk_btn("page.cmd", "献出灵根", a1="#奏响往世乐土之章 1", uid=doc.uid, style="primary"),
+            _uk_btn("page.cmd", "与爱莉希雅并肩", a1="#奏响往世乐土之章 2", uid=doc.uid),
+        ], fallback="#奏响往世乐土之章 1 / #奏响往世乐土之章 2", timeout=30)
+        yield self._kb_next(event, msg, row, msg)
     @filter.command(CMD_AC_ZN, "周年签到")
     async def handle_ac_zn(self, event: AstrMessageEvent):
         if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("周年签到请在群聊中使用。")
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
         async for r in self._ac_finish(event, doc, ac_mod.anniversary_sign(
-                doc, time.time(), random.Random(f"{doc.uid}:zn:{int(time.time())}")), "周年庆"):
+                doc, time.time(), random.Random(f"{doc.uid}:zn:{int(time.time())}"),
+                mingge.multiplier(doc, "签到奖励倍率"), 1), "周年庆"):
             yield r
 
     @filter.command(CMD_AC_PANEL, "活动面板")
@@ -27174,7 +32712,6 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
-        jobs = rs_mod.profession_names()
         if ok:
             count = rs_mod.choice_count(doc)
             row = _uk_row([_uk_btn("rs.choose", f"剧情选择 {i}", a1=i, uid=doc.uid,
@@ -27184,17 +32721,6 @@ class ZhutianPlugin(Star):
             if res is not None and _uk_avail():
                 res.use_markdown(True)
             yield res if res is not None else event.plain_result("（回复指令完成抉择）")
-        else:
-            for start in range(0, len(jobs), 4):
-                subset = jobs[start:start + 4]
-                row = _uk_row([_uk_btn("rs.start", f"▶ {job}", a1=job, uid=doc.uid)
-                               for job in subset],
-                              fallback=f"{CMD_RS_START} 职业名", timeout=600)
-                res = self._kb(event, "【无尽轮回·职业】选择职业：", row)
-                if res is not None and _uk_avail():
-                    res.use_markdown(True)
-                if res is not None:
-                    yield res
 
     @filter.command(CMD_RS_CHOOSE, "轮回选择 1~4")
     @_serialized_player_command
@@ -27209,8 +32735,8 @@ class ZhutianPlugin(Star):
             pick = int((arg or "0").strip())
         except ValueError:
             pick = 0
-        ok, msg = rs_mod.choose(doc, pick, time.time(),
-                                random.Random(f"{doc.uid}:rs:{int(time.time())}"))
+        ok, msg = rs_mod.choose_and_settle(
+            doc, pick, time.time(), random.Random(f"{doc.uid}:rs:{int(time.time())}"))
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
@@ -27224,7 +32750,7 @@ class ZhutianPlugin(Star):
                 res.use_markdown(True)
             yield res if res is not None else event.plain_result("（回复指令完成抉择）")
 
-    @filter.command(CMD_RS_QUIT, "退出无尽轮回：结算评价")
+    @filter.command(CMD_RS_QUIT, "请求放弃无尽轮回；结局已完成时直接结算")
     @_serialized_player_command
     async def handle_rs_quit(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -27233,12 +32759,70 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg = rs_mod.settle(doc)
+        state = rs_mod.state_of(doc)
+        if not state.get("active"):
+            yield event.plain_result("当前没有进行中的无尽轮回。")
+            return
+        if state.get("phase") == "ending":
+            ok, msg = rs_mod.settle(doc)
+            if ok:
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                yield event.plain_result(msg)
+            else:
+                yield event.plain_result(msg)
+            return
+        doc.ext["reinc_exit_pending"] = {"expires_at": time.time() + 60}
+        await self.db.save_player(doc.model_dump())
+        row = _uk_row([
+            _uk_btn("rs.quit_yes", "确认放弃", uid=doc.uid, style="danger"),
+            _uk_btn("rs.quit_no", "继续轮回", uid=doc.uid),
+        ], fallback=f"{CMD_RS_QUIT_CONFIRM} / {CMD_RS_QUIT_CANCEL}", timeout=60)
+        res = self._kb(event, "退出将放弃本次全部轮回点与支线权限。请在 60 秒内确认：", row)
+        yield res if res is not None else event.plain_result(
+            f"退出会放弃本次全部轮回点与支线权限。60 秒内发送 {CMD_RS_QUIT_CONFIRM}；保留本次轮回请发送 {CMD_RS_QUIT_CANCEL}。"
+        )
+
+    @filter.command(CMD_RS_QUIT_CANCEL, "取消退出无尽轮回")
+    @_serialized_player_command
+    async def handle_rs_quit_cancel(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        pending = (doc.ext or {}).get("reinc_exit_pending") or {}
+        if float(pending.get("expires_at", 0) or 0) <= time.time():
+            doc.ext.pop("reinc_exit_pending", None)
+            await self.db.save_player(doc.model_dump())
+            yield event.plain_result("退出确认已失效；本次轮回仍保留。")
+            return
+        doc.ext.pop("reinc_exit_pending", None)
+        await self.db.save_player(doc.model_dump())
+        yield event.plain_result("已取消退出，本次轮回继续。")
+
+    @filter.command(CMD_RS_QUIT_CONFIRM, "确认放弃无尽轮回")
+    @_serialized_player_command
+    async def handle_rs_quit_confirm(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        pending = (doc.ext or {}).get("reinc_exit_pending") or {}
+        if float(pending.get("expires_at", 0) or 0) <= time.time():
+            doc.ext.pop("reinc_exit_pending", None)
+            await self.db.save_player(doc.model_dump())
+            yield event.plain_result("退出确认已失效，请重新发送 #退出无尽轮回。")
+            return
+        doc.ext.pop("reinc_exit_pending", None)
+        ok, msg = rs_mod.abandon(doc)
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         if ok:
-            async for r in self._smart(event, msg, "无尽轮回"):
-                yield r
+            yield event.plain_result(msg)
         else:
             yield event.plain_result(msg)
 
@@ -27311,15 +32895,30 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result(rs_mod.monster_text(doc))
 
-    @filter.command(CMD_RS_FILE, "轮回档案（最高评价）")
-    async def handle_rs_file(self, event: AstrMessageEvent):
+    @filter.command(CMD_RS_FILE, "查看无尽轮回档案或 #轮回档案 NPC姓名")
+    async def handle_rs_file(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        yield event.plain_result(rs_mod.panel(doc))
+        name = (arg or "").strip()
+        if name:
+            ok, text = rs_mod.npc_file(doc, name)
+            yield event.plain_result(text)
+            return
+        yield event.plain_result(rs_mod.archive_text(doc))
+
+    @filter.command(CMD_RS_GENE_LOCK, "查询无尽轮回基因锁阶段与稳定度")
+    async def handle_rs_gene_lock(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        yield event.plain_result(rs_mod.gene_lock_text(doc))
 
     # ------------------------------------------------ W17-F1：位面大事件
 
@@ -27359,6 +32958,13 @@ class ZhutianPlugin(Star):
     def _pl_lock(self, uid: str):
         """同玩家的存档读改写串行，最后一个等待者退出后释放锁记录。"""
         return self._player_locks.hold(uid)
+
+    @asynccontextmanager
+    async def _pl_locks_for(self, *uids: str):
+        async with AsyncExitStack() as locks:
+            for uid in sorted({str(value) for value in uids if str(value)}):
+                await locks.enter_async_context(self._pl_lock(uid))
+            yield
 
     @filter.command(CMD_PE_SHOP, "战功商店")
     async def handle_pe_shop(self, event: AstrMessageEvent):
@@ -27594,7 +33200,8 @@ class ZhutianPlugin(Star):
             from .core.combat.loadout import build_fighter
             player_fighter = build_fighter(
                 doc, doc.name or doc.uid[:8], stats.atk, stats.defense, hp_now,
-                stats.bao, self.item_index.get)
+                stats.bao, self.item_index.get,
+                skill_tables=self._battle_skill_tables())
             player_fighter.hp_max = hp_max
             guardian = Fighter(
                 name=str(guardian_data["名号"]), atk=int(guardian_data["攻击"]),
@@ -27882,15 +33489,38 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        st = plane.state_of(doc)
-        inv = await self.db.get_inventory(doc.uid)
-        ok, msg, delta = pr_mod.portal_use(doc, st, arg or "", inv, time.time(),
-                                           random.Random(f"{doc.uid}:portal:{int(time.time())}"))
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            for name, qty in (delta or {}).items():
-                if qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
+        doc, arrived = await self._plane_sync(doc)
+        now = time.time()
+        target = (arg or "").strip()
+        member_uids = xt_mod.ship_members(doc, now)[:3]
+        passenger_names: list[str] = []
+        async with self._pl_locks_for(doc.uid, *member_uids):
+            async with self.db.transaction(immediate=True):
+                latest = await self.db.get_player(str(doc.uid))
+                if latest is None:
+                    ok, msg, delta = False, "角色档案已变化，请重新踏入仙途。", {}
+                else:
+                    doc = PlayerDoc(**latest)
+                    st = plane.state_of(doc)
+                    inv = await self.db.get_inventory(doc.uid)
+                    ok, msg, delta = pr_mod.portal_use(
+                        doc, st, target, inv, now,
+                        random.Random(f"{doc.uid}:portal:{int(now)}"), await self._dead_planes())
+                    if ok:
+                        passenger_names = await self._start_xt_ship_passengers(
+                            doc, str((st.get("travel") or {}).get("from") or ""),
+                            str((st.get("travel") or {}).get("to") or target), now,
+                            travel_protected=bool((st.get("travel") or {}).get("travel_protected")),
+                            member_uids=set(member_uids))
+                    await self.db.save_player(doc.model_dump())
+                    for item_name, quantity in (delta or {}).items():
+                        if quantity < 0 and not await self.db.remove_item(
+                                doc.uid, item_name, -int(quantity)):
+                            raise RuntimeError(f"「{item_name}」库存已变化，传送事务已回滚")
+        if arrived:
+            msg = f"{arrived}\n{msg}"
+        if passenger_names:
+            msg += "\n虚天舟乘员同行：" + "、".join(passenger_names) + "。"
         yield event.plain_result(msg)
 
     @filter.command(CMD_PR_WUXI, "激活五色祭坛：圣人以下记下遮天坐标")
@@ -28163,7 +33793,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, text, "修仙助手"):
             yield r
 
-    @filter.command(CMD_BG_LIST, "悬赏榜（今日 3 名，24h 刷新）")
+    @filter.command(CMD_BG_LIST, "NPC 悬赏榜（今日 3 名，24h 刷新）")
     async def handle_bg_list(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -28175,6 +33805,213 @@ class ZhutianPlugin(Star):
         local = time.gmtime(now + 8 * 3600)
         text, _pool = bt_mod.bounty_text(doc, time.strftime("%Y%m%d", local), local.tm_hour)
         yield event.plain_result(text)
+
+    @filter.command(CMD_PLAYER_BG_LIST, "玩家悬赏榜（发布者托管奖金）")
+    async def handle_player_bounty_list(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        refund_notices: list[str] = []
+        async with self.db.calamity_lock:
+            state = calamity.ensure(await self.db.get_calamity())
+            refunds: list[dict] = []
+            changed = False
+            rows = []
+            for row in bt_mod.player_bounty_rows(state):
+                target_uid = str(row.get("target_uid") or "")
+                raw_target = await self.db.get_player(target_uid)
+                if not raw_target:
+                    cancelled = bt_mod.cancel_player_bounty(state, str(row.get("id")))
+                    if not cancelled:
+                        continue
+                    changed = True
+                    label = str(cancelled.get("target_name") or target_uid[:8])
+                    escrow = int(cancelled.get("reward", 0) or 0)
+                    raw_issuer = await self.db.get_player(str(cancelled.get("issuer_uid") or ""))
+                    if raw_issuer:
+                        issuer = PlayerDoc(**raw_issuer)
+                        issuer.stones += escrow
+                        refunds.append(issuer.model_dump())
+                        refund_notices.append(f"{label} 档案已失联，悬赏撤销，托管 {escrow:,} 灵石退还发布者。")
+                    else:
+                        refund_notices.append(f"{label} 档案已失联，悬赏撤销；发布者也已失联，托管灵石解除。")
+                    continue
+                row["target_name"] = PlayerDoc(**raw_target).name or target_uid[:8]
+                rows.append(row)
+            if changed:
+                async with self.db.transaction():
+                    for refund_doc in refunds:
+                        await self.db.save_player(refund_doc)
+                    await self.db.save_calamity(state)
+        lines = ["--- 玩家悬赏榜 ---"]
+        if not rows:
+            lines.append(f"暂无待讨伐玩家悬赏。发「{CMD_BG_POST} @玩家*灵石」设立悬赏。")
+        for index, row in enumerate(rows, 1):
+            lines.append(f"{index}. {row['target_name']}｜悬赏 {int(row.get('reward', 0)):,} 灵石｜单号 {row['id']}")
+        lines.extend((f"发布：{CMD_BG_POST} @玩家*灵石（最低 {bt_mod.PLAYER_BOUNTY_MIN:,}，托管）",
+                      f"讨伐：{CMD_BG_HUNT} 序号"))
+        lines.extend(refund_notices)
+        yield event.plain_result("\n".join(lines))
+
+    @filter.command(CMD_BG_POST, "悬赏 @玩家*灵石（托管，最低 1000 万）")
+    @_serialized_player_command
+    async def handle_bg_post(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        target_uid = self._at_target(event)
+        if not target_uid:
+            yield event.plain_result(f"格式：{CMD_BG_POST} @玩家*灵石（最低 {bt_mod.PLAYER_BOUNTY_MIN:,}）")
+            return
+        match = re.search(r"[*xX×]\s*([\d,]+)\s*$", self._msg_of(event))
+        if not match:
+            yield event.plain_result(f"格式：{CMD_BG_POST} @玩家*灵石（例如 {CMD_BG_POST} @道友*10000000）")
+            return
+        try:
+            reward = int(match.group(1).replace(",", ""))
+        except ValueError:
+            yield event.plain_result("悬赏金额格式有误，请输入整数灵石。")
+            return
+        if not await self.db.get_player(str(target_uid)):
+            yield event.plain_result("该目标尚未踏入修行。")
+            return
+        async with self.db.calamity_lock:
+            state = calamity.ensure(await self.db.get_calamity())
+            current = await self.db.get_player(doc.uid)
+            if not current:
+                yield event.plain_result("发布者档案已不存在。")
+                return
+            doc = PlayerDoc(**current)
+            ok, message = bt_mod.post_player_bounty(doc, state, str(target_uid), reward, time.time())
+            if not ok:
+                yield event.plain_result(message)
+                return
+            rows = state.get("player_bounties") or []
+            target = await self.db.get_player(str(target_uid)) or {}
+            rows[-1]["target_name"] = target.get("name") or str(target_uid)[:8]
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+                await self.db.save_calamity(state)
+        yield event.plain_result(f"悬赏已发布并托管：目标 {rows[-1]['target_name']}，赏金 {reward:,} 灵石。\n"
+                                 f"讨伐后获胜者领取；若猎手战败，托管灵石返还给你。")
+
+    @filter.command(CMD_BG_HUNT, "讨伐目标 序号（侠客）")
+    async def handle_bg_hunt(self, event: AstrMessageEvent, index: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if str(doc.ext.get("occupation") or "") != "侠客":
+            yield event.plain_result("唯有侠客可承接玩家悬赏（#转职 侠客）。")
+            return
+        state = calamity.ensure(await self.db.get_calamity())
+        rows = bt_mod.player_bounty_rows(state)
+        match = re.search(r"#讨伐目标\s*(\d+)", self._msg_of(event).strip())
+        raw_index = str(index or (match.group(1) if match else "")).strip()
+        if not raw_index.isdigit() or not 1 <= int(raw_index) <= len(rows):
+            yield event.plain_result(f"格式：{CMD_BG_HUNT} 序号（先发 {CMD_PLAYER_BG_LIST}）")
+            return
+        bounty = rows[int(raw_index) - 1]
+        target_uid = str(bounty.get("target_uid") or "")
+        if not target_uid or target_uid == doc.uid:
+            yield event.plain_result("不能讨伐自己。")
+            return
+        if not await self.db.get_player(target_uid):
+            async with self.db.calamity_lock:
+                state = calamity.ensure(await self.db.get_calamity())
+                current = next((row for row in bt_mod.player_bounty_rows(state)
+                                if str(row.get("id")) == str(bounty.get("id"))), None)
+                cancelled = bt_mod.cancel_player_bounty(state, str(current["id"])) if current else None
+                if not cancelled:
+                    yield event.plain_result("这份悬赏已被处理或撤下。")
+                    return
+                escrow = int(cancelled.get("reward", 0) or 0)
+                raw_issuer = await self.db.get_player(str(cancelled.get("issuer_uid") or ""))
+                refund_doc = None
+                if raw_issuer:
+                    issuer = PlayerDoc(**raw_issuer)
+                    issuer.stones += escrow
+                    refund_doc = issuer.model_dump()
+                async with self.db.transaction():
+                    if refund_doc:
+                        await self.db.save_player(refund_doc)
+                    await self.db.save_calamity(state)
+            yield event.plain_result(
+                f"悬赏目标档案已不存在，悬赏已撤销并退还发布者 {escrow:,} 灵石。" if refund_doc
+                else "悬赏目标档案已不存在，悬赏已撤销；发布者也已失联，托管灵石解除。")
+            return
+        issuer_uid = str(bounty.get("issuer_uid") or "")
+        locked_uids = sorted({str(doc.uid), target_uid, issuer_uid} - {""})
+        async with AsyncExitStack() as locks:
+            for uid in locked_uids:
+                await locks.enter_async_context(self._pl_lock(uid))
+            raw_hunter = await self.db.get_player(doc.uid)
+            raw_target = await self.db.get_player(target_uid)
+            if not raw_hunter or not raw_target:
+                yield event.plain_result("悬赏参与者档案已变化，请重新操作。")
+                return
+            doc, target = PlayerDoc(**raw_hunter), PlayerDoc(**raw_target)
+            if str(doc.ext.get("occupation") or "") != "侠客":
+                yield event.plain_result("唯有侠客可承接玩家悬赏（#转职 侠客）。")
+                return
+            now = time.time()
+            if now - float(doc.ext.get("player_bounty_ts") or 0) < 60:
+                yield event.plain_result("刚经历一场生死对决，60 秒后再承接悬赏。")
+                return
+            hp_a, max_a = self._hp_pair(doc)
+            hp_b, max_b = self._hp_pair(target)
+            if hp_a <= max_a * 0.1 or hp_b <= max_b * 0.1:
+                yield event.plain_result("猎手与目标均须保有至少一成气血，先疗伤后再决斗。")
+                return
+            winner, log, fa, fb, _sa, _sb = await self._pvp_battle(
+                doc, target, now, doc.name or doc.uid[:8], target.name or target.uid[:8])
+            d_hunter, d_target = doc.model_copy(deep=True), target.model_copy(deep=True)
+            d_hunter.ext["hp"], d_target.ext["hp"] = max(0, int(fa.hp)), max(0, int(fb.hp))
+            d_hunter.ext["player_bounty_ts"] = now
+            d_target.ext["player_bounty_ts"] = now
+            async with self.db.calamity_lock:
+                state = calamity.ensure(await self.db.get_calamity())
+                current = next((row for row in bt_mod.player_bounty_rows(state)
+                                if str(row.get("id")) == str(bounty.get("id"))), None)
+                if not current or str(current.get("target_uid")) != target_uid:
+                    yield event.plain_result("这份悬赏已被处理或撤下。")
+                    return
+                raw_issuer = await self.db.get_player(str(current.get("issuer_uid") or ""))
+                claimed, resolved, status = bt_mod.resolve_player_bounty(
+                    state, str(current["id"]), doc.uid, winner == 0)
+                if not claimed or not resolved:
+                    yield event.plain_result(status)
+                    return
+                reward = int(resolved.get("reward", 0) or 0)
+                refund_doc = None
+                if winner == 0:
+                    d_hunter.stones += reward
+                    d_target.stones = max(0, int(d_target.stones) - 1_000_000)
+                    d_target.ext["hp"] = 0
+                    d_target.ext["modao"] = max(0.0, float(d_target.ext.get("modao", 0) or 0) - 50)
+                elif raw_issuer:
+                    issuer = PlayerDoc(**raw_issuer)
+                    issuer.stones += reward
+                    refund_doc = issuer.model_dump()
+                async with self.db.transaction():
+                    await self.db.save_player(d_hunter.model_dump())
+                    await self.db.save_player(d_target.model_dump())
+                    if winner != 0 and refund_doc:
+                        await self.db.save_player(refund_doc)
+                    await self.db.save_calamity(state)
+        label = (f"猎手胜出，领取托管赏金 {reward:,} 灵石；目标损失 100 万灵石、魔道值 -50、气血归零。"
+                 if winner == 0 else
+                 (f"猎手败北，本次悬赏撤下并向发布者返还 {reward:,} 灵石；未向失败猎手发放赏金。"
+                  if refund_doc else "猎手败北；发布者档案已不存在，托管赏金已从悬赏账本解除。"))
+        yield event.plain_result("\n".join(log[-12:]) + "\n" + label)
 
     @filter.command(CMD_BG_KILL, "刺杀目标 名字（侠客+侠客令×1）")
     async def handle_bg_kill(self, event: AstrMessageEvent, name: str = ""):
@@ -28560,7 +34397,8 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result(msg)
 
-    @filter.command(CMD_AC_QL, "遣龙 [数量]：消耗遣龙令抽周年奖池")
+    @filter.command(CMD_AC_QL, "遣龙 [数量] / #百遣龙：消耗遣龙令抽周年奖池")
+    @_serialized_player_command
     async def handle_ac_ql(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -28568,20 +34406,21 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        raw = (event.get_message_str() or "").strip()
+        if raw.startswith("#百遣"):
+            async for r in self._ac_hundred_dispatch(event, doc, "遣龙", "xianding"):
+                yield r
+            return
         inv = await self.db.get_inventory(doc.uid)
         times = int(arg) if str(arg or "").strip().isdigit() else 1
-        ok, msg, delta = ac_mod.qianlong(doc, "遣龙", times, inv, time.time(),
-                                         random.Random(f"{doc.uid}:ql:{int(time.time())}"))
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            for name, qty in (delta or {}).items():
-                if qty > 0:
-                    await self.db.add_items(doc.uid, {name: qty})
-                elif qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
-        yield event.plain_result(msg)
+        ok, msg, delta = ac_mod.qianlong(
+            doc, "遣龙", times, inv, time.time(),
+            random.Random(f"{doc.uid}:ql:{int(time.time())}"), self.content.table("item/限定"))
+        async for r in self._ac_finish(event, doc, (ok, msg, delta), "周年遣龙"):
+            yield r
 
-    @filter.command(CMD_AC_QH, "遣虎 [数量]：消耗遣虎令抽周年奖池")
+    @filter.command(CMD_AC_QH, "遣虎 [数量] / #百遣虎：消耗遣虎令抽周年奖池")
+    @_serialized_player_command
     async def handle_ac_qh(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -28589,18 +34428,138 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        raw = (event.get_message_str() or "").strip()
+        if raw.startswith("#百遣"):
+            async for r in self._ac_hundred_dispatch(event, doc, "遣虎", "changzhu"):
+                yield r
+            return
         inv = await self.db.get_inventory(doc.uid)
         times = int(arg) if str(arg or "").strip().isdigit() else 1
-        ok, msg, delta = ac_mod.qianlong(doc, "遣虎", times, inv, time.time(),
-                                         random.Random(f"{doc.uid}:qh:{int(time.time())}"))
+        ok, msg, delta = ac_mod.qianlong(
+            doc, "遣虎", times, inv, time.time(),
+            random.Random(f"{doc.uid}:qh:{int(time.time())}"), self.content.table("item/常驻"))
+        async for r in self._ac_finish(event, doc, (ok, msg, delta), "周年遣虎"):
+            yield r
+
+    @filter.regex(r"^#十遣(虎|龙)$")
+    @_serialized_player_command
+    async def handle_ac_ten_dispatch(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("周年十遣请在群聊中使用。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        kind = "遣虎" if "虎" in (event.get_message_str() or "") else "遣龙"
+        table = "常驻" if kind == "遣虎" else "限定"
+        inv = await self.db.get_inventory(doc.uid)
+        pool = self.content.table("item/" + table) or []
+        ok, msg, delta = ac_mod.ten_dispatch(
+            kind, inv, pool, random.Random(f"{doc.uid}:ten:{kind}:{time.time_ns()}"))
+        if not ok:
+            yield event.plain_result(msg)
+            return
         async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            for name, qty in (delta or {}).items():
+            if not await self.db.remove_item(doc.uid, kind + "令", 10):
+                raise RuntimeError("周年十遣令牌数量变化")
+            for name, qty in delta.items():
+                if name != kind + "令" and qty > 0:
+                    await self.db.add_items(doc.uid, {name: qty})
+        yield event.plain_result(msg)
+
+    @filter.regex(r"^#百遣(虎|龙)$")
+    @_serialized_player_command
+    async def handle_ac_hundred_dispatch(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("周年百遣请在群聊中使用。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        kind = "遣虎" if "虎" in (event.get_message_str() or "") else "遣龙"
+        table = "常驻" if kind == "遣虎" else "限定"
+        async for r in self._ac_hundred_dispatch(event, doc, kind, table):
+            yield r
+
+    async def _ac_hundred_dispatch(self, event, doc: PlayerDoc, kind: str, table: str):
+        inv = await self.db.get_inventory(doc.uid)
+        reward_pool = self.content.table("item/" + table) or []
+        rng = random.Random(f"{doc.uid}:hundred:{kind}:{time.time_ns()}")
+        ok, msg, delta = ac_mod.hundred_dispatch(kind, inv, reward_pool, rng)
+        if not ok:
+            yield event.plain_result(msg)
+            return
+        async with self.db.transaction():
+            for name, qty in delta.items():
+                if qty < 0 and not await self.db.remove_item(doc.uid, name, -qty):
+                    raise RuntimeError(f"周年百遣材料数量变化：{name}")
                 if qty > 0:
                     await self.db.add_items(doc.uid, {name: qty})
-                elif qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
         yield event.plain_result(msg)
+
+    @filter.regex(r"^#集齐四符,龙腾虎跃！$")
+    @_serialized_player_command
+    async def handle_ac_four_rune_summon(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("周年四符召唤请在群聊中使用。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if doc.state != "空闲":
+            yield event.plain_result(f"你正在「{doc.state}」中，无法召唤若陀龙王。")
+            return
+        action = doc.ext.get("action")
+        if isinstance(action, Mapping) and float(action.get("end_time", 0) or 0) > time.time():
+            yield event.plain_result(f"你正在{action.get('action') or '行动'}中，无法召唤若陀龙王。")
+            return
+        async with self.db.calamity_lock:
+            inv = await self.db.get_inventory(doc.uid)
+            ok, msg = ac_mod.four_rune_summon_available(inv)
+            if not ok:
+                yield event.plain_result(msg)
+                return
+            raw_players = await self.db.all_players()
+            attacks: list[int] = []
+            for raw_player in raw_players:
+                try:
+                    player_doc = PlayerDoc(**raw_player)
+                    legacy = player_doc.ext.get("legacy_source") if isinstance(player_doc.ext, dict) else {}
+                    source_level = int((legacy or {}).get("level_id", player_doc.realm_index + 1) or 0)
+                    if source_level >= dr_mod.HP_STAT_GATE:
+                        attacks.append(self._stats(player_doc).atk)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if not attacks:
+                yield event.plain_result("没有境界达到原版定标门槛的玩家，召唤失败。四种字符已保留。")
+                return
+            average = dr_mod.four_rune_average_attack(attacks)
+            drop_pool = self.content.table("item/GroupBoss") or []
+            rewards_pool = list(drop_pool[0].get("one") or []) if drop_pool else []
+            state = calamity.ensure(await self.db.get_calamity())
+            dragon = dr_mod.world_of(state)
+            async with self.db.transaction():
+                ok, msg = dr_mod.create_four_rune_boss(
+                    dragon, doc.uid, doc.name, average, len(attacks), time.time(), rewards_pool,
+                    random.Random(f"{doc.uid}:four-rune:{time.time_ns()}"))
+                if not ok:
+                    yield event.plain_result(msg + "四种字符已保留。")
+                    return
+                for name in ac_mod.FOUR_RUNE_SET:
+                    if not await self.db.remove_item(doc.uid, name, 1):
+                        raise RuntimeError(f"周年四符数量变化：{name}")
+                dr_mod.set_world(state, dragon)
+                await self.db.save_calamity(state)
+        yield event.plain_result(msg + "\n发送 #若陀龙王团本 查看龙王；该周年召唤归入现有若陀讨伐系统。")
 
     @filter.command(CMD_DZ_GUARD, "护法")
     async def handle_dz_guard(self, event: AstrMessageEvent, arg: str = ""):
@@ -29083,6 +35042,89 @@ class ZhutianPlugin(Star):
             yield r
 
     # ── W8-C2 先天至宝 · 权柄（36 条原版 rule + 6 组别名 + 4 条补位） ──────
+    @filter.command(CMD_XUTIAN_TREASURY, "虚天宝库")
+    async def handle_xutian_treasury(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import xutian_treasury as treasury
+        inventory = await self.db.get_inventory(doc.uid)
+        yield event.plain_result(treasury.treasury_text(inventory.get("虚天神钥", 0)))
+
+    @filter.command(CMD_XUTIAN_OPEN, "开启虚天宝库")
+    @_serialized_player_command
+    async def handle_xutian_open(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import xutian_treasury as treasury
+        message = ""
+        async with self._xutian_treasury_lock:
+            async with self.db.transaction(immediate=True):
+                inventory = await self.db.get_inventory(doc.uid)
+                if await self.db.get_player(doc.uid) is None:
+                    message = "角色档案已变化，请重新踏入仙途。"
+                elif int(inventory.get("虚天神钥", 0) or 0) < 1:
+                    message = "你没有【虚天神钥】。精神位面最深层的守关残念可能持有神钥。"
+                else:
+                    reward = treasury.pick_reward(random.Random())
+                    name, amount = str(reward["name"]), int(reward["amount"])
+                    if not await self.db.remove_item(doc.uid, "虚天神钥", 1):
+                        raise RuntimeError("虚天神钥库存已变化，开库事务已回滚")
+                    await self.db.add_items(doc.uid, {name: amount})
+                    extra = ("\n发送 #参悟虚天之主传承 承接传承。"
+                             if name == "虚天之主传承" else "")
+                    message = f"【虚天宝库·洞开】\n获得：{name} ×{amount}{extra}"
+        yield event.plain_result(message)
+
+    @filter.command(CMD_XUTIAN_INHERIT, "参悟虚天之主传承")
+    @_serialized_player_command
+    async def handle_xutian_inherit(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        async with self._xutian_treasury_lock:
+            async with self._xt_world_lock:
+                result = None
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        latest = await self.db.get_player(doc.uid)
+                        if latest is None:
+                            result = (False, "角色档案已变化，请重新踏入仙途。")
+                        else:
+                            doc = PlayerDoc(**latest)
+                            inventory = await self.db.get_inventory(doc.uid)
+                            has_voucher = int(inventory.get("虚天之主传承", 0) or 0) > 0
+                            inherited = xt_mod.has_xutian_inheritance(doc)
+                            if not inherited and not has_voucher:
+                                result = (False, "你尚未得到【虚天之主传承】。")
+                            else:
+                                state = await self.db.get_calamity()
+                                world = xt_mod.world_of(state)
+                                d = doc.model_copy(deep=True)
+                                _changed, boat_message = xt_mod.grant_xutian_boat(
+                                    d, world, time.time())
+                                recipe_message = "\n已解锁 #合成 劫光令、定神丹和太虚养神丹炼制。"
+                                xt_mod.set_world(state, world)
+                                if not inherited and not await self.db.remove_item(
+                                        doc.uid, "虚天之主传承", 1):
+                                    raise RuntimeError("传承库存已变化，认主事务已回滚")
+                                await self.db.save_player(d.model_dump())
+                                await self.db.save_calamity(state)
+                                title = "【虚天之主·传承同步】" if inherited else "【虚天之主·传承认主】"
+                                result = (True, title + recipe_message + "\n" + boat_message)
+        if result is not None:
+            yield event.plain_result(result[1])
+
     @staticmethod
     def _xt_clean(arg: str) -> str:
         """去掉 QQ 官方 @ 群员留下的文本标记，只留指令参数。"""
@@ -29096,11 +35138,42 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        world = xt_mod.world_of(await self.db.get_calamity())
+        state = await self.db.get_calamity()
+        world = xt_mod.world_of(state)
+        dao_name = self._dao_treasure_authority(doc, state)
+        if dao_name == "永恒仙圖":
+            display_name = dao_name
+        else:
+            owner = (world.get("owners") or {}).get(dao_name)
+            display_name = str((owner or {}).get("name") or dao_name)
+        if dao_name and dao_name not in xt_mod.CATALOG:
+            name = str((getattr(doc, "ext", {}) or {}).get("dt", {}).get("display_name") or dao_name)
+            authority = {
+                "生死": "生死簿：本場一次改寫致死結局並抹去對手一次復生",
+                "命運": "命運重書：本人首擊必定暴擊，對手首次暴擊被否決",
+                "万法": "万法道痕：每三次攻伐反演一次法则伤害",
+                "世界": "一界镇压：五次行动内减伤35%，并改变双方遁速",
+            }
+            equipped = dt_mod.equipped_item(doc)
+            lines = [f"【大道至宝·{name}】", f"器主：{owner.get('name') if isinstance(owner, dict) else doc.name}",
+                     f"主权柄：{(getattr(doc, 'ext', {}) or {}).get('dt', {}).get('authority') or '未选择'}",
+                     f"效果：{authority.get((getattr(doc, 'ext', {}) or {}).get('dt', {}).get('authority'), '无')}",
+                     f"终极功法：{(getattr(doc, 'ext', {}) or {}).get('dt', {}).get('technique') or '未推演'}",
+                     f"大道界：{(getattr(doc, 'ext', {}) or {}).get('dt', {}).get('dao_world') or '未开辟'}",
+                     f"属性：固定三维各 +{dt_mod.FLAT_ALL:,}（最终加算），套装层加法 +{dt_mod.RATIO_ALL:g}；完整度不缩放，暴击 0",
+                     f"状态：{'已装备' if equipped else '未装备'}｜器名需用 #大道至宝改名 设置。"]
+            async for r in self._smart(event, "\n".join(lines), title):
+                yield r
+            return
+        if dao_name:
+            async for r in self._smart(event, xt_mod.eternal_description(doc, world), title):
+                yield r
+            return
         async for r in self._smart(event, fn(doc, world, time.time()), title):
             yield r
 
-    async def _xt_dispatch(self, event, title, fn, need_inv=False):
+    async def _xt_dispatch(self, event, title, fn, need_inv=False, world_mutation=False,
+                           world_lock_held=False):
         """统一分发：全服状态 + 玩家档 + 物品增减（复用 B6 的事务落库）。"""
         if not self._allowed(event):
             return
@@ -29108,15 +35181,53 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        result = None
+        async with self._pl_lock(doc.uid):
+            if world_mutation:
+                if world_lock_held:
+                    result = await self._xt_apply_dispatch(
+                        doc.uid, title, fn, need_inv, persist_world=True)
+                else:
+                    async with self._xt_world_lock:
+                        async with self.db.calamity_lock:
+                            async with self.db.transaction(immediate=True):
+                                result = await self._xt_apply_dispatch(
+                                    doc.uid, title, fn, need_inv, persist_world=True)
+            else:
+                async with self.db.transaction(immediate=True):
+                    result = await self._xt_apply_dispatch(
+                        doc.uid, title, fn, need_inv, persist_world=False)
+        if result[0]:
+            async for r in self._smart(event, result[1], title):
+                yield r
+        else:
+            yield event.plain_result(result[1])
+
+    async def _xt_apply_dispatch(self, uid, title, fn, need_inv, *, persist_world):
+        latest = await self.db.get_player(str(uid))
+        if latest is None:
+            return False, "角色档案已变化，请重新踏入仙途。", {}
+        doc = PlayerDoc(**latest)
         inv = await self.db.get_inventory(doc.uid) if need_inv else {}
         state = await self.db.get_calamity()
         world = xt_mod.world_of(state)
-        now = time.time()
-        result = fn(doc, inv, world, now)
-        xt_mod.set_world(state, world)
-        await self.db.save_calamity(state)
-        async for r in self._dz_finish(event, doc, result, title):
-            yield r
+        result = fn(doc, inv, world, time.time())
+        if persist_world:
+            xt_mod.sync_equipped_world(doc, world)
+            xt_mod.set_world(state, world)
+        for item_name, amount in result[2].items():
+            if amount < 0 and not await self.db.remove_item(doc.uid, item_name, -amount):
+                raise RuntimeError(f"「{item_name}」库存已变化，操作事务已回滚")
+        for item_name, amount in result[2].items():
+            if amount > 0:
+                await self.db.add_items(doc.uid, {item_name: amount})
+        await self.db.save_player(doc.model_dump())
+        if persist_world:
+            await self.db.save_calamity(state)
+        return result
+
+    async def _xt_world_year(self) -> int:
+        return max(0, int((await self._era_state()).get("years_total", 0) or 0))
 
     @filter.command(CMD_XT_CATALOG, "23 件先天至宝图鉴 / 单件详情（别名 #先天至宝图鉴）", alias={CMD_XT_CATALOG_ALIAS})
     async def handle_xt_catalog(self, event: AstrMessageEvent, arg: str = ""):
@@ -29153,15 +35264,23 @@ class ZhutianPlugin(Star):
     async def handle_xt_claim(self, event: AstrMessageEvent, arg: str = ""):
         name = self._xt_clean(arg)
         async for r in self._xt_dispatch(event, "至宝择主",
-                lambda d, inv, w, t: xt_mod.claim(d, name, inv, w, t, random.Random()), True):
+                lambda d, inv, w, t: xt_mod.claim(d, name, inv, w, t, random.Random()),
+                True, world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_EQUIP, "切换执掌（一人同时只可执掌 1 件）")
     async def handle_xt_equip(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
         name = self._xt_clean(arg)
-        async for r in self._xt_dispatch(event, "执掌先天至宝",
-                lambda d, inv, w, t: xt_mod.equip(d, name, w, t)):
-            yield r
+        async for result in self._xt_dispatch(
+                event, "执掌先天至宝", lambda d, inv, w, t: xt_mod.equip(d, name, w, t),
+                world_mutation=True):
+            yield result
 
     @filter.command(CMD_XT_TRANSFER, "@道友 至宝名：全服归属移交，CD 与蓄势一并迁移")
     async def handle_xt_transfer(self, event: AstrMessageEvent, arg: str = ""):
@@ -29177,17 +35296,34 @@ class ZhutianPlugin(Star):
         if not target:
             yield event.plain_result(f"格式：{CMD_XT_TRANSFER} @道友 至宝名")
             return
-        trow = await self.db.get_player(target)
-        tdoc = PlayerDoc(**trow) if trow else None
-        state = await self.db.get_calamity()
-        world = xt_mod.world_of(state)
-        result = xt_mod.transfer(doc, target, name, world, tdoc, time.time())
-        xt_mod.set_world(state, world)
-        await self.db.save_calamity(state)
-        if tdoc is not None:
-            await self.db.save_player(tdoc.model_dump())
-        async for r in self._dz_finish(event, doc, result, "移交至宝归属"):
-            yield r
+        target_id = str(target)
+        async with self._pl_locks_for(doc.uid, target_id):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        source_row = await self.db.get_player(doc.uid)
+                        target_row = await self.db.get_player(target_id)
+                        if source_row is None:
+                            result = (False, "你的角色档案已变化，请重新踏入仙途。", {})
+                        else:
+                            doc = PlayerDoc(**source_row)
+                            target_doc = PlayerDoc(**target_row) if target_row else None
+                            state = await self.db.get_calamity()
+                            world = xt_mod.world_of(state)
+                            result = xt_mod.transfer(doc, target_id, name, world, target_doc, time.time())
+                            xt_mod.sync_equipped_world(doc, world)
+                            if target_doc is not None:
+                                xt_mod.sync_equipped_world(target_doc, world)
+                                await self.db.save_player(target_doc.model_dump())
+                            xt_mod.set_world(state, world)
+                            await self.db.save_player(doc.model_dump())
+                            for item_name, amount in result[2].items():
+                                if amount < 0 and not await self.db.remove_item(doc.uid, item_name, -amount):
+                                    raise RuntimeError(f"「{item_name}」库存已变化，移交事务已回滚")
+                                if amount > 0:
+                                    await self.db.add_items(doc.uid, {item_name: amount})
+                            await self.db.save_calamity(state)
+        yield event.plain_result(result[1])
 
     @filter.command(CMD_XT_GUARD, "蓄势：渡劫伤害 / 内景地失败率 -30%")
     async def handle_xt_guard(self, event: AstrMessageEvent):
@@ -29221,27 +35357,30 @@ class ZhutianPlugin(Star):
     async def handle_xt_fuse(self, event: AstrMessageEvent, arg: str = ""):
         a = self._xt_clean(arg)
         async for r in self._xt_dispatch(event, "炼妖融合",
-                lambda d, inv, w, t: xt_mod.fuse_pet(d, inv, w, a, t), True):
+                lambda d, inv, w, t: xt_mod.fuse_pet(d, inv, w, a, t, self.item_index.get), True):
             yield r
 
     @filter.command(CMD_XT_LANDSCAPE, "灵界裂缝|副本：展开 6 小时山河投影")
     async def handle_xt_landscape(self, event: AstrMessageEvent, arg: str = ""):
         a = self._xt_clean(arg)
         async for r in self._xt_dispatch(event, "收摄山河",
-                lambda d, inv, w, t: xt_mod.capture_landscape(d, w, a, t)):
+                lambda d, inv, w, t: xt_mod.capture_landscape(d, w, a, t),
+                world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_LANDSCAPE_INVITE, "@道友：共享山河投影（最多 2 人）")
     async def handle_xt_landscape_invite(self, event: AstrMessageEvent, arg: str = ""):
         who = self._at_target(event) or self._xt_clean(arg)
         async for r in self._xt_dispatch(event, "邀请山河投影",
-                lambda d, inv, w, t: xt_mod.invite_landscape(d, w, who, t)):
+                lambda d, inv, w, t: xt_mod.invite_landscape(d, w, who, t),
+                world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_LANDSCAPE_HARVEST, "领取山河投影累计修为与灵石")
     async def handle_xt_landscape_harvest(self, event: AstrMessageEvent):
         async for r in self._xt_dispatch(event, "山河收获",
-                lambda d, inv, w, t: xt_mod.landscape_harvest(d, w, t)):
+                lambda d, inv, w, t: xt_mod.landscape_harvest(d, w, t),
+                world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_PANGU, "蓄势：敌防御归零 + 削血 + 洗劫翻倍")
@@ -29272,20 +35411,52 @@ class ZhutianPlugin(Star):
     async def handle_xt_decree(self, event: AstrMessageEvent, arg: str = ""):
         a = self._xt_clean(arg)
         async for r in self._xt_dispatch(event, "人皇敕令",
-                lambda d, inv, w, t: xt_mod.decree(d, w, a, t)):
+                lambda d, inv, w, t: xt_mod.decree(
+                    d, w, a, t, plane.current(plane.state_of(d))),
+                world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_BORROW, "领 1200 分钟闭关收益（每人每敕令 1 次）")
     async def handle_xt_borrow(self, event: AstrMessageEvent):
-        async for r in self._xt_dispatch(event, "借人皇气运修炼",
-                lambda d, inv, w, t: xt_mod.borrow_decree(d, w, t)):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        result = (False, "角色档案已变化，请重新踏入仙途。", {})
+        async with self._pl_lock(doc.uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        latest = await self.db.get_player(doc.uid)
+                        if latest is not None:
+                            doc = PlayerDoc(**latest)
+                            state = await self.db.get_calamity()
+                            world = xt_mod.world_of(state)
+                            now = time.time()
+                            extra_multiplier = await self._sect_kongtong_multiplier(doc, world)
+                            result = xt_mod.borrow_decree(
+                                doc, world, now,
+                                exp_per_minute=await self._cultivation_exp_per_min(doc, now),
+                                extra_cultivation_multiplier=extra_multiplier,
+                                plane_name=plane.current(plane.state_of(doc)))
+                            if result[0]:
+                                xt_mod.set_world(state, world)
+                                await self.db.save_calamity(state)
+                                await self.db.save_player(doc.model_dump())
+        if not result[0]:
+            yield event.plain_result(result[1])
+            return
+        async for r in self._smart(event, result[1], "借人皇气运修炼"):
             yield r
 
     @filter.command(CMD_XT_REINC, "@道友：24 小时免疫强制寿元轮回")
     async def handle_xt_reinc(self, event: AstrMessageEvent, arg: str = ""):
         who = self._at_target(event) or self._xt_clean(arg) or ""
         async for r in self._xt_dispatch(event, "执掌轮回",
-                lambda d, inv, w, t: xt_mod.protect_reincarnation(d, w, who, t)):
+                lambda d, inv, w, t: xt_mod.protect_reincarnation(d, w, who, t),
+                world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_TAIJI, "阴|阳：化伤反击 30% ⇄ 吸血 25%（无 CD）")
@@ -29303,28 +35474,161 @@ class ZhutianPlugin(Star):
 
     @filter.command(CMD_XT_SHIP_INVITE, "@道友：登舟（乘员 ≤3 人）")
     async def handle_xt_ship_invite(self, event: AstrMessageEvent, arg: str = ""):
-        who = self._at_target(event) or self._xt_clean(arg)
-        async for r in self._xt_dispatch(event, "邀请登舟",
-                lambda d, inv, w, t: xt_mod.ship_invite(d, w, who, t)):
-            yield r
+        if not self._allowed(event):
+            return
+        owner, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        target_uid = str(self._at_target(event) or "").strip()
+        if not target_uid:
+            yield event.plain_result("用法：#邀请登舟 @玩家。请通过 @ 选择道友，不能直接填写账号。")
+            return
+        if target_uid == str(owner.uid):
+            yield event.plain_result("你已经在掌舵虚天舟。")
+            return
+
+        result = None
+        async with self._pl_locks_for(owner.uid, target_uid):
+            async with self.db.transaction(immediate=True):
+                owner_raw = await self.db.get_player(str(owner.uid))
+                target_raw = await self.db.get_player(target_uid)
+                if owner_raw is None:
+                    result = (False, "船主存档已变化，请重新踏入仙途。", {})
+                elif target_raw is None:
+                    result = (False, "目标尚未踏入仙途，无法登舟。", {})
+                else:
+                    owner_doc, target_doc = PlayerDoc(**owner_raw), PlayerDoc(**target_raw)
+                    cal_state = await self.db.get_calamity()
+                    world = xt_mod.world_of(cal_state)
+                    if xt_mod.migrate_ship_relation(owner_doc, target_doc, time.time()):
+                        await self.db.save_player(owner_doc.model_dump())
+                        await self.db.save_player(target_doc.model_dump())
+                    result = xt_mod.ship_invite(owner_doc, target_doc, time.time(), world)
+                    await self.db.save_player(owner_doc.model_dump())
+                    await self.db.save_player(target_doc.model_dump())
+        yield event.plain_result(result[1])
 
     @filter.command(CMD_XT_SHIP_ACCEPT, "就座，6 小时内穿梭耗时 -40%")
     async def handle_xt_ship_accept(self, event: AstrMessageEvent):
-        async for r in self._xt_dispatch(event, "同意登舟",
-                lambda d, inv, w, t: xt_mod.ship_accept(d, t)):
-            yield r
+        if not self._allowed(event):
+            return
+        passenger, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        initial_state = xt_mod.ensure(passenger)
+        invitation = initial_state.get("ship_invitation")
+        owner_uid = str(invitation.get("owner_uid") or "") if isinstance(invitation, Mapping) else ""
+        if not owner_uid:
+            yield event.plain_result("当前没有等待确认的虚天舟邀请。")
+            return
+        result = None
+        async with self._pl_locks_for(passenger.uid, owner_uid):
+            async with self.db.transaction(immediate=True):
+                passenger_raw = await self.db.get_player(str(passenger.uid))
+                owner_raw = await self.db.get_player(owner_uid)
+                if passenger_raw is None:
+                    result = (False, "乘客存档已变化，请重新踏入仙途。", {})
+                else:
+                    passenger_doc = PlayerDoc(**passenger_raw)
+                    current_invitation = xt_mod.ensure(passenger_doc).get("ship_invitation")
+                    current_owner_uid = (str(current_invitation.get("owner_uid") or "")
+                                         if isinstance(current_invitation, Mapping) else "")
+                    if current_owner_uid != owner_uid:
+                        result = (False, "登舟邀请已变化，请让船主重新邀请。", {})
+                    else:
+                        if owner_raw is not None:
+                            owner_doc = PlayerDoc(**owner_raw)
+                            if xt_mod.migrate_ship_relation(owner_doc, passenger_doc, time.time()):
+                                await self.db.save_player(owner_doc.model_dump())
+                                await self.db.save_player(passenger_doc.model_dump())
+                            owner_raw = owner_doc.model_dump()
+                        else:
+                            owner_doc = None
+                        cal_state = await self.db.get_calamity()
+                        world = xt_mod.world_of(cal_state)
+                        result = xt_mod.ship_accept(passenger_doc, owner_doc, time.time(), world)
+                        if owner_doc is not None:
+                            await self.db.save_player(owner_doc.model_dump())
+                        await self.db.save_player(passenger_doc.model_dump())
+        yield event.plain_result(result[1])
 
-    @filter.command(CMD_XT_SHIP_PANEL, "查看虚天舟乘员名单")
     async def handle_xt_ship_panel(self, event: AstrMessageEvent):
-        async for r in self._xt_dispatch(event, "虚天舟乘员",
-                lambda d, inv, w, t: xt_mod.ship_panel(d, t)):
-            yield r
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        result = None
+        names = []
+        async with self._pl_lock(doc.uid):
+            async with self.db.transaction():
+                raw = await self.db.get_player(str(doc.uid))
+                if raw is None:
+                    result = (False, "角色档案已变化，请重新踏入仙途。", {})
+                else:
+                    current = PlayerDoc(**raw)
+                    cal_state = await self.db.get_calamity()
+                    result = xt_mod.ship_panel(current, xt_mod.world_of(cal_state), time.time())
+                    if result[0]:
+                        uids = xt_mod.ship_members(current, time.time())[:3]
+                        await self.db.save_player(current.model_dump())
+                        await self.db.save_player(current.model_dump())
+                        for uid in uids:
+                            member = await self.db.get_player(uid)
+                            names.append((PlayerDoc(**member).name or uid[:8]) if member else uid[:8])
+        if result[0]:
+            yield event.plain_result("【虚天舟乘员】" + ("、".join(names) if names else "空舟")
+                                     + f"（{len(names)}/3）\n乘员可发送 {CMD_XT_SHIP_LEAVE} 自行离舟。")
+        else:
+            yield event.plain_result(result[1])
 
     @filter.command(CMD_XT_SHIP_LEAVE, "离舟并清空乘员")
     async def handle_xt_ship_leave(self, event: AstrMessageEvent):
-        async for r in self._xt_dispatch(event, "离开虚天舟",
-                lambda d, inv, w, t: xt_mod.ship_leave(d, t)):
-            yield r
+        if not self._allowed(event):
+            return
+        passenger, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        passenger_state = xt_mod.ensure(passenger)
+        owner_uid = str(passenger_state.get("ship_owner") or "")
+        if not owner_uid:
+            legacy = passenger.ext.get("legacy_source")
+            owner_uid = str(legacy.get("虚天舟船主") or "") if isinstance(legacy, Mapping) else ""
+        if not owner_uid:
+            for raw in await self.db.all_players():
+                candidate_uid = str(raw.get("uid") or "")
+                if not candidate_uid or candidate_uid == str(passenger.uid):
+                    continue
+                candidate_doc = PlayerDoc(**raw)
+                if xt_mod.migrate_ship_relation(candidate_doc, passenger, time.time()):
+                    owner_uid = candidate_uid
+                    break
+        if not owner_uid:
+            yield event.plain_result("你当前不在任何虚天舟上。")
+            return
+        result = None
+        async with self._pl_locks_for(passenger.uid, owner_uid):
+            async with self.db.transaction(immediate=True):
+                passenger_raw = await self.db.get_player(str(passenger.uid))
+                owner_raw = await self.db.get_player(owner_uid)
+                if passenger_raw is None:
+                    result = (False, "乘客存档已变化，请重新踏入仙途。", {})
+                else:
+                    passenger_doc = PlayerDoc(**passenger_raw)
+                    owner_doc = PlayerDoc(**owner_raw) if owner_raw is not None else None
+                    if owner_doc is not None:
+                        if xt_mod.migrate_ship_relation(owner_doc, passenger_doc, time.time()):
+                            await self.db.save_player(owner_doc.model_dump())
+                            await self.db.save_player(passenger_doc.model_dump())
+                    result = xt_mod.ship_leave(passenger_doc, owner_doc, time.time())
+                    if owner_doc is not None:
+                        await self.db.save_player(owner_doc.model_dump())
+                    await self.db.save_player(passenger_doc.model_dump())
+        yield event.plain_result(result[1])
 
     @filter.command(CMD_XT_TAICHU, "蓄势：首击 ×2.5（别名 #太初斩道）", alias={CMD_XT_TAICHU_ALIAS})
     async def handle_xt_taichu(self, event: AstrMessageEvent):
@@ -29359,7 +35663,7 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_XT_BODHI, "72 时辰闭关顿悟（收益 ×2，别名 #菩提顿悟）", alias={CMD_XT_BODHI_ALIAS})
     async def handle_xt_bodhi(self, event: AstrMessageEvent):
         async for r in self._xt_dispatch(event, "菩提悟道",
-                lambda d, inv, w, t: xt_mod.bodhi(d, w, t)):
+                lambda d, inv, w, t: xt_mod.bodhi(d, w, t, random.Random())):
             yield r
 
     @filter.command(CMD_XT_CAUSALITY, "燃灯解因，消减 40 点因果债（别名 #燃灯解因）", alias={CMD_XT_CAUSALITY_ALIAS})
@@ -29382,8 +35686,11 @@ class ZhutianPlugin(Star):
 
     @filter.command(CMD_XT_ETERNAL, "九宝齐聚 + 三材，孕育 / 成形全服唯一大道至宝")
     async def handle_xt_eternal(self, event: AstrMessageEvent):
+        world_year = await self._xt_world_year()
         async for r in self._xt_dispatch(event, "合成永恒仙图",
-                lambda d, inv, w, t: xt_mod.synthesize_eternal(d, inv, w, t), True):
+                lambda d, inv, w, t: xt_mod.synthesize_eternal(
+                    d, inv, w, t, world_year=world_year),
+                True, world_mutation=True):
             yield r
 
     @filter.command(CMD_XT_HISTORY, "列出可改写的「身灭道消」记录")
@@ -29400,7 +35707,8 @@ class ZhutianPlugin(Star):
             yield r
 
     # ─────────────────── W8-C3 大道炼器 · 文明大道至宝 ───────────────────
-    async def _dt_dispatch(self, event, title, fn, need_inv=False, need_target=False):
+    async def _dt_dispatch(self, event, title, fn, need_inv=False, need_target=False,
+                           dynamic_name: str = ""):
         """统一分发：全服熔炉 + 世界年 + 玩家档 + 物品增减（复用 B6 事务落库）。"""
         if not self._allowed(event):
             return
@@ -29409,27 +35717,95 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         inv = await self.db.get_inventory(doc.uid) if need_inv else {}
-        state = await self.db.get_calamity()
-        world = dt_mod.world_of(state)
-        years = int((await self._era_state()).get("years_total") or 0)
-        now = time.time()
-        notes = dt_mod.advance(world, years, now)
-        tdoc = None
-        if need_target:
-            uid = self._at_target(event)
-            if uid:
-                row = await self.db.get_player(uid)
-                tdoc = PlayerDoc(**row) if row else None
-        result = fn(doc, inv, world, years, tdoc, now)
-        dt_mod.sync_treasure(doc, world)
-        dt_mod.set_world(state, world)
-        await self.db.save_calamity(state)
-        if tdoc is not None:
-            await self.db.save_player(tdoc.model_dump())
-        if notes:
-            ok, msg, delta = result
-            result = (ok, msg + "\n" + "\n".join(notes), delta)
-        async for r in self._dz_finish(event, doc, result, title):
+        async with self._pl_lock(doc.uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    async with self.db.transaction(immediate=True):
+                        latest = await self.db.get_player(doc.uid)
+                        if latest is None:
+                            result = (False, "角色档案已变化，请重新踏入仙途。", {})
+                            yield event.plain_result(result[1])
+                            return
+                        doc = PlayerDoc(**latest)
+                        inv = await self.db.get_inventory(doc.uid) if need_inv else {}
+                        state = await self.db.get_calamity()
+                        world = dt_mod.world_of(state)
+                        years = int((await self._era_state()).get("years_total") or 0)
+                        now = time.time()
+                        notes = dt_mod.advance(world, years, now)
+                        tdoc = None
+                        if need_target:
+                            uid = self._at_target(event)
+                            if uid:
+                                row = await self.db.get_player(uid)
+                                tdoc = PlayerDoc(**row) if row else None
+                        before_owner = (world.get("treasure") or {}).get("owner_id")
+                        if title == "文明大道至宝":
+                            result = dt_mod.claim_treasure(doc, inv, world, years)
+                        elif title == "推演终极功法":
+                            # Restore legacy authored rows before enforcing global name
+                            # uniqueness. Keep the registry check and producer write under
+                            # the same lock and transaction boundary.
+                            await self._sync_all_authored_gongfa(world, now)
+                            source_names = {
+                                str(row.get("name"))
+                                for table_name in ("item/功法列表", "Timelimit/限定功法")
+                                for row in (self.content.table(table_name) or [])
+                                if isinstance(row, Mapping) and row.get("name")
+                            }
+                            source_names.update(
+                                str(name) for name, row in self.item_index.items()
+                                if isinstance(row, Mapping) and row.get("class") == "功法"
+                            )
+                            if dynamic_name and dynamic_name in source_names:
+                                result = (False, f"诸天已有功法【{dynamic_name}】，不可重名推演。", {})
+                            else:
+                                result = fn(doc, inv, world, years, tdoc, now)
+                        else:
+                            result = fn(doc, inv, world, years, tdoc, now)
+                        dt_mod.sync_treasure(doc, world)
+                        dt_mod.set_world(state, world)
+                        if tdoc is not None:
+                            await self.db.save_player(tdoc.model_dump())
+                        for name, qty in dict(result[2] or {}).items():
+                            if qty > 0:
+                                await self.db.add_items(doc.uid, {name: qty})
+                            elif qty < 0 and not await self.db.remove_item(doc.uid, name, -qty):
+                                raise RuntimeError(f"纳戒中「{name}」库存不足，交易已回滚")
+                        if before_owner == str(doc.uid):
+                            old_name = str((world.get("treasure") or {}).get("name") or "")
+                            cards = doc.ext.get(dt_mod.ITEMS_KEY)
+                            equipment_map = doc.ext.get("equipment")
+                            slot_value = equipment_map.get("至宝") if isinstance(equipment_map, dict) else None
+                            slot_name = (slot_value.get("name") if isinstance(slot_value, dict)
+                                         else slot_value)
+                            if isinstance(cards, dict) and old_name:
+                                if old_name not in cards and str(dt_mod._player(doc).get("owned") or "") == old_name:
+                                    cards[old_name] = dt_mod.create_item(world["treasure"])
+                                for key in list(cards):
+                                    card = cards[key]
+                                    if dt_mod.is_item(card) and dt_mod.is_bound_to(card, doc.uid):
+                                        if key != old_name:
+                                            cards.pop(key, None)
+                                        else:
+                                            cards[key] = dt_mod.create_item(world["treasure"])
+                                            if dt_mod._player(doc).get("display_name"):
+                                                cards[key]["自定义名称"] = dt_mod._player(doc)["display_name"]
+                            if (isinstance(slot_value, dict) and dt_mod.is_item(slot_value)
+                                    and dt_mod.is_bound_to(slot_value, doc.uid)):
+                                slot_value.update(dt_mod.create_item(world["treasure"]))
+                                if dt_mod._player(doc).get("display_name"):
+                                    slot_value["自定义名称"] = dt_mod._player(doc)["display_name"]
+                            elif str(slot_name or "") == old_name and old_name:
+                                equipment_map["至宝"] = dt_mod.create_item(world["treasure"])
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_calamity(state)
+                        if title == "推演终极功法" and result[0]:
+                            self._dynamic_gongfa = gft_mod.dynamic_gongfa_index(world)
+                        if notes:
+                            ok, msg, delta = result
+                            result = (ok, msg + "\n" + "\n".join(notes), {})
+        async for r in self._smart(event, result[1], title):
             yield r
 
     @filter.command(CMD_DT_HELP, "大道炼器全部指令一览")
@@ -29502,7 +35878,8 @@ class ZhutianPlugin(Star):
     async def handle_dt_rename(self, event: AstrMessageEvent, arg: str = ""):
         a = self._xt_clean(arg)
         async for r in self._dt_dispatch(event, "大道至宝改名",
-                lambda d, i, w, y, td, t: dt_mod.rename(d, a, w)):
+                lambda d, i, w, y, td, t: dt_mod.rename(
+                    d, a, w, lambda name: name in self.item_index or bool(self._item_card(d, name)))):
             yield r
 
     @filter.command(CMD_DT_DECREE, "敕令大道 生死|命运|万法|世界：定战斗开场权柄")
@@ -29534,7 +35911,7 @@ class ZhutianPlugin(Star):
                     d, td, a, "fate", w, self.content, t), need_target=True):
             yield r
 
-    @filter.command(CMD_DT_APT, "耗 3/6 本源重塑天资（十级，改三维乘区）")
+    @filter.command(CMD_DT_APT, "耗 3/6 本源重塑天资（十级，改等级与评价）")
     async def handle_dt_apt(self, event: AstrMessageEvent, arg: str = ""):
         a = self._xt_clean(arg)
         async for r in self._dt_dispatch(event, "重塑天资",
@@ -29549,10 +35926,24 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_DT_TECH, "耗 8 本源推演终极功法（每件至宝一次）")
+    @_serialized_player_command
     async def handle_dt_tech(self, event: AstrMessageEvent, arg: str = ""):
         a = self._xt_clean(arg)
+        existing_names = {
+            str(row.get("name"))
+            for table_name in ("item/功法列表", "Timelimit/限定功法",
+                               "item/时空功法", "item/玩家自创帝经")
+            for row in (self.content.table(table_name) or [])
+            if isinstance(row, Mapping) and row.get("name") and row.get("class") == "功法"
+        }
+        existing_names.update(
+            str(name) for name, row in self.item_index.items()
+            if isinstance(row, Mapping) and row.get("class") == "功法"
+        )
         async for r in self._dt_dispatch(event, "推演终极功法",
-                lambda d, i, w, y, td, t: dt_mod.deduce(d, a, w)):
+                lambda d, i, w, y, td, t: dt_mod.deduce(
+                    d, a, w, existing_names=existing_names, now=t),
+                dynamic_name=dt_mod.technique_request(a)[0]):
             yield r
 
     @filter.command(CMD_DT_WORLD, "耗 12 本源开辟大道界（每件至宝一次）")
@@ -29971,6 +36362,57 @@ class ZhutianPlugin(Star):
 
 
     # ---------------------------------------------------------------- W8-D3 诡异大祭
+    async def _pd_tick(self, state: dict, w: dict, world_year: int,
+                       now: float) -> list[str]:
+        """原版 WeimianDestruction 世界纪年时钟：大祭期间首轮 10 秒后、此后每 2000 纪年
+        随机祭灭至多 2 个位面；低于准仙帝（权柄 20）者入永寂名单，以上传送回凡间。"""
+        pd_state = pd_mod.state_of(state)
+        if not pd_state.get("active"):
+            return []
+        destroyed = state.get("destroyed_planes")
+        destroyed = destroyed if isinstance(destroyed, dict) else {}
+        strikes = pd_mod.tick(pd_state, world_year, now, destroyed,
+                              random.Random(f"pd:{world_year}:{int(now)}"))
+        if not strikes:
+            return []
+        rows = state.setdefault("destroyed_planes", {})
+        if not isinstance(rows, dict):
+            rows = state["destroyed_planes"] = {}
+        players: list[tuple[str, str, str, int]] = []
+        changed: list[PlayerDoc] = []
+        for raw in await self.db.all_players():
+            try:
+                p = PlayerDoc(**raw)
+            except Exception:
+                continue
+            ps = plane.state_of(p)
+            cur = str(ps.get("current") or "")
+            if cur not in strikes:
+                continue
+            tier = authority_mod.authority_21(p)
+            players.append((p.uid, p.name or p.uid, cur, tier))
+            if tier >= 20:
+                ps["current"] = plane.DEFAULT_PLANE
+                known = ps.setdefault("known", [plane.DEFAULT_PLANE])
+                if plane.DEFAULT_PLANE not in known:
+                    known.insert(0, plane.DEFAULT_PLANE)
+                changed.append(p)
+        for name in strikes:
+            rows[name] = {"source": "诡异大祭·毁灭时钟", "at": now,
+                          "world_year": int(world_year)}
+            if name not in w["plane_log"]:
+                w["plane_log"].append(name)
+        dead = ss_mod.record_yongji(w, players, now, tier_floor=20)
+        async with _db_transaction_if_needed(self.db):
+            for p in changed:
+                await self.db.save_player(p.model_dump())
+        notes = [f"【诡异大祭·位面崩灭】厄土仙帝一掌祭灭「{'、'.join(strikes)}」，界门永闭。"]
+        if changed:
+            notes.append(f"准仙帝及以上 {len(changed)} 人于崩灭中存活，已传送回凡间。")
+        if dead:
+            notes.append(f"坠入永寂 {dead} 人（仅登记名单，存档未删）。")
+        return notes
+
     async def _ss_dispatch(self, event, title, fn, admin=False):
         """统一分发：惰性 advance → 执行指令 → 落位面后果/永寂名单/全服状态 → 落玩家档。"""
         if not self._allowed(event):
@@ -29989,8 +36431,18 @@ class ZhutianPlugin(Star):
         rng = random.Random(f"{doc.uid}:ss:{time.time_ns()}")
         stats = self._stats(doc)
         notes, ops = ss_mod.advance(w, years, now, stats, rng)
+        act = w.get("active")
+        pd_mod.sync(state, f"ss:{act.get('id')}"
+                    if isinstance(act, dict) and act.get("type") == "big" else None,
+                    years, now)
+        notes = list(notes) + await self._pd_tick(state, w, years, now)
         # 临时视图：core 的 world_of 只保留 DEFAULTS 键，故不会落库
         w["destroyed_view"] = dict(state.get("destroyed_planes") or {})
+        dark = state.get("dark_revolt") if isinstance(state.get("dark_revolt"), dict) else {}
+        destruction = dark.get("destruction") if isinstance(dark.get("destruction"), dict) else {}
+        if destruction:
+            w["destruction_view"] = dict(
+                destruction, first_round_pending=not int(destruction.get("rounds", 0) or 0))
         ok, msg, delta, ops2 = fn(doc, w, years, now, rng, bool(event.is_admin), stats)
         ops = list(ops) + list(ops2)
         rows = state.setdefault("destroyed_planes", {})
@@ -30417,71 +36869,151 @@ class ZhutianPlugin(Star):
         from .core.combat import run_raid
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
+        initial_doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        state, w = await self._tb_state()
-        now = time.time()
-        team = await self._raid_expire(await self.db.active_raid_of(doc.uid))
-        if not team or not tb_mod.is_emperor_team(w, team.get("code")):
+        initial_team = await self._raid_expire(await self.db.active_raid_of(initial_doc.uid))
+        if not initial_team:
             yield event.plain_result(f"你不在迎战帝尊的队伍里。先发 {CMD_TB_CREATE}。")
             return
-        code = str(team["code"])
-        members = await self.db.raid_members(code)
-        ok, msg = tb_mod.can_start_emperor(
-            doc, w, team, len(members), authority_mod.authority_21(doc),
-            self._tb_plane_alive(state), now, team["leader_uid"] == doc.uid,
-        )
-        if not ok:
-            yield event.plain_result(msg)
+        code = str(initial_team["code"])
+        initial_members = await self.db.raid_members(code)
+        participants = sorted({str(member.get("uid") or "") for member in initial_members
+                               if member.get("uid")})
+        if str(initial_doc.uid) not in participants:
+            yield event.plain_result("你的玩家档案不可读，无法安全结算本场团本。")
             return
-        fighters = []
-        meta: list[tuple[str, PlayerDoc, dict]] = []
-        atks: list[int] = []
-        for m in members:
-            raw = await self.db.get_player(m["uid"])
-            if not raw:
-                continue
-            p = PlayerDoc(**raw)
-            st = self._stats(p)
-            hp_cur, hp_max = self._hp_pair(p)
-            s = tb_mod.player_state_of(p)
-            fighters.append(tb_mod.player_fighter(
-                m["uid"], m["name"] or m["uid"][:8], st.atk, st.defense,
-                hp_cur, hp_max, st.bao, int(s.get("zhezi", 0) or 0),
-                speed=100 + int(st.atk) % 97,
-            ))
-            atks.append(int(st.atk))
-            meta.append((m["uid"], p, s))
-        if not fighters:
-            yield event.plain_result("队伍成员档案不可读，无法开战。")
-            return
-        avg = sum(atks) // len(atks)
-        rng = random.Random(f"{code}:emperor:{now}")
-        boss = tb_mod.boss_fighter(avg, len(fighters), rng)
-        result = run_raid(fighters, boss, rng, max_rounds=tb_mod.RAID_ROUNDS)
-        # 先把 Boss 定标写回队伍表，再一次性落伤害账本与终局态
-        await self.db.start_raid(code, {
-            "hp": boss.hp, "hp_max": boss.hp_max, "atk": boss.atk,
-            "defense": boss.defense, "reward": 0,
-        })
-        await self.db.settle_raid_battle(
-            code, result.damage, result.boss_hp,
-            "victory" if result.win else "defeated", now,
-        )
-        for uid, p, s in meta:
-            p.ext["hp"] = int(result.player_hp.get(uid, 0) or 0)
-            if result.win:
-                s["wins"] = int(s.get("wins", 0) or 0) + 1
+
+        failure = ""
+        proficiency_lines: list[str] = []
+        async with AsyncExitStack() as locks:
+            for uid in participants:
+                await locks.enter_async_context(self._pl_lock(uid))
+
+            raw_leader = await self.db.get_player(initial_doc.uid)
+            if not raw_leader:
+                failure = "你的玩家档案已不可读，无法开战。"
             else:
-                tb_mod.defeat_penalty(p, s, now)
-            s["last_code"] = code
-            tb_mod.set_player(p, s)
-            await self.db.save_player(p.model_dump())
-        concl = tb_mod.settle_battle(w, code, result, members, now,
-                                     self._tb_plane_alive(state))
-        await self._tb_save(state, w)
+                doc = PlayerDoc(**raw_leader)
+                state, world = await self._tb_state()
+                team = await self._raid_expire(await self.db.active_raid_of(doc.uid))
+                if (not team or str(team.get("code")) != code
+                        or not tb_mod.is_emperor_team(world, code)):
+                    failure = "迎战帝尊队伍状态已变化，请重新发起。"
+
+            if not failure:
+                members = await self.db.raid_members(code)
+                current_uids = sorted({str(member.get("uid") or "") for member in members
+                                       if member.get("uid")})
+                if current_uids != participants:
+                    failure = "队伍成员已变化，请重新发起讨伐。"
+
+            if not failure:
+                now = time.time()
+                ok, msg = tb_mod.can_start_emperor(
+                    doc, world, team, len(members), authority_mod.authority_21(doc),
+                    self._tb_plane_alive(state), now, team["leader_uid"] == doc.uid,
+                )
+                if not ok:
+                    failure = msg
+
+            if not failure:
+                fighters = []
+                atks: list[int] = []
+                for member in members:
+                    raw = await self.db.get_player(member["uid"])
+                    if not raw:
+                        failure = "队伍成员档案不可读，无法开战。"
+                        break
+                    player = PlayerDoc(**raw)
+                    stats = self._stats(player)
+                    hp_cur, hp_max = self._hp_pair(player)
+                    fighters.append(tb_mod.player_fighter(
+                        member["uid"], member["name"] or member["uid"][:8],
+                        stats.atk, stats.defense, hp_cur, hp_max, stats.bao,
+                        speed=100 + int(stats.atk) % 97,
+                        doc=player, item_lookup=self.item_index.get,
+                        skill_tables=self._battle_skill_tables(),
+                    ))
+                    atks.append(int(stats.atk))
+
+                if not failure:
+                    avg = sum(atks) // len(atks)
+                    rng = random.Random(f"{code}:emperor:{now}")
+                    boss = tb_mod.boss_fighter(avg, len(fighters), rng)
+                    result = run_raid(fighters, boss, rng, max_rounds=tb_mod.RAID_ROUNDS)
+
+                    async with self.db.calamity_lock:
+                        async with self.db.transaction():
+                            latest_team = await self.db.get_raid(code)
+                            latest_members = await self.db.raid_members(code)
+                            latest_uids = sorted({str(member.get("uid") or "")
+                                                  for member in latest_members
+                                                  if member.get("uid")})
+                            if not latest_team or latest_team.get("status") != "recruiting":
+                                failure = "这支队伍已由其他请求发起讨伐，本次结果未保存。"
+                            elif latest_uids != participants:
+                                failure = "开战期间队伍成员发生变化，本场结果未保存，请重新发起。"
+                            else:
+                                latest_players: dict[str, PlayerDoc] = {}
+                                for uid in participants:
+                                    raw = await self.db.get_player(uid)
+                                    if not raw:
+                                        failure = "队员档案在结算前已消失，本场结果未保存。"
+                                        break
+                                    latest_players[uid] = PlayerDoc(**raw)
+
+                                if not failure:
+                                    latest_state = calamity.ensure(await self.db.get_calamity())
+                                    latest_world = tb_mod.world_of(latest_state)
+                                    if not tb_mod.is_emperor_team(latest_world, code):
+                                        failure = "帝尊队伍状态已改变，本场结果未保存。"
+                                    else:
+                                        started = await self.db.start_raid(code, {
+                                            "hp": boss.hp, "hp_max": boss.hp_max,
+                                            "atk": boss.atk, "defense": boss.defense,
+                                            "reward": 0,
+                                        })
+                                        if not started:
+                                            failure = "讨伐状态已改变，本场结果未保存。"
+                                    if not failure:
+                                        await self.db.settle_raid_battle(
+                                            code, result.damage, result.boss_hp,
+                                            "victory" if result.win else "defeated", now,
+                                        )
+                                        for uid, fresh in latest_players.items():
+                                            fresh.ext["hp"] = int(result.player_hp.get(uid, 0) or 0)
+                                            triggered = result.triggered_gongfa.get(uid, ())
+                                            gains = trib.settle_battle_proficiency(
+                                                fresh, triggered, now)
+                                            if gains:
+                                                proficiency_lines.append(
+                                                    f"{fresh.name or uid[:8]}本场功法熟练度：" +
+                                                    "、".join(
+                                                        f"{name}+{amount}"
+                                                        for name, amount in gains.items())
+                                                )
+                                            player_state = tb_mod.player_state_of(fresh)
+                                            if result.win:
+                                                player_state["wins"] = int(
+                                                    player_state.get("wins", 0) or 0) + 1
+                                            else:
+                                                tb_mod.defeat_penalty(fresh, player_state, now)
+                                            player_state["last_code"] = code
+                                            tb_mod.set_player(fresh, player_state)
+                                            await self.db.save_player(fresh.model_dump())
+
+                                        concl = tb_mod.settle_battle(
+                                            latest_world, code, result, latest_members, now,
+                                            self._tb_plane_alive(latest_state),
+                                        )
+                                        await self._tb_save(latest_state, latest_world)
+        if failure:
+            yield event.plain_result(failure)
+            return
+
+        result.log.extend(proficiency_lines)
         lines = [
             f"--- 迎战帝尊 · 队伍 {code} ---",
             f"全队 {len(fighters)} 人｜均攻 {avg:,}｜{result.rounds} 回合",
@@ -30491,11 +37023,10 @@ class ZhutianPlugin(Star):
         ]
         lines.extend(result.log[-14:])
         lines.append("")
-        lines.append(tb_mod.rank_text(w, code, 10))
+        lines.append(tb_mod.rank_text(latest_world, code, 10))
         lines.append(concl)
         async for r in self._smart(event, "\n".join(lines), "迎战帝尊"):
             yield r
-
     @filter.command(CMD_TB_LEAVE, "离开队伍（普通队/帝尊队通用）")
     async def handle_tb_leave(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -31000,7 +37531,8 @@ class ZhutianPlugin(Star):
             st_ = self._stats(doc)
             hp_cur, _hp_max = self._hp_pair(doc)
             me = build_fighter(doc, doc.name or "道友", st_.atk, st_.defense,
-                               max(1, int(hp_cur)), st_.bao, self.item_index.get)
+                               max(1, int(hp_cur)), st_.bao, self.item_index.get,
+                               skill_tables=self._battle_skill_tables())
             xgm_mod.set_hp_hint(xgm_mod.state_of(doc), _hp_max)
             # 审计 #14：仙古表 ÷1000 的敌属性对主轨+装备玩家过弱（打不动玩家），
             # 以玩家面板做下限钳制：攻 ≥45% 玩家攻、血 ≥60% 玩家上限、防 ≥40% 玩家攻。
@@ -31786,9 +38318,11 @@ class ZhutianPlugin(Star):
                 sb = self._stats(rival_doc)
                 hp_b, _ = self._hp_pair(rival_doc)
                 fa = build_fighter(doc, doc.name or "道友", sa.atk, sa.defense, max(1, int(hp_a)),
-                                   sa.bao, self.item_index.get)
+                                   sa.bao, self.item_index.get,
+                                   skill_tables=self._battle_skill_tables())
                 fb = build_fighter(rival_doc, rival_doc.name or "对手", sb.atk, sb.defense,
-                                   max(1, int(hp_b)), sb.bao, self.item_index.get)
+                                   max(1, int(hp_b)), sb.bao, self.item_index.get,
+                                   skill_tables=self._battle_skill_tables())
                 winner, log, a_hp, b_hp = run_1v1(fa, fb, random.Random(f"{doc.uid}:pvpf:{now_ms}"))
                 won = winner == 0
                 doc.ext["hp"] = max(1, int(a_hp))
@@ -32623,7 +39157,8 @@ class ZhutianPlugin(Star):
             await self._pe_save(doc, {})
         yield event.plain_result(msg)
 
-    @filter.command(CMD_MOJIE, "堕入魔界（魔头挂机历练·一次性结算）")
+    @filter.command(CMD_MOJIE, "堕入魔界（魔头挂机历练·60分钟）")
+    @_serialized_player_command
     async def handle_mojie(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -32631,18 +39166,72 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        s = motou.state_of(doc)
-        gate = ab_mod.mojie_gate(doc, s)
-        if gate:
-            yield event.plain_result(gate)
-            return
-        msg, _stones = ab_mod.mojie_run(doc, s, random.Random(f"{doc.uid}:mj:{time.time()}"))
-        d = doc.model_copy(deep=True)
-        d.ext["evil"] = dict(s)
-        d.ext["modao"] = float(s.get("modao", 0))
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
+        now = time.time()
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(str(doc.uid))
+            if not raw:
+                yield event.plain_result("玩家存档不存在。")
+                return
+            doc = PlayerDoc(**raw)
+            state = motou.state_of(doc)
+            ok, msg = ab_mod.start_mojie(doc, state, now)
+            if ok or "mojie_action" in doc.ext:
+                action = doc.ext.get("mojie_action")
+                group_id = str(event.get_group_id() or "")
+                if ok and isinstance(action, dict) and group_id:
+                    action["group_id"] = group_id
+                    action["platform_id"] = str(event.get_platform_id() or "")
+                await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
+
+    @filter.command(CMD_MOJIE_CLAIM, "魔界归来结算（行动结束后）")
+    @_serialized_player_command
+    async def handle_mojie_claim(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        now = time.time()
+        reservation_key = f"mojie:tick:{doc.uid}"
+        reservation_token = uuid.uuid4().hex
+        if not await self.db.reserve_action_reservation(reservation_key, reservation_token, now, 180):
+            yield event.plain_result("本轮魔界历练正在结算，请稍后查看状态。")
+            return
+        try:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(str(doc.uid))
+                if not raw:
+                    raise ValueError("玩家存档不存在。")
+                doc = PlayerDoc(**raw)
+                state = motou.state_of(doc)
+                restored = ab_mod.restore_legacy_mojie_action(doc, now)
+                result = ab_mod.settle_mojie_tick(
+                    doc, state, now,
+                    random.Random(f"{doc.uid}:mojie-settle:{int(now // 60)}"),
+                    self.content.table("item/魔界列表") or [], await self.db.get_inventory(doc.uid))
+                if not result[0]:
+                    if restored:
+                        await self.db.save_player(doc.model_dump())
+                    await self.db.release_action_reservation(reservation_key, reservation_token)
+                    yield event.plain_result(result[1])
+                    return
+                _, message, _, inventory_delta, _ = result
+                async def write_inventory(db):
+                    for item, delta in inventory_delta.items():
+                        if delta > 0:
+                            await db.add_items(doc.uid, {item: int(delta)})
+                        elif delta < 0 and not await db.remove_item(doc.uid, item, -int(delta)):
+                            raise RuntimeError(f"{item}数量已变化，魔界本轮未结算。")
+                if not await self.db.finalize_action_reservation_with_players(
+                        reservation_key, reservation_token, now + 60,
+                        [doc.model_dump()], extra_writes=write_inventory, valid_at=now):
+                    raise RuntimeError("魔界结算租约已失去所有权")
+        except BaseException:
+            await _release_action_reservation_quietly(self.db, reservation_key, reservation_token)
+            raise
+        yield event.plain_result(message)
 
 
     # ================================================================ W29 深度核查补漏 II：天机阁代币商店 + 轮回命签批量重抽
@@ -32885,7 +39474,18 @@ class ZhutianPlugin(Star):
     async def _cmd_route(self, event: AstrMessageEvent, cmd: str):
         """把按钮 command 路由到固定白名单中的既有 handler。"""
         cmd = str(cmd or "").strip()
+        chapter_choice = re.fullmatch(r"#奏响往世乐土之章\s+([12])", cmd)
+        if chapter_choice:
+            async for result in self.handle_ac_zhenwo_quantity(event, chapter_choice.group(1)):
+                yield result
+            return
+        if cmd == "#与爱莉希雅并肩":
+            async for result in self.handle_ac_zhenwo_quantity(event, "2"):
+                yield result
+            return
         table = {
+            "#奏响往世乐土之章": ("handle_ac_zhenwo", ""),
+            CMD_AC_ZHENWO: ("handle_ac_zhenwo_advance", ""),
             CMD_START: ("handle_start", ""),
             CMD_STATUS: ("handle_status", ""),
             CMD_SIGN: ("handle_sign", ""),
@@ -32953,12 +39553,14 @@ class ZhutianPlugin(Star):
         public = {"hb.grab", "xg.status", "tb.join", "tr.join", "tb.info",
                   "page.cmd", "pr.yes", "pr.no", "tb.leave",
                   "endless.meta_no", "faction.quit_no", "sublime.no",
+                  "rs.quit_no",
                   "xgd.cancel", "mg.keep", "pup.keep",
                   "ss.small", "ss.big", "dr.join", "dr.fight", "ip.rank"}
         if uid and act not in public and uid != me:
             yield event.plain_result("该按钮只属于发起者，请自行进入对应玩法操作。")
             return
         routes = {
+            "ac.zhenwo": ("handle_ac_zhenwo", ""),
             "xg.explore": ("handle_xgm_explore", ""),
             "xg.mercy": ("handle_xgn_mercy", ""),
             "xg.slaughter": ("handle_xgn_fish", ""),
@@ -32988,7 +39590,7 @@ class ZhutianPlugin(Star):
             "rebirth.no": ("handle_rebirth_no", ""),
             "endless.meta_yes": ("handle_endless_meta_reset_yes", ""),
             "endless.meta_no": ("handle_endless_meta_no", ""),
-            "faction.quit_yes": ("handle_faction_quit_yes", ""),
+            "faction.quit_yes": ("handle_faction_quit_yes", str(a1 or "")),
             "faction.quit_no": ("handle_faction_quit_no", ""),
             "pup.destroy": ("handle_pup_destroy", "确认"),
             "pup.keep": ("handle_page_cmd", CMD_PUP_MY),
@@ -33038,6 +39640,8 @@ class ZhutianPlugin(Star):
             "mem.sim": ("handle_mem_sim", ""),
             "rs.start": ("handle_rs_start", str(a1 or "")),
             "rs.choose": ("handle_rs_choose", str(a1 or "")),
+            "rs.quit_yes": ("handle_rs_quit_confirm", ""),
+            "rs.quit_no": ("handle_rs_quit_cancel", ""),
             # W34 批二：B 类无参按钮（本命/至宝/大道炼器/锻炉/诸天镜补充/宗门/灵市/彼岸/时间线/上苍/星阁/星路/小世界/仙钓/复活地球/团本）
             "bm.sw": ("handle_bm_summon_w", ""),
             "bm.sa": ("handle_bm_summon_a", ""),

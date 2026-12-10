@@ -400,7 +400,7 @@ async def main():
     xq0 = int(d9b.ext.get("xueqi", 0))
     ok, msg, d10b = cultivate.end_cultivate(d9b, d9b.state_start + 30 * 60, 20, 7200)
     assert d10b.exp == exp0, "炼神生效时修为不增"
-    assert int(d10b.ext["xueqi"]) == xq0 + 600, (xq0, msg)  # 30min×20 全转血气
+    assert int(d10b.ext["xueqi"]) == xq0 + 180, (xq0, msg)  # 原版：30min×20×药力0.3
     assert d10b.ext["buffs"]["biguan"]["times"] == 2, d10b.ext.get("buffs")
     assert "lianti" not in d10b.ext["buffs"], d10b.ext.get("buffs")  # 耗尽即移除
     # 覆盖制：再服炼神丹刷新次数
@@ -1268,7 +1268,8 @@ async def main():
     edoc = PlayerDoc(uid="endless", name="劫客", realm_index=20)
     st = end_mod.state_of(edoc)
     ok, msg, st = end_mod.start_run(st, edoc, base_e, content_e, "乱古界海", 1_800_000_000)
-    assert ok and st["active"] and len(st["starmap"]) == 3, msg
+    assert ok and st["active"] and len(st["starmap"]) == 2, msg
+    assert st["star_map"]["cycle"] == 1 and st["star_map"]["version"] == 3
     assert st["hp"] == base_e["hp"] and st["hp_max"] == base_e["hp"]
     assert end_mod.select_node(st, 1)[0]
     st = end_mod.select_node(st, 1)[2]
@@ -1304,8 +1305,9 @@ async def main():
         if st2["phase"] == "choice":
             st2 = end_mod.pick_ability(st2, 1, content_e)[2]
         elif st2["phase"] == "checkpoint":
+            # 原版十行劫环含入场献祭/劫难倍率，强属性也须劫后休整回满再战
             st2 = end_mod.apply_checkpoint(
-                st2, 3, content_e, base_win, _random.Random(3), 1_800_000_000)[2]
+                st2, 1, content_e, base_win, _random.Random(3), 1_800_000_000)[2]
         elif st2["phase"] == "ready":
             st2 = end_mod.select_node(st2, 1)[2]
             st2, _r = end_mod.resolve_node(
@@ -1420,10 +1422,12 @@ async def main():
     stc = end_mod.state_of(PlayerDoc(uid="treasure", name="宝主", realm_index=30))
     stc["clears"] = [1, 2]
     stc["marks_total"] = 100_000
-    tres, name1 = end_mod.grant_treasure(tres, stc)
-    assert name1 == "缘一的斩鬼之刀", name1
-    tres, name2 = end_mod.grant_treasure(tres, stc)
-    assert name2 == "九尾人柱力", name2
+    tres, gain1 = end_mod.grant_random_treasure(tres, _random.Random(0))
+    assert gain1 and not gain1["upgraded"], gain1
+    name1 = gain1["name"]
+    tres, gain2 = end_mod.grant_random_treasure(tres, _random.Random(0))
+    assert gain2 and gain2["name"] != name1, gain2
+    name2 = gain2["name"]
     ok, msg, tres = end_mod.equip_treasure(tres, name1)
     assert ok, msg
     ok, msg, tres = end_mod.equip_treasure(tres, name2)
@@ -1457,10 +1461,17 @@ async def main():
     st_s = end_mod.state_of(PlayerDoc(uid="sweep"))
     st_s["best_layer"] = 8
     st_s["marks_total"] = 0
-    ok, msg, st_s = end_mod.sweep(st_s, sat, cel)
-    assert ok and st_s["marks_total"] > 0, msg
-    ok, msg, _ = end_mod.sweep(st_s, sat, cel)
-    assert not ok, "同日不应重复扫荡"
+    sweep_player = PlayerDoc(uid="sweep", ext={})
+    ok, msg, planned_state, sweep_rewards = end_mod.sweep(
+        st_s, 8, sweep_player, 2, _random.Random(1))
+    assert ok and sweep_rewards["count"] == 2 and sweep_rewards["layers"] == 8, msg
+    assert sweep_rewards["heart_cost"] == 60 and sweep_rewards["suiyun_free"] is False
+    assert sweep_rewards["cultivation"] > 0 and sweep_rewards["tokens"] > 0
+    assert st_s["marks_total"] == 0 and planned_state["marks_total"] == 0, \
+        "sweep() only plans; handler persists the aggregated reward and token balance"
+    active_sweep = dict(st_s, active=True)
+    ok, msg, _, _ = end_mod.sweep(active_sweep, 8, sweep_player, 1, _random.Random(2))
+    assert not ok and "无尽劫境中" in msg, "进行中的劫境不能同时扫荡"
     print("endless meta ok")
 
     # 16g. 沉迷秘境：时长/费用/模拟/死亡中断/历史
@@ -1983,7 +1994,7 @@ async def main():
     assert not xsj.upgrade_workshop(world, "不存在", 10 ** 12, 9)[0]
     full = {"name": "甲", "level": 1, "fields": [], "workshops": {"灵田": xsj.WORKSHOP_MAX}}
     assert not xsj.upgrade_workshop(full, "灵田", 10 ** 12, 9)[0]
-    assert "灵田 5/5" in xsj.workshop_text(full)
+    assert f"灵田 {xsj.WORKSHOP_MAX}/{xsj.WORKSHOP_MAX}" in xsj.workshop_text(full)
 
     guard_pet = {"name": "守卫", "type": "战斗", "quality": "仙胎", "traits": [],
                  "energy": 100, "max_energy": 100, "guard": False, "workshop": None}
@@ -2394,7 +2405,8 @@ async def main():
         {"name": "急挡", "pr": 1, "beilv": 0.0, "优先级": 1, "msg1": "急挡"},
     ]
     d1, exd = cengine.roll_defense_skills(fdf, 1000, _random.Random(3), action_index=1)
-    assert d1 == 0 and any("急挡" in x for x in exd) and not any("慢甲" in x for x in exd), (d1, exd)
+    # 原版 getDefenseSkillMultiplier 对 beilv=0 取 1-min(0.95, 1)=0.05，仍留 5% 伤害
+    assert d1 == 50 and any("急挡" in x for x in exd) and not any("慢甲" in x for x in exd), (d1, exd)
     fdf.tags["def_skills"] = [{"name": "缓兵", "pr": 1, "cnt": 2, "beilv": 0.5, "优先级": 1, "msg1": "缓兵"}]
     assert cengine.roll_defense_skills(fdf, 1000, _random.Random(3), action_index=1)[0] == 1000
     assert cengine.roll_defense_skills(fdf, 1000, _random.Random(3), action_index=2)[0] == 500
@@ -2777,14 +2789,15 @@ async def main():
     no_sect = PlayerDoc(uid="s0")
     ok, _ = sect_mod.can_create(no_sect)
     assert not ok, "无宗门但境界不足应拒绝"
-    rich = PlayerDoc(uid="s1", realm_index=5, stones=10000)
+    rich = PlayerDoc(uid="s1", realm_index=21, stones=10000)
     ok, _ = sect_mod.can_create(rich)
     assert ok
     has_sect = PlayerDoc(uid="s2", realm_index=9, stones=99999, ext={"sect": "甲"})
     ok, _ = sect_mod.can_create(has_sect)
     assert not ok, "已有宗门应拒绝"
-    assert sect_mod.upgrade_cost(1) == 20000 and sect_mod.upgrade_cost(3) == 80000
-    assert sect_mod.member_limit(1) == 10 and sect_mod.member_limit(9) == 26
+    assert sect_mod.MAX_LEVEL == 8
+    assert sect_mod.upgrade_cost(1) == 300000 and sect_mod.upgrade_cost(3) == 900000
+    assert sect_mod.member_limit(1) == 6 and sect_mod.member_limit(8) == 27
 
     await db.create_sect("青云门", "s1", 1.0)
     s = await db.get_sect("青云门")
@@ -2840,16 +2853,16 @@ async def main():
     assert alch.missing_materials(recipe, {"万年凝血草": 1}) == [("万年凝血草", 2, 1)]
     assert alch.missing_materials(recipe, {"万年凝血草": 5}) == []
     ok, exp, msg = alch.craft(recipe, 0, _random.Random(1), 2)
-    assert ok and exp == 200, msg            # rate=1.0 全成
+    assert ok and exp == 600, msg            # 每炉按 exp[1] 累计经验
     ok, exp, msg = alch.craft({**recipe, "rate": 0.0}, 0, _random.Random(1), 2)
     assert not ok and exp == 600, msg        # rate=0 全败，失败经验 300×2
     assert abs(alch.success_rate(recipe, 5) - 1.0) < 1e-9
     # 炼丹逐炉检定；成功率 100% 时按品质分档
     rq = {"name": "辟谷丹", "rate": 1.0, "level_limit": 0, "exp": [100, 300], "materials": []}
     buckets, exp = alch.craft_pills(rq, 0, _random.Random(1), 1)
-    assert set(buckets) <= {"凡品", "极品", "仙品"} and sum(buckets.values()) == 1 and exp == 100
+    assert set(buckets) <= {"凡品", "极品", "仙品"} and sum(buckets.values()) == 1 and exp == 300
     buckets, exp = alch.craft_pills(rq, 20, _random.Random(1), 200)
-    assert sum(buckets.values()) == 200 and exp == 20000
+    assert sum(buckets.values()) == 200 and exp == 60000
     assert buckets.get("凡品", 0) < 120, buckets  # 20 级凡品阈值 0.7 → 凡品约 30%
     rs = {"name": "天命轮回丹", "exp": [55555, 55555], "materials": []}
     buckets, exp = alch.craft_pills(rs, 0, _random.Random(1), 2)
@@ -2941,11 +2954,11 @@ async def main():
     s_np = equip_mod.aggregate(d15, lvl4, lookup.get)
     d15.ext["pet"] = {"name": "冉遗鱼", "level": 1}
     s_lv1 = equip_mod.aggregate(d15, lvl4, lookup.get)
-    # 10 级加成 = 0.005+0.001×9 = 0.014；1 级 = 0.005
-    assert abs(s_np.atk - 1000 * 1.014) <= 1, s_np.atk
-    assert abs(s_lv1.atk - 1000 * 1.005) <= 1, s_lv1.atk
-    d15.ext["pet"] = {"name": "冉遗鱼", "level": 999}   # 超上限钳制
-    assert abs(equip_mod.aggregate(d15, lvl4, lookup.get).atk - 1000 * 1.025) <= 1
+    # 普通面板不应用仙宠的战斗属性加成；宠物战技在战斗结算中单独触发。
+    assert s_np.atk == 1000, s_np.atk
+    assert s_lv1.atk == 1000, s_lv1.atk
+    d15.ext["pet"] = {"name": "冉遗鱼", "level": 999}   # 超上限钳制到 20 级
+    assert equip_mod.aggregate(d15, lvl4, lookup.get).atk == 1000
 
     # 宗门秘境守关 Boss：第 5 层强制遭遇
     sess_b = secret_mod.Session(place="宗测", factor=2.0, sect_name="测试宗")
@@ -5455,7 +5468,11 @@ async def main():
     st42["flags"] = {"盘古开天待用": t42 + 100, "诛仙剑阵待用": t42 + 100}
     xt42.save(d42, st42)
     c42 = xt42.combat(d42, t42)
-    assert c42["dealt"] >= 0.30 + 0.60 + 0.50
+    # 原版开天/诛仙剑阵是开局权柄（破防削血 / 随机剑势），不是增伤乘区
+    # （xiuxian.js:10286-10313），故 dealt 只剩盘古幡被动 30%，权柄走 openings。
+    assert c42["dealt"] == 0.30, c42
+    assert set(c42.get("openings") or []) == {"pangu", "zhuxian"}, c42
+    assert xt42.state_of(d42, t42)["flags"] == {}, "蓄势窗口应在战斗出口消费"
     assert xt42.bonus(d42, t42) == (xt42.FLAT_ALL, xt42.FLAT_ALL,
                                    xt42.FLAT_ALL, xt42.BAO_FLAT)
     assert xt42.yield_mult(d42, "raid", t42) > 1.0
@@ -5477,12 +5494,16 @@ async def main():
 
     # ⑦ 世界级：人皇敕令 + 每人一次借气运 / 山河投影显式收获
     st42 = equip42("崆峒印")
-    ok42, msg42, _ = xt42.decree(d42, w42, "修炼", t42)
+    from core import plane as plane42
+    ok42, msg42, _ = xt42.decree(
+        d42, w42, "修炼", t42, plane42.current(plane42.state_of(d42)))
     assert ok42, msg42
     assert xt42.decree_active(w42, t42)
     exp0_42 = d42.exp
-    ok42, _, _ = xt42.borrow_decree(d42, w42, t42)
-    assert ok42 and d42.exp > exp0_42
+    ok42, _, _ = xt42.borrow_decree(
+        d42, w42, t42, exp_per_minute=100,
+        plane_name=plane42.current(plane42.state_of(d42)))
+    assert ok42 and d42.exp == exp0_42 + 360_000
     ok42, msg42, _ = xt42.borrow_decree(d42, w42, t42 + 1)
     assert not ok42 and "1 次" in msg42
     st42 = equip42("山河社稷图")
@@ -5521,15 +5542,20 @@ async def main():
     for _n42 in xt42.ETERNAL_COMPONENTS:
         if _n42 not in st42["owned"]:
             st42["owned"].append(_n42)
+        w42.setdefault("owners", {})[_n42] = {
+            "uid": d42.uid, "name": d42.name}
     xt42.save(d42, st42)
-    ok42, msg42, _ = xt42.synthesize_eternal(d42, inv42c, w42, t42)
+    ok42, msg42, _ = xt42.synthesize_eternal(d42, inv42c, w42, t42, world_year=1_000)
     assert not ok42 and "材料不足" in msg42
-    ok42, _, dl42 = xt42.synthesize_eternal(d42, inv42, w42, t42)
+    eternal_inv42 = {"界核": 9, "宇宙核心": 1, "鸿蒙道火": 90}
+    ok42, _, dl42 = xt42.synthesize_eternal(
+        d42, eternal_inv42, w42, t42, world_year=1_000)
     assert ok42 and dl42["界核"] == -9 and w42["eternal"]["status"] == "gestating"
-    ok42, msg42, _ = xt42.synthesize_eternal(d42, inv42, w42, t42 + 1)
+    ok42, msg42, _ = xt42.synthesize_eternal(
+        d42, eternal_inv42, w42, t42 + 1, world_year=9_999)
     assert ok42 and "孕育" in msg42
-    ok42, _, _ = xt42.synthesize_eternal(d42, inv42, w42,
-                                         t42 + xt42.ETERNAL_GESTATION + 2)
+    ok42, _, _ = xt42.synthesize_eternal(
+        d42, eternal_inv42, w42, t42 + 2, world_year=10_000)
     assert ok42 and w42["eternal"]["status"] == "formed"
     st42 = equip42("永恒仙图")
     xt42.note_erasure(d42, "自检身灭", t42)
@@ -5664,13 +5690,18 @@ async def main():
     dt43.advance(w43, 52_000 + 50_000, t43)
     assert tr43["origin"] == 4 and tr43["last_recovery_epoch"] == ep43 + 1
 
-    # ⑥ 领取成器 + 镜像全服状态给纯读出口
-    assert "文明大道至宝" in dt43.treasure_panel(d43, w43, 102_000)
+    # ⑥ 领取成器（原版 #大道至宝 面板会先 deliverTreasure）+ 装备至宝槽后才吃固定全属性
+    ok43, msg43, delta43b = dt43.claim_treasure(d43, {}, w43, 102_000)
+    assert ok43 and delta43b.get("文明炉") == 1, (msg43, delta43b)
     assert tr43["delivery"] == "delivered" and dt43._player(d43)["owned"] == "文明炉"
+    assert "文明大道至宝" in dt43.treasure_panel(d43, w43, 102_000)
+    d43.ext.setdefault("equipment", {})["至宝"] = "文明炉"
     dt43.sync_treasure(d43, w43)
     b43 = dt43.bonus(d43)
-    assert b43[0] > 0 and b43[1] > 0 and b43[2] > 0
-    assert dt43.combat(d43)["dealt"] == 0.0
+    # 原版大道至宝本体 bao=0（daoTreasure.js:createDaoTreasureItem），只加固定三维与倍率。
+    assert b43[0] > 0 and b43[1] > 0 and b43[2] == 0.0, b43
+    # 未敕令时无开场权柄（原版 applyDaoTreasureBattleOpening 只认 当前大道至宝+权柄）。
+    assert dt43.combat(d43).get("authority") == ""
 
     # ⑦ 修权柄耗四种材料、完整度 +20；残缺权柄不可敕令
     inv43b = dict(dt43.REPAIR_COST)
@@ -5682,15 +5713,15 @@ async def main():
     assert tr43["integrity"] == 100
     dt43.sync_treasure(d43, w43)
     ok43, _, _ = dt43.decree(d43, "生死", w43)
-    assert ok43 and dt43.combat(d43)["revive"] is True
+    assert ok43 and dt43.combat(d43).get("authority") == "生死"
     ok43, _, _ = dt43.decree(d43, "万法", w43)
-    assert ok43 and dt43.combat(d43)["dealt"] >= 0.25
+    assert ok43 and dt43.combat(d43).get("authority") == "万法"
 
     # ⑧ 改命：自己立即生效 / 他人须 60 秒同意 / 邀请过期
     tr43["origin"] = 12
     ok43, _, _ = dt43.rewrite(d43, None, "无演无尽", "apt", w43, c43, t43)
     assert ok43 and dt43._player(d43)["aptitude"] == "无演无尽"
-    assert dt43.combat(d43)["dealt"] >= 0.54
+    assert dt43.combat(d43).get("authority") == "万法"
     ok43, _, _ = dt43.rewrite(d43, None, "天命孤星", "fate", w43, c43, t43)
     assert ok43 and d43.ext["mingge"]["name"] == "天命孤星"
     other43 = PlayerDoc(uid="w8dt1", name="道友", realm_index=10, ext={})
@@ -5709,17 +5740,23 @@ async def main():
     # ⑨ 终极功法 / 大道界每件至宝各一次；改名同步 owned
     tr43["origin"] = 12
     ok43, _, _ = dt43.deduce(d43, "无上道经 攻伐", w43)
-    assert ok43 and dt43.combat(d43)["dealt"] >= 0.74
+    assert ok43 and (dt43.combat(d43).get("technique") or {}).get("name") == "无上道经"
     tr43["origin"] = 12
     ok43, msg43, _ = dt43.deduce(d43, "再来一部", w43)
     assert not ok43 and "一次" in msg43
+    # 原版 #开辟大道界 以小世界列表里的自有世界为界胚（DaoTreasure.js:674-676）。
+    d43.ext["xiaoshijie"] = {"name": "紫霄界", "level": 5, "fields": [],
+                             "attributes": {"特殊资源": []}}
     tr43["origin"] = 12
     ok43, _, _ = dt43.create_world(d43, "大罗天", w43)
-    assert ok43 and dt43.combat(d43)["taken"] >= 0.15
+    assert ok43 and dt43.combat(d43).get("dao_world") == "大罗天"
     ok43, _, _ = dt43.create_world(d43, "另一个", w43)
     assert not ok43
-    ok43, _, _ = dt43.rename(d43, "太初炉", w43)
-    assert ok43 and tr43["name"] == "太初炉" and dt43._player(d43)["owned"] == "太初炉"
+    ok43, msg43, _ = dt43.rename(d43, "太初炉", w43)
+    # 原版改名只写器卡「自定义名称」，本名/绑定/权柄不变（DaoTreasure.js:421-443）。
+    assert ok43 and dt43._player(d43)["display_name"] == "太初炉", msg43
+    assert tr43["name"] == "文明炉" and dt43._player(d43)["owned"] == "文明炉"
+    assert "太初炉" in dt43.treasure_panel(d43, w43, 102_000)
 
     # ⑩ 秘境燃料投放 + 面板/名录
     drops43 = [dt43.roll_drop(_random.Random(i)) for i in range(200)]
@@ -5959,17 +5996,17 @@ async def main():
     w45, tame_msg45 = xs45.maybe_wild_beast(
         {"name": "甲", "pets": []}, 48.0, _R45([0.0, 0.5, 0.9]), now=t45)
     assert tame_msg45 and w45["tame"]["beast"]["type"] in xs45.BEAST_TYPES
-    ok45, msg45, nw45 = xs45.tame(w45, "极品封灵符", _R45([0.5]), now=t45)
-    assert ok45 and nw45["pets"] and nw45["pets"][0]["name"] == w45["tame"]["beast"]["name"], msg45
+    ok45, msg45, nw45, consume45 = xs45.tame(w45, "极品封灵符", _R45([0.5]), now=t45)
+    assert ok45 and consume45 and nw45["pets"] and nw45["pets"][0]["name"] == w45["tame"]["beast"]["name"], msg45
     assert nw45["tame"] is None
     # 事件过期
     w45b = {"name": "甲", "pets": [], "tame": {"beast": {"name": "x", "type": "战斗", "quality": "仙胎", "traits": []}, "expires": t45 - 1}}
-    ok45, msg45, _ = xs45.tame(w45b, "极品封灵符", _R45([0.0]), now=t45)
-    assert not ok45 and "没有仙兽" in msg45
+    ok45, msg45, nw45b, consume45b = xs45.tame(w45b, "极品封灵符", _R45([0.0]), now=t45)
+    assert not ok45 and not consume45b and "没有仙兽" in msg45 and nw45b["tame"] is None
     # 驯服失败
     w45c = {"name": "甲", "pets": [], "tame": {"beast": {"name": "x", "type": "战斗", "quality": "仙胎", "traits": []}, "expires": t45 + 100}}
-    ok45, msg45, nw45 = xs45.tame(w45c, "普通封灵符", _R45([0.999]), now=t45)
-    assert not ok45 and "挣脱" in msg45 and nw45["tame"] is None
+    ok45, msg45, nw45, consume45c = xs45.tame(w45c, "普通封灵符", _R45([0.999]), now=t45)
+    assert not ok45 and consume45c and "挣脱" in msg45 and nw45["tame"] is None
     # 符档优先
     assert xs45.pick_talisman({"普通封灵符": 2, "上品封灵符": 1})[0] == "上品封灵符"
     assert xs45.pick_talisman({"普通封灵符": 2})[0] == "普通封灵符"
@@ -6414,7 +6451,17 @@ async def main():
         r48b.win, r48b.log, r48b.damage, r48b.rounds)
 
     # ⑤ 玩家侧者字秘：致死复活一次后仍会全灭，BOSS 胜利
-    p48c = tb48.player_fighter("u2", "乙", 10, 10, 100, 100, 0.0, 1, speed=100)
+    zhezi_doc48 = PlayerDoc(uid="u2", name="乙", ext={
+        "gongfa": ["者字秘"],
+        "combat_skill_loadout": {"攻击": [], "防御": [], "生机": "者字秘"},
+    })
+    zhezi_tables48 = store.battle_skill_tables()
+    p48c = tb48.player_fighter(
+        "u2", "乙", 10, 10, 100, 100, 0.0, speed=100,
+        doc=zhezi_doc48,
+        item_lookup=store.name_index["item/功法列表"].get,
+        skill_tables=zhezi_tables48,
+    )
     b48c = F48(name="帝尊", atk=100000, defense=100000, hp=10**9, hp_max=10**9,
                bao=0.0, tags={"key": "boss", "speed": 5000})
     r48c = raid48([p48c], b48c, _random.Random(5), max_rounds=6)
@@ -7111,7 +7158,8 @@ async def main():
     adm52.init_request(st52, "u1", "1234", t52)
     assert "已取消" in adm52.init_cancel(st52)[1] and st52["init"] is None
     assert "没有待确认" in adm52.init_cancel(st52)[1]
-    assert "players" in adm52.INIT_TABLES and "db_info" not in adm52.INIT_TABLES
+    assert "players" in adm52.INIT_TABLES and "trial_players" in adm52.INIT_TABLES
+    assert "db_info" not in adm52.INIT_TABLES
     assert len(adm52.make_code(1234)) == adm52.INIT_CODE_LEN
 
     # ⑥ DB：删档 / 备份 / 清表
@@ -8804,12 +8852,131 @@ async def main():
     ok110, msg110, _ = ac110.xinghai_sign(d110, time.time())
     assert not ok110 and "已" in msg110, msg110              # 重复签到
     d110.ext["activity"]["draws"] = 10
-    ok110, msg110, d110d = ac110.gacha(d110, 10, time.time(), _Lucky60())
+    # 原版以 random > 0.2 判定召唤成功，需用高 roll 桩。
+    ok110, msg110, d110d = ac110.gacha(d110, 10, time.time(), _Doom60())
     assert ok110 and d110d, msg110
     assert ac110.state_of(d110)["draws"] == 0
     d110.ext["activity"]["chapters"] = 3
-    ok110, msg110 = ac110.awaken_zhenwo(d110)
-    assert ok110 and "真我觉醒" in msg110, msg110
+    zhenwo_row110 = {"id": 7010020, "name": "爱莉希雅", "type": "无瑕之人",
+                     "eff": 1.2, "法球倍率": 1.5, "攻击": 0.8, "防御": 0.7,
+                     "生命": 0.9, "生命本源": 50, "稀有度": 6,
+                     "特殊效果": ["水晶花种", "真我刻印"]}
+    class _ZhenwoContent110:
+        def by_name(self, table, name):
+            return zhenwo_row110 if table == "item/灵根列表" and name == "爱莉希雅" else None
+    z110 = PlayerDoc(uid="u110-zhenwo", ext={})
+    ok110, msg110, _ = ac110.begin_zhenwo(z110, {"往世乐土之章": 1}, now=100)
+    assert ok110 and "30 秒" in msg110, msg110
+    ok110, msg110, _ = ac110.choose_zhenwo(
+        z110, 2, {"往世乐土之章": 2}, _ZhenwoContent110(), now=101)
+    assert ok110 and "并肩" in msg110
+    ok110, msg110, delta110 = ac110.exchange_chapters_for_summons(
+        z110, 2, {"往世乐土之章": 2}, now=102)
+    assert ok110 and delta110["往世乐土之章"] == -2, msg110
+    assert ac110.state_of(z110)["draws"] == 2
+    z110_invalid_quantity = PlayerDoc(uid="u110-zhenwo-invalid", ext={})
+    ac110.begin_zhenwo(z110_invalid_quantity, {"往世乐土之章": 1}, now=150)
+    ac110.choose_zhenwo(z110_invalid_quantity, 2, {"往世乐土之章": 1}, _ZhenwoContent110(), now=151)
+    ok110, msg110, delta110 = ac110.exchange_chapters_for_summons(
+        z110_invalid_quantity, 2, {"往世乐土之章": 1}, now=152)
+    assert not ok110 and "请输入1~1" in msg110 and not delta110
+    assert ac110.state_of(z110_invalid_quantity)["draws"] == 0
+    z110_late = PlayerDoc(uid="u110-zhenwo-late", ext={})
+    ac110.begin_zhenwo(z110_late, {"往世乐土之章": 1}, now=100)
+    ok110, msg110, _ = ac110.choose_zhenwo(
+        z110_late, 1, {"往世乐土之章": 1, "无瑕水晶花": 4, "誓约之证": 4},
+        _ZhenwoContent110(), now=130)
+    assert not ok110 and "超时" in msg110
+    ok110, msg110, _ = ac110.begin_zhenwo(z110_late, {"往世乐土之章": 1}, now=200)
+    assert ok110, msg110
+    assert not ac110.begin_zhenwo(z110_late, {"往世乐土之章": 1}, now=201)[0]
+    z110_root = PlayerDoc(uid="u110-zhenwo-root", ext={
+        "linggen": {"name": "其他灵根", "origin": 30}, "life_source": 120,
+    })
+    assert ac110.begin_zhenwo(z110_root, {"往世乐土之章": 1}, now=300)[0]
+    ok110, msg110, delta110 = ac110.choose_zhenwo(
+        z110_root, 1,
+        {"往世乐土之章": 1, "无瑕水晶花": 4, "誓约之证": 4}, _ZhenwoContent110(), now=301)
+    assert ok110 and delta110["往世乐土之章"] == -1 and delta110["无瑕水晶花"] == -4, msg110
+    from core import extra_cultivation as ec110, life_source as ls110
+    row_human110 = {"id": 7010020, "name": "人之律者·爱莉希雅", "type": "真我·人之律者",
+                    "eff": 2.8, "法球倍率": 3, "攻击": 2, "防御": 1.8,
+                    "生命": 2.2, "生命本源": 150, "稀有度": 8}
+    class _ZhenwoAdvanceContent110:
+        def by_name(self, table, name):
+            return (zhenwo_row110 if name == "爱莉希雅" else row_human110 if name == row_human110["name"] else None)
+    z110_advance = PlayerDoc(uid="u110-zhenwo-advance", ext={
+        "linggen": {"name": "爱莉希雅", "type": "无瑕之人", "origin": 50},
+        "life_source": 150,
+    })
+    ec110.set_level(z110_advance, "mijing", 14)
+    z110_advance.ext["life_source"] = 149
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"往世乐土的记忆结晶": 5, "永恒的乐园之息": 5},
+        _ZhenwoAdvanceContent110())
+    assert not ok110 and "生命本源未满" in msg110 and not delta110, msg110
+    z110_advance.ext["life_source"] = 150
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"往世乐土的记忆结晶": 5, "永恒的乐园之息": 5},
+        _ZhenwoAdvanceContent110())
+    assert not ok110 and "第 15 境" in msg110 and not delta110, msg110
+    ec110.set_level(z110_advance, "mijing", 15)
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"往世乐土的记忆结晶": 4, "永恒的乐园之息": 5},
+        _ZhenwoAdvanceContent110())
+    assert not ok110 and "材料不足" in msg110 and not delta110, msg110
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"往世乐土的记忆结晶": 5, "永恒的乐园之息": 4},
+        _ZhenwoAdvanceContent110())
+    assert not ok110 and "材料不足" in msg110 and not delta110, msg110
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"往世乐土的记忆结晶": 5, "永恒的乐园之息": 5},
+        _ZhenwoAdvanceContent110())
+    assert ok110 and delta110["往世乐土的记忆结晶"] == -5, msg110
+    assert z110_advance.ext["linggen"]["name"] == row_human110["name"]
+    assert ls110.current(z110_advance) == ls110.maximum(z110_advance)
+    row_origin110 = {"id": 7010020, "name": "始源之律者·爱莉希雅", "type": "始源律者",
+                     "eff": 5, "法球倍率": 6, "攻击": 4.5, "防御": 4,
+                     "生命": 5, "生命本源": 300, "稀有度": 9}
+    class _OriginContent110:
+        def by_name(self, table, name):
+            return row_origin110 if name == row_origin110["name"] else None
+    ec110.set_level(z110_advance, "mijing", 18)
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"无瑕之证": 5, "终焉的启示": 5}, _OriginContent110())
+    assert not ok110 and "第 19 境" in msg110 and not delta110, msg110
+    ec110.set_level(z110_advance, "mijing", 19)
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"无瑕之证": 4, "终焉的启示": 5}, _OriginContent110())
+    assert not ok110 and "材料不足" in msg110 and not delta110, msg110
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"无瑕之证": 5, "终焉的启示": 4}, _OriginContent110())
+    assert not ok110 and "材料不足" in msg110 and not delta110, msg110
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_advance, {"无瑕之证": 5, "终焉的启示": 5}, _OriginContent110())
+    assert ok110 and delta110["无瑕之证"] == -5, msg110
+    assert z110_advance.ext["linggen"]["name"] == row_origin110["name"]
+    z110_loaded = PlayerDoc(uid="u110-zhenwo-loaded", ext={
+        "linggen": {"name": "爱莉希雅", "type": "无瑕之人", "origin": 50},
+        "life_source": 150, "zhutian": {"bound": True, "current": "鹿目圆"},
+    })
+    ec110.set_level(z110_loaded, "mijing", 15)
+    ok110, msg110, delta110 = ac110.advance_zhenwo(
+        z110_loaded, {"往世乐土的记忆结晶": 5, "永恒的乐园之息": 5},
+        _ZhenwoAdvanceContent110(), active_avatar="鹿目圆")
+    assert not ok110 and "装载化身" in msg110 and not delta110, msg110
+    z110_mirror = PlayerDoc(uid="u110-zhenwo-mirror", ext={
+        "linggen": {"name": "人之律者·爱莉希雅", "type": "真我·人之律者", "origin": 150},
+        "life_source": 250,
+        "zhutian": {"bound": True, "tier": 4, "current": "",
+                    "avatars": {"爱莉希雅": {"root": {"name": "人之律者·爱莉希雅"}, "stage": 1}}},
+    })
+    ec110.set_level(z110_mirror, "mijing", 19)
+    ok110, msg110, _ = ac110.advance_zhenwo(
+        z110_mirror, {"无瑕之证": 5, "终焉的启示": 5}, _OriginContent110())
+    assert ok110, msg110
+    assert z110_mirror.ext["zhutian"]["avatars"]["爱莉希雅"]["stage"] == 3
+    assert z110_mirror.ext["zhutian"]["origin_root"]["name"] == "人之律者·爱莉希雅"
     ok110, msg110, _ = ac110.anniversary_sign(d110, time.time(), _Lucky60())
     assert ok110 and "周年签到" in msg110, msg110
     assert "活动" in ac110.panel(d110)
@@ -8849,7 +9016,10 @@ async def main():
                 "CMD_RS_SQUAD", "CMD_RS_ATTR", "CMD_RS_MON", "CMD_RS_FILE"]
     miss110 = [c for c in names110 if f"@filter.command({c}" not in src110]
     assert miss110 == [], f"漏注册：{miss110}"
-    assert "ac_mod.gacha(" in src110 and "rs_mod.choose(" in src110
+    assert "ac_mod.gacha(" in src110 and "rs_mod.choose_and_settle(" in src110
+    assert 'regex(r"^#奏响往世乐土之章\\s+(.+)$")' in src110
+    assert '@filter.command(CMD_AC_ZHENWO' in src110
+    assert 'async def handle_ac_gacha_all' in src110 and 'async def handle_ac_ten_dispatch' in src110
     help110b = _json60.load(open(PLUGIN / "data/help/help.json", encoding="utf-8"))
     assert any(g["group"] == "活动与无尽轮回" for g in help110b)
     assert "活动·轮回" in open(PLUGIN / "tests/gen_manual.py", encoding="utf-8").read()
@@ -9403,12 +9573,13 @@ async def main():
     assert not ok250 and "已有作物" in msg250, msg250
     ok250, msg250 = se250.harvest(d250, s250, 0, time.time(), _Lucky60())
     assert not ok250 and "小时" in msg250, msg250              # 未成熟
-    ok250, msg250, dl250 = se250.uproot(d250, s250, 0, time.time(), _Lucky60())
-    assert ok250, msg250                                       # Lucky 0.01 < 0.70
+    ok250, msg250, dl250 = se250.uproot_legacy_slot(
+        d250, s250, 0, time.time(), _Lucky60())
+    assert ok250, msg250                                       # 旧式地块拔苗受益于幸运随机数
     ok250, msg250 = se250.plant(d250, s250, 1, "万年何首乌", time.time() - 9 * 3600)
     ok250, msg250, dl250 = se250.harvest(d250, s250, 1, time.time(), _Lucky60())
     assert ok250 and dl250, msg250                             # 9h > 8h 成熟
-    assert "药园" in se250.garden_text(s250, time.time())
+    assert "药园" in se250.legacy_garden_text(s250, time.time())
 
     # —— 修仙助手：各阶段建议
     d251 = PlayerDoc(uid="u251", name="萌新", realm_index=3, ext={"xueqi": 100, "shouyuan": 99})
@@ -10152,15 +10323,15 @@ async def main():
     assert ok290 and "◈焚天武帝◈" in msg290
     assert (d295.ext.get("daoshang") or {}).get("emperor_title") == "焚天武帝"
 
-    d296 = PlayerDoc(uid="u296", name="魔头", realm_index=20, exp=10_000, stones=0,
-                     ext={"modao": 150, "evil": {}})
+    d296 = PlayerDoc(uid="u296", name="魔头", realm_index=20, exp=4_000_000, stones=0,
+                     ext={"modao": 150, "evil": {"magic": 1}})
     s296 = mt290.state_of(d296)
     assert ab290.mojie_gate(d296, s296) is None
     msg290, stones290 = ab290.mojie_run(d296, s296, _Lucky60())
     assert "历练归来" in msg290 and stones290 > 0
-    assert int(d296.exp) >= 10_000 - 4_000, "扣 4000 收更多"
+    assert int(d296.exp) > 0, "扣 400 万后保留魔界历练所得"
     assert abs(float(s296["modao"]) - (150 - 100 + 5)) < 1e-9
-    d297 = PlayerDoc(uid="u297", name="善人", realm_index=20, exp=10_000,
+    d297 = PlayerDoc(uid="u297", name="善人", realm_index=20, exp=4_000_000,
                      ext={"modao": 10, "evil": {}})
     gate294 = ab290.mojie_gate(d297, mt290.state_of(d297))
     assert gate294 and "非真魔" in gate294

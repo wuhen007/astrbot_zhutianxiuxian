@@ -519,8 +519,10 @@ def collapse_past_artifacts(doc: Any, rng: random.Random,
         name = str(raw.get("name") or "") if isinstance(raw, Mapping) else str(raw or "")
         if not name:
             continue
-        item = item_lookup(name) or (raw if isinstance(raw, Mapping) else {})
-        if item.get("islockd") or item.get("锁定") or item.get("大道至宝本体"):
+        item = item_lookup(name) or {}
+        equipped = raw if isinstance(raw, Mapping) else {}
+        if any(source.get(key) for source in (equipped, item)
+               for key in ("islockd", "锁定", "大道至宝本体")):
             continue
         candidates.append((slot, name))
     if not candidates or rng.random() >= 0.35:

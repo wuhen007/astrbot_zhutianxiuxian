@@ -131,6 +131,11 @@ def _default_event(world_year: int = 0) -> dict[str, Any]:
     }
 
 
+def default_state(world_year: int = 0) -> dict[str, Any]:
+    """Public canonical initializer for the shared realm-event record."""
+    return _default_event(world_year)
+
+
 def _default_pass() -> dict[str, Any]:
     return {
         "status": "dormant",       # dormant / active / resting / ended
@@ -279,7 +284,10 @@ def spawn_text(e: Mapping) -> str:
 
 def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
                 plane_data: Mapping, *, force: bool = False,
+                ignore_cooldown: bool = False,
+                trigger_chance: float | None = None,
                 preferred: str | None = None,
+                preferred_plane: str | None = None,
                 exclude_types: Sequence[str] = (),
                 unavailable_planes: Sequence[str] = (),
                 treasure_names: Sequence[str] | None = None,
@@ -289,9 +297,11 @@ def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
     if not ev["enabled"]:
         return "", False
     if not force:
-        if int(world_year) - int(ev["last_world_year"]) < EVENT_COOLDOWN_YEARS:
+        if (not ignore_cooldown
+                and int(world_year) - int(ev["last_world_year"]) < EVENT_COOLDOWN_YEARS):
             return "", False
-        if rng.random() >= ERA_TRIGGER_CHANCE:
+        chance = ERA_TRIGGER_CHANCE if trigger_chance is None else min(1.0, max(0.0, float(trigger_chance)))
+        if rng.random() >= chance:
             return "", False
         if len(ev["active"]) >= MAX_ACTIVE_EVENTS:
             return "", False
@@ -311,6 +321,18 @@ def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
     if not spot:
         return "", False
     e = make_event(kind, spot, now, world_year, rng)
+    relocatable_types = {
+        "treasureAppear", "merchantVisit", "sectWar", "prodigyRise",
+        "emperorLegacy", "worldChange", "mysteriousRuins",
+    }
+    if preferred_plane and kind in relocatable_types:
+        preferred_locations = plane.sites_of(plane_data, preferred_plane)
+        if preferred_locations:
+            location = preferred_locations[rng.randrange(len(preferred_locations))]
+            coord = plane.random_coord(location, rng)
+            e.update({"plane": preferred_plane,
+                      "location": str(location.get("name") or "无名之地"),
+                      "x": int(coord["x"]), "y": int(coord["y"])})
     if kind == "treasureAppear":
         name = str(rng.choice(treasures))
         e["treasureName"] = name

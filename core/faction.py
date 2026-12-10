@@ -14,8 +14,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import random
+import secrets
 import time
 from typing import Any
+
+from .clock import day_key
 
 LEVEL_MAX = 9
 CONTRIB_PER_LEVEL = 200_000
@@ -34,29 +37,29 @@ APTITUDE_ORDER = ("天弃之人", "先天不足", "平庸之资", "超凡资质"
                   "旷世奇才", "绝世天骄", "万古无双", "无演无尽")
 POSITION_RULES = {
     "瑶池圣地": {
-        "记名女弟子": {"next": "正式女弟子", "cost": 5_000, "realm": 2, "aptitude": 2},
-        "正式女弟子": {"next": "亲传女弟子", "cost": 10_000, "realm": 3, "aptitude": 3},
-        "亲传女弟子": {"next": "真传女弟子", "cost": 50_000, "realm": 5, "aptitude": 4},
-        "真传女弟子": {"next": "圣女", "cost": 200_000, "realm": 6, "aptitude": 5},
+        "记名女弟子": {"next": "正式女弟子", "cost": 500_000, "realm": 2, "aptitude": 2},
+        "正式女弟子": {"next": "亲传女弟子", "cost": 1_000_000, "realm": 3, "aptitude": 3},
+        "亲传女弟子": {"next": "真传女弟子", "cost": 5_000_000, "realm": 5, "aptitude": 4},
+        "真传女弟子": {"next": "圣女", "cost": 20_000_000, "realm": 6, "aptitude": 5},
         "圣女": {"next": "", "cost": 0, "realm": 8, "aptitude": 6},
     },
     "摇光圣地": {
-        "记名弟子": {"next": "外门弟子", "cost": 3_000, "realm": 2, "aptitude": 3, "exam": True, "test": "通过基础圣光术考核"},
-        "外门弟子": {"next": "内门弟子", "cost": 8_000, "realm": 3, "aptitude": 3, "exam": True, "test": "完成宗门任务并掌握混元圣光术基础"},
-        "内门弟子": {"next": "核心弟子", "cost": 20_000, "realm": 4, "aptitude": 4, "exam": True, "test": "通过圣光塔三层试炼"},
-        "核心弟子": {"next": "真传弟子", "cost": 50_000, "realm": 5, "aptitude": 5, "exam": True, "test": "获得至少三位长老认可"},
-        "真传弟子": {"next": "圣女/圣子", "cost": 150_000, "realm": 6, "aptitude": 6, "exam": True, "test": "通过龙纹黑金鼎的认可"},
+        "记名弟子": {"next": "外门弟子", "cost": 300_000, "realm": 2, "aptitude": 3, "exam": True, "test": "通过基础圣光术考核"},
+        "外门弟子": {"next": "内门弟子", "cost": 800_000, "realm": 3, "aptitude": 3, "exam": True, "test": "完成宗门任务并掌握混元圣光术基础"},
+        "内门弟子": {"next": "核心弟子", "cost": 2_000_000, "realm": 4, "aptitude": 4, "exam": True, "test": "通过圣光塔三层试炼"},
+        "核心弟子": {"next": "真传弟子", "cost": 5_000_000, "realm": 5, "aptitude": 5, "exam": True, "test": "获得至少三位长老认可"},
+        "真传弟子": {"next": "圣女/圣子", "cost": 15_000_000, "realm": 6, "aptitude": 6, "exam": True, "test": "通过龙纹黑金鼎的认可"},
         "圣子": {"next": "", "cost": 0, "realm": 8, "aptitude": 7, "exam": False, "test": "击败当代其他圣子候选人"},
         "圣女": {"next": "", "cost": 0, "realm": 8, "aptitude": 7, "exam": False, "test": "击败当代其他圣女候选人"},
     },
 }
 POSITION_SALARIES = {
     # Original raw sources are divided by 100, matching this plugin's yuanshi currency scale.
-    "瑶池圣地": {"记名女弟子": 1_000, "正式女弟子": 5_000,
-                   "亲传女弟子": 20_000, "真传女弟子": 50_000, "圣女": 120_000},
-    "摇光圣地": {"记名弟子": 1_000, "外门弟子": 5_000,
-                   "内门弟子": 20_000, "核心弟子": 50_000,
-                   "真传弟子": 80_000, "圣子": 120_000, "圣女": 120_000},
+    "瑶池圣地": {"记名女弟子": 100_000, "正式女弟子": 500_000,
+                   "亲传女弟子": 2_000_000, "真传女弟子": 5_000_000, "圣女": 12_000_000},
+    "摇光圣地": {"记名弟子": 100_000, "外门弟子": 500_000,
+                   "内门弟子": 2_000_000, "核心弟子": 5_000_000,
+                   "真传弟子": 8_000_000, "圣子": 12_000_000, "圣女": 12_000_000},
 }
 PROMOTION_REWARDS = {
     "瑶池圣地": {
@@ -183,6 +186,45 @@ def canonical_name(name: str) -> str:
     return {"瑶池": "瑶池圣地", "摇光": "摇光圣地"}.get(str(name or "").strip(), str(name or "").strip())
 
 
+def daily_claim_key(now: float) -> str:
+    return day_key(float(now))
+
+
+def leave_confirmation_valid(record: Any, uid: str, faction_name: str,
+                             position: str, now: float, token: str = "") -> bool:
+    if not isinstance(record, Mapping):
+        return False
+    if str(record.get("uid") or "") != str(uid):
+        return False
+    if canonical_name(str(record.get("faction") or "")) != canonical_name(faction_name):
+        return False
+    if str(record.get("position") or "") != str(position or ""):
+        return False
+    try:
+        if float(record.get("expires_at", 0) or 0) <= float(now):
+            return False
+    except (TypeError, ValueError, OverflowError):
+        return False
+    expected = str(record.get("token") or "")
+    return bool(expected) and (not token or secrets.compare_digest(str(token), expected))
+
+
+def dispatch_identity_is_current(state: Mapping, doc: Any, task: Mapping | None) -> bool:
+    if not isinstance(task, Mapping):
+        return False
+    uid = str(getattr(doc, "uid", ""))
+    faction_name = canonical_name(str(task.get("faction") or ""))
+    member = member_of(state, faction_name, uid)
+    if not member:
+        return False
+    ext = getattr(doc, "ext", {}) or {}
+    position = str(member.get("position") or "")
+    snapshot_position = str(task.get("position") or "")
+    return (canonical_name(str(ext.get("势力") or "")) == faction_name
+            and str(ext.get("势力职位") or "") == position
+            and (not snapshot_position or snapshot_position == position))
+
+
 def aptitude_rank(value: Any) -> int:
     """Original promotion order; `岁云` is treated as 无演无尽."""
     name = str(value or "").strip()
@@ -257,9 +299,8 @@ def check_promotion(name: str, current_position: str, realm_level: int,
                     "exam_pass_rate": min(0.95, 0.70 + (rank - 3) * 0.05)}
         chance = min(0.95, 0.70 + (rank - 3) * 0.05)
         if float(exam_roll) > chance:
-            # The fixed original source only mentions a 10% exam fee in its reply;
-            # it returns before mutating/saving the player's yuan-stone balance.
             return {"ok": False, "reason": "exam_failed", "cost": 0,
+                    "failure_fee": cost // 10,
                     "required": info, "exam_pass_rate": chance}
     return {"ok": True, "reason": "ready", "cost": cost,
             "position": str(info["next"]), "reward": promotion_rewards(faction_name, str(info["next"]))}
@@ -406,6 +447,15 @@ def join_player(state: dict, doc: Any, name: str, *, place: str, realm_level: in
         for item, _kind, qty in extra or ():
             rewards[item] = rewards.get(item, 0) + qty
     return True, message, rewards
+
+
+def join_player_from_doc(state: dict, doc: Any, name: str, *, place: str,
+                         realm_level: int, sex: Any = None, now: float | None = None,
+                         rng: Any = None) -> tuple[bool, str, dict[str, int]]:
+    """Use the normalized activity/legacy aptitude shared by all Python gates."""
+    from .activity import aptitude_of
+    return join_player(state, doc, name, place=place, realm_level=realm_level,
+                       aptitude=aptitude_of(doc), sex=sex, now=now, rng=rng)
 
 
 def join(state: dict, name: str, uid: str, player_name: str, realm: int) -> tuple[bool, str]:
@@ -576,7 +626,6 @@ def status_text(state: Mapping, uid: str) -> str:
 
 def original_salary_claimed_today(doc: Any, now: float | None = None) -> bool:
     """Original rule: one faction salary claim per Beijing game day across factions."""
-    from .clock import day_key
     ext = getattr(doc, "ext", {}) or {}
     value = ext.get("faction_salary_date") or ext.get("faction_salary_ts")
     if value in (None, ""):
@@ -590,7 +639,6 @@ def original_salary_claimed_today(doc: Any, now: float | None = None) -> bool:
 
 
 def record_original_salary_claim(doc: Any, now: float | None = None) -> None:
-    from .clock import day_key
     ext = getattr(doc, "ext", None)
     if isinstance(ext, dict):
         ext["faction_salary_date"] = day_key(time.time() if now is None else float(now))
@@ -859,7 +907,7 @@ def jyh_rules() -> str:
 # ---------------------------------------------------------------- 剑云海双库
 
 JIAN_SECRET_STONES = 30_000_000
-JIAN_VAULT_STONES = 40_000_000
+JIAN_VAULT_STONES = 30_000_000
 JIAN_VAULTS = {
     # kind: (名称, 源石, 固定组, 概率档次)
     "secret": ("剑云海秘库", JIAN_SECRET_STONES,
@@ -874,22 +922,32 @@ def _day_key(ts: float) -> str:
 
 
 def jian_vault_claim(doc: Any, kind: str, now: float,
-                     rng: Any | None = None) -> tuple[bool, str, dict[str, int], int]:
+                     rng: Any | None = None, *, allow_remnant: bool = False
+                     ) -> tuple[bool, str, dict[str, int], int]:
     """剑云海弟子每日开启秘库/宝库：源石 + 三组物品 3/5 份，10% 额外 10 个超越宝盒。"""
     rng = rng or random
     if kind not in JIAN_VAULTS:
         return False, "没有这个宝库。", {}, 0
     title, stones, items = JIAN_VAULTS[kind]
+    expected_faction = "剑云海" if kind == "secret" else "岁云剑宫"
+    if (str((getattr(doc, "ext", {}) or {}).get("势力") or "") != expected_faction
+            and not (kind == "vault" and allow_remnant)):
+        return False, f"【{title}禁令】仅{expected_faction}弟子可开启。", {}, 0
     ext = getattr(doc, "ext", None)
     if not isinstance(ext, dict):
         return False, "档案异常。", {}, 0
-    marks = ext.setdefault("jian_vault", {})
+    marks = ext.get("faction_daily_claims")
     if not isinstance(marks, dict):
-        marks = ext["jian_vault"] = {}
-    day = _day_key(now)
-    if marks.get(kind) == day:
+        marks = ext["faction_daily_claims"] = {}
+    day = daily_claim_key(now).replace("-", "")
+    if marks.get("shared") == day or original_salary_claimed_today(doc, now):
         return False, f"【{title}禁令】今日已为尊驾开启，明日再来。", {}, 0
-    marks[kind] = day
+    marks["shared"] = day
+    legacy_marks = ext.get("jian_vault")
+    if not isinstance(legacy_marks, dict):
+        legacy_marks = ext["jian_vault"] = {}
+    legacy_marks[kind] = day
+    record_original_salary_claim(doc, now)
     mult, grade = 3, "【基础赏赐】"
     roll = rng.random()
     gain: dict[str, int] = {}
@@ -940,7 +998,8 @@ def shop_buy(shop_rows: list, member_position: str, faction_name: str,
                         if member_position in SHOP_RANKS.get(faction_name, ()) else -1)
             if rank_req is None or rank_cur < rank_req:
                 return False, f"「{row.get('name')}」要求职位：{'/'.join(reqs)}（当前 {member_position}）。", {}
-    price = int(row.get("出售价", 0) or 0)
+    count = max(1, int(quantity))
+    price = int(row.get("出售价", 0) or 0) * count
     if yuanshi_have < price:
         return False, f"源石不足：「{row.get('name')}」需 {price:,}，持有 {yuanshi_have:,}。", {}
-    return True, f"兑换「{row.get('name')}」成功，扣除源石 {price:,}。", {str(row.get("name")): 1}
+    return True, f"兑换「{row.get('name')}」×{count}成功，扣除源石 {price:,}。", {str(row.get("name")): count}

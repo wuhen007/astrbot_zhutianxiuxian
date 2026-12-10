@@ -5,9 +5,9 @@
 部署不再出现签到日与每日任务日错位。
 """
 
-import time
+from datetime import datetime, timedelta
 
 
 def day_key(ts: float) -> str:
     """北京时间日期键（YYYY-MM-DD）。"""
-    return time.strftime("%Y-%m-%d", time.gmtime(ts + 8 * 3600))
+    return (datetime(1970, 1, 1, 8) + timedelta(seconds=ts)).date().isoformat()

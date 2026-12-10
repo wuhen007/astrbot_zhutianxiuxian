@@ -117,6 +117,48 @@ def ability_bonus(pet: Mapping | None, kind: str) -> float:
     return total
 
 
+def luck_chance(doc: Any) -> float:
+    """Active pet luck replaces its archived component after a pet switch."""
+    ext = getattr(doc, "ext", {}) or {}
+    legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+    try:
+        value = float(ext.get("luck", legacy.get("幸运", 0)) or 0)
+    except (TypeError, ValueError, OverflowError):
+        value = 0.0
+    active = ext.get("pet")
+    old_pet = legacy.get("仙宠") if isinstance(legacy.get("仙宠"), Mapping) else None
+    if isinstance(active, Mapping):
+        if isinstance(old_pet, Mapping):
+            value -= ability_bonus(old_pet, "幸运")
+        value += ability_bonus(active, "幸运")
+    return max(0.0, min(1.0, value))
+
+
+def rolls_double_output(pet: Mapping | None, kind: str, rng: Any) -> bool:
+    """Roll the source pet ability that doubles one craft output."""
+    chance = max(0.0, min(1.0, ability_bonus(pet, kind)))
+    return chance > 0 and float(rng.random()) < chance
+
+
+def forge_experience(base: int, pet_instance: Mapping | None) -> int:
+    """Apply the source炼器 expertise multiplier to successful craft experience."""
+    bonus = max(0.0, ability_bonus(pet_instance, "炼器"))
+    return max(0, int(int(base) * (1.0 + bonus)))
+
+
+def stored_bonus(instance: Mapping) -> float:
+    """原版 petLuckyCalc.computePetStoredBonus：加成 = 每级增加 × 等级。"""
+    pet_id = int(_number(instance.get("id")))
+    if not pet_id:
+        return 0.0
+    level = max(1, int(_number(instance.get("level", instance.get("等级", 1)), 1)))
+    if 2930 < pet_id < 2936:
+        return level * 0.002
+    if instance.get("每级增加") is not None:
+        return level * _number(instance.get("每级增加"))
+    return _number(instance.get("加成"))
+
+
 def advance_cost(current_grade: str) -> int:
     """进阶契约灵石：品级序号 × 10 万。"""
     try:
@@ -126,13 +168,120 @@ def advance_cost(current_grade: str) -> int:
     return ADVANCE_STONE * (idx + 1)
 
 
+def advance_item(current_grade: str) -> str | None:
+    """Return the source tier stone required to advance from this grade."""
+    try:
+        idx = GRADE_CHAIN.index(current_grade)
+    except ValueError:
+        return None
+    return f"{idx + 1}级仙石" if idx < len(GRADE_CHAIN) - 1 else None
+
+
+def feed_active_pet(instance: Mapping, food_name: str, quantity: int,
+                    food_rows, *, habitat: Mapping | None = None
+                    ) -> tuple[bool, str, dict, dict | None, int]:
+    """Apply source food growth and recover a matching habitat pet's energy."""
+    name = str((instance or {}).get("name") or "")
+    if not name:
+        return False, "你没有仙宠。", dict(instance or {}), None, 0
+    try:
+        quantity = int(quantity)
+    except (TypeError, ValueError, OverflowError):
+        quantity = 0
+    if quantity <= 0:
+        return False, "格式：#喂给仙宠 口粮名称*数量。", dict(instance), None, 0
+
+    food = next((row for row in food_rows or ()
+                 if isinstance(row, Mapping) and row.get("name") == food_name
+                 and row.get("class") == "仙宠口粮"), None)
+    if not food:
+        return False, f"此乃凡物，仙宠不吃「{food_name}」。", dict(instance), None, 0
+
+    info = instance.get("instance_data") if isinstance(instance.get("instance_data"), Mapping) else {}
+    info = {**dict(info), **dict(instance)}
+    quality = str(info.get("品级", info.get("quality", "仙胎")) or "仙胎")
+    cap = max(1, int(_number(info.get("等级上限", info.get("max_level", GRADE_CAPS.get(quality, 100))),
+                            GRADE_CAPS.get(quality, 100))))
+    level = max(1, min(cap, int(_number(info.get("level", info.get("等级", 1)), 1))))
+    if level >= cap:
+        message = ("您的仙宠已达到天赋极限" if quality == "仙灵"
+                   else "等级已达到上限，请主人尽快为仙宠突破品级")
+        return False, message, dict(instance), None, 0
+
+    food_level = max(0, int(_number(food.get("level"), 1)))
+    gained = min(cap - level, food_level * quantity)
+    if gained <= 0:
+        return False, "这份口粮无法提升仙宠等级。", dict(instance), None, 0
+
+    updated = dict(instance)
+    updated["level"] = updated["等级"] = level + gained
+    per_level = _number(info.get("每级增加", info.get("per_level", 0)))
+    old_bonus = _number(info.get("加成", info.get("bonus", 0)))
+    updated["加成"] = old_bonus + gained * per_level
+    if "bonus" in updated:
+        updated["bonus"] = updated["加成"]
+    updated["数量"] = 1
+    updated["exp"] = max(0, int(_number(updated.get("exp", 0), 0)))
+    energy_gain = {"五果": 20, "六斋": 30, "七荤": 40, "八珍": 50}.get(str(food_name), 20)
+
+    updated_habitat = None
+    if isinstance(habitat, Mapping):
+        updated_habitat = deepcopy(dict(habitat))
+        residents = updated_habitat.get("pets")
+        if not isinstance(residents, list):
+            residents = updated_habitat.get("栖息地")
+        if isinstance(residents, list):
+            resident = next((entry for entry in residents
+                             if isinstance(entry, dict) and str(entry.get("name") or "") == name), None)
+            if resident is not None:
+                energy_key = "精力" if "精力" in resident or _legacy_pet_schema(resident) else "energy"
+                maximum_key = "最大精力" if energy_key == "精力" else "max_energy"
+                maximum = max(1.0, _number(resident.get(maximum_key), HABITAT_ENERGY) or HABITAT_ENERGY)
+                energy = max(0.0, min(maximum, _number(resident.get(energy_key), maximum)))
+                traits_key = "特性" if _legacy_pet_schema(resident) else "traits"
+                traits = resident.get(traits_key)
+                if isinstance(traits, (list, tuple)) and "贪吃" in traits:
+                    energy_gain = math.floor(energy_gain * 1.5)
+                resident[energy_key] = min(maximum, energy + energy_gain)
+
+    updated["level"] = updated["等级"]
+    updated["name"] = name
+    updated["type"] = str(updated.get("type") or "战斗")
+    return (True, f"喂养成功，仙宠的等级增加了{gained}，当前为{level + gained}",
+            updated, updated_habitat, gained)
+
+
+def evolve_instance(current: Mapping, next_form: Mapping, talent: str) -> dict:
+    """Replace with the next source form while retaining the original level and bonus."""
+    level = max(1, int(_number(current.get("level", current.get("等级", 1)), 1)))
+    evolved = deepcopy(dict(next_form))
+    evolved.update({
+        "class": "仙宠",
+        "level": level,
+        "等级": level,
+        "exp": max(0, int(_number(current.get("exp", current.get("经验", 0)), 0))),
+        "talent": str(talent or ""),
+        "数量": 1,
+    })
+    evolved["加成"] = _number(
+        current.get("加成", current.get("bonus", next_form.get("初始加成", 0)))
+    )
+    if "bonus" in evolved:
+        evolved["bonus"] = evolved["加成"]
+    return evolved
+
+
 def next_form(
     info: Mapping, pet_by_id: Mapping[int, Mapping]
 ) -> Mapping | None:
     """进阶形态：图鉴 id+1 且品级为下一档（对齐原版同系升级形态）。"""
+    if info.get("来源") == "小世界野外":
+        return None
     try:
         pid = int(info.get("id") or 0)
     except (TypeError, ValueError):
+        return None
+    if not pid:
         return None
     nxt = pet_by_id.get(pid + 1)
     if not nxt or nxt.get("name") == info.get("name"):
@@ -719,7 +868,7 @@ def create_wild_pet_reward(beast: Mapping, item_lookup=None, now_ms: int = 0) ->
         "id": (base or {}).get("id") or (2900 + int(now_ms) % 100000),
         "name": name, "class": "仙宠", "type": beast.get("type", beast.get("beast_type", "战斗")),
         "atk": 1, "def": 1, "HP": 1, "初始加成": 0.005, "每级增加": 0.001,
-        "加成": 0.005, "灵魂绑定": 0, "品级": quality, "等级": 1,
+        "加成": 0.001, "灵魂绑定": 0, "品级": quality, "等级": 1,
         "等级上限": HABITAT_QUALITY_CAPS.get(quality, 20), "获取难度": 10,
         "出售价": 100000, "特性": traits, "数量": 1, "islockd": 0,
     }

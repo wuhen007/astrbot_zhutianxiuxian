@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import time
-from typing import Mapping
+from typing import Any, Mapping
 
 CRAFT_ITEMS = {"阴魂木": 3, "神魂结晶": 1}
 CRAFT_STONES = 50_000_000
@@ -206,6 +206,21 @@ def battle_bonus(s: Mapping, now: float) -> float:
     if s.get("puppet") and float(s.get("puppet_until", 0) or 0) > now:
         total += PUPPET_BONUS
     return total
+
+
+def cultivation_multiplier(doc: Any, now: float) -> float:
+    """Original forbiddenSoul.getForbiddenCultivationMultiplier: active crack ×0.9."""
+    ext = getattr(doc, "ext", {})
+    evil = ext.get("evil") if isinstance(ext, Mapping) else None
+    raw = evil.get("crack_until", 0) if isinstance(evil, Mapping) else 0
+    puppy = evil.get("puppet") if isinstance(evil, Mapping) else None
+    if not raw and isinstance(puppy, Mapping):
+        raw = puppy.get("crack_until", 0)
+    try:
+        crack_until = float(raw or 0)
+    except (TypeError, ValueError):
+        crack_until = 0.0
+    return 0.9 if crack_until > float(now) else 1.0
 
 
 def _hours_left(until: float, now: float) -> int:

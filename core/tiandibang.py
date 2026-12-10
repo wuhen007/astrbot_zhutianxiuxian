@@ -5,15 +5,17 @@
 13 件商品，仅周日开放兑换。本移植不落独立文件，状态挂
 `calamity_state["tiandibang"]` 单例，**db 恒 v17**。
 
-折算说明见 `rules_text()`；两处指令撞名（原版「#比试」「#天地榜」已被本移植占用）
-在 main.py 改名为「#天地榜比试」「#天地榜积分」。
+折算说明见 `rules_text()`；挑战命令恢复为原版「#比试」，此前移植版的「#天地榜比试」继续作为兼容别名。
 """
 
 from __future__ import annotations
 
+import copy
 import datetime as _dt
 import time
 from typing import Any, Iterable, Mapping
+
+from .player import PlayerDoc
 
 TZ = _dt.timezone(_dt.timedelta(hours=8))
 
@@ -97,6 +99,8 @@ def _norm(e: dict) -> dict:
     e.setdefault("defense", 1)
     e.setdefault("hp", 1)
     e.setdefault("bao", 0.0)
+    if not isinstance(e.get("combat"), dict):
+        e["combat"] = {}
     e.setdefault("score", 0)
     e.setdefault("chances", FREE_CHANCES)
     e.setdefault("day", "")
@@ -126,6 +130,8 @@ def new_entry(uid: str, name: str, realm: int, stats: Mapping[str, Any], now: fl
         "defense": max(1, int(stats.get("defense", 1))),
         "hp": max(1, int(stats.get("hp", 1))),
         "bao": float(stats.get("bao", 0.0)),
+        "combat": copy.deepcopy(dict(stats.get("combat") or {})),
+        "combat_doc": copy.deepcopy(dict(stats.get("combat_doc") or {})),
         "score": 0,
         "chances": 0,          # 原版报名写 `次数: 0`，须等首次挑战跨日刷新为 3
         "day": "",
@@ -141,7 +147,7 @@ def join(s: dict, uid: str, name: str, realm: int,
     s["entries"].append(new_entry(uid, name, realm, stats, now))
     return True, f"参赛成功！{name} 已入天地榜，快照三维 " \
                  f"{int(stats.get('atk', 1)):,}/{int(stats.get('defense', 1)):,}/{int(stats.get('hp', 1)):,}。" \
-                 "可发「#天地榜比试」挑战前一名。"
+                 "可发「#比试」挑战前一名。"
 
 
 def sync(s: dict, uid: str, name: str, realm: int,
@@ -158,9 +164,29 @@ def sync(s: dict, uid: str, name: str, realm: int,
         "defense": max(1, int(stats.get("defense", 1))),
         "hp": max(1, int(stats.get("hp", 1))),
         "bao": float(stats.get("bao", 0.0)),
+        "combat": copy.deepcopy(dict(stats.get("combat") or {})),
+        "combat_doc": copy.deepcopy(dict(stats.get("combat_doc") or {})),
     })
     return True, f"属性已更新：攻击 {e['atk']:,}｜防御 {e['defense']:,}｜血量 {e['hp']:,}" \
                  f"｜暴击 {int(e['bao'] * 100)}%｜积分 {e['score']:,}", e
+
+
+def combat_doc(entry: Mapping[str, Any]) -> PlayerDoc:
+    """Restore a frozen full combat document; old rank rows fall back to stats only."""
+    snapshot = entry.get("combat_doc")
+    if isinstance(snapshot, Mapping) and snapshot.get("uid"):
+        try:
+            return PlayerDoc.model_validate(copy.deepcopy(dict(snapshot)))
+        except Exception:
+            pass
+    return PlayerDoc(
+        uid=str(entry.get("uid") or "tdb:legacy"),
+        name=str(entry.get("name") or "无名修士"),
+        realm_index=max(0, int(entry.get("realm", 0) or 0)),
+        ext={"base_attack": int(entry.get("atk", 1) or 1),
+             "base_defense": int(entry.get("defense", 1) or 1),
+             "base_hp": int(entry.get("hp", 1) or 1)},
+    )
 
 
 def refresh_daily(s: dict, idx: int, now: float) -> bool:
@@ -303,6 +329,30 @@ def maybe_settle(s: dict, now: float, force: bool = False) -> tuple[str, list[di
     return "\n".join(lines), ops, True
 
 
+def settlement_plan(cal: Mapping[str, Any], now: float,
+                    force: bool = False) -> tuple[str, list[tuple[str, int, int, int]]] | None:
+    """Return the stable, ordered player-lock set required before settling this week.
+
+    The plan is only a snapshot: callers must re-read and compare it after all
+    player locks are held.  It deliberately does not mutate the board.
+    """
+    current = cal.get("tiandibang")
+    if not isinstance(current, Mapping):
+        return None
+    week = settlement_key(now)
+    if not force and current.get("opened_week") == week_key(now):
+        return None
+    completed = (current.get("weeks") or {}).get(week)
+    if isinstance(completed, Mapping) and completed.get("status") == "completed":
+        return None
+    ranked = winners(normalize(copy.deepcopy(state_of(dict(cal), now))))
+    return week, [
+        (str(row["uid"]), int(index + 1), int(REWARDS[index]["stones"]),
+         int(REWARDS[index]["box"]))
+        for index, row in enumerate(ranked)
+    ]
+
+
 def reset(s: dict) -> str:
     """超管「#清空积分」：只清积分与次数，不动周结算记录。"""
     for e in s["entries"]:
@@ -409,17 +459,17 @@ def rules_text() -> str:
     return (
         "【天地榜规则】\n"
         f"· 发「#报名比赛」冻结三维快照入榜；变强后发「#更新属性」刷新。\n"
-        f"· 每日免费 {FREE_CHANCES} 次「#天地榜比试」，挑战紧邻的前一名；榜首或前排全为高阶时打「{BEAST_NAME}」。\n"
+        f"· 每日免费 {FREE_CHANCES} 次「#比试」（兼容「#天地榜比试」），挑战紧邻的前一名；榜首或前排全为高阶时打「{BEAST_NAME}」。\n"
         "· 对手攻击越高，挑战者三维获 1.3 / 1.6 / 2 倍补偿；本移植复用 battle.spar 判胜负，无战损。\n"
         "· 胜 2000 分（兽 1500）／负 1000 分（兽 800）／平 500 分；灵石 = 结算后积分 × 倍率。\n"
         "· 次数用光可持「摘榜令」自动追加 1 次；「#天地堂」周日开放积分兑换。\n"
         "· 每周一 0 点结算上一周：前三名 1750/1300/920 万灵石 + 5/3/1 个「超越宝盒」，随后全员积分清零。\n"
         "⚠️ 折算：原版整榜 JSON + redis 锁 → calamity_state 单例 + 单事务落库（db 恒 v17）；"
-        "原版 cron 周结算 → 指令入口惰性 tick；原版「#比试」「#天地榜」与本移植已有指令撞名 → "
-        "改名「#天地榜比试」「#天地榜积分」；原版云崽 isMaster → 沿用 F1 超管名单。"
+        "原版 cron 周结算 → 指令入口惰性 tick；原版「#天地榜」因已有命令占用仍使用「#天地榜积分」；"
+        "原版云崽 isMaster → 沿用 F1 超管名单。"
     )
 
 
 def help_text() -> str:
-    return ("天地榜指令：「#报名比赛」「#天地榜比试」「#天地榜积分」「#更新属性」"
+    return ("天地榜指令：「#报名比赛」「#比试」（兼容「#天地榜比试」）「#天地榜积分」「#更新属性」"
             "「#天地堂」「#积分兑换 名称*数量」「#清空积分」「#结算天地榜奖励」。")

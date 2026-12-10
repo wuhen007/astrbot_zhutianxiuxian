@@ -1,61 +1,172 @@
-"""势力弟子派遣（原版 #派遣势力弟子 功能移植）。
-
-逻辑：
-- 根据副本名（`didian_list` 中符合 `DISPATCH_DUNGEON_NAMES` 的）派遣。
-- 消耗：灵石 + 打工券(1) + 秘境之匙(1)；每次 30 分钟。
-- 收益：副本产出的 30%。
-- 限制：单次 max 10 轮。
-"""
+"""原版势力弟子派遣（纯逻辑）。"""
 
 from __future__ import annotations
+
+import copy
+import math
 import time
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-MAX_COUNT = 10
-MINUTES_PER_COUNT = 30
-YIELD_RATE = 0.3
-DUNGEON_NAMES = ["大千世界", "苍穹秘境", "深渊魔域"] # 原版示例，实际读取 data
 
-def get_status(doc: Any) -> dict | None:
-    return doc.ext.get("dispatch_task")
+DISPATCH_DUNGEON_NAMES = ("大千世界",)
+MAX_COUNT = 12
+ROLLS_PER_COUNT = 3
+MINUTES_PER_COUNT = 90
+RECEIPT_FIELD = "势力派遣结算记录"
+MAX_RECEIPTS = 100
+ROLL_WEIGHTS = (("three", 0.05), ("two", 0.30))
+TASK_STATUSES = frozenset(("running", "ready", "claimed", "cancelled"))
+INVENTORY_CATEGORIES = (
+    "装备", "丹药", "道具", "功法", "草药", "材料", "食材", "盒子", "仙宠", "仙宠口粮", "宝石",
+)
+AUTHORIZED_POSITIONS = {
+    "瑶池": frozenset(("圣女", "长老", "势力长老")),
+    "瑶池圣地": frozenset(("圣女", "长老", "势力长老")),
+    "摇光圣地": frozenset(("圣子", "圣女", "长老", "势力长老")),
+    "剑云海": frozenset(("传人", "长老", "势力长老")),
+}
+WORKER_NAMES = {"瑶池": "瑶池执事弟子", "瑶池圣地": "瑶池执事弟子",
+                "摇光圣地": "摇光内门弟子", "剑云海": "剑云海剑侍"}
 
-def start(doc: Any, dungeon_name: str, count: int) -> tuple[bool, str]:
-    if get_status(doc):
-        return False, "已有势力弟子在外执行任务，请先 #召回势力弟子 或等待完成。"
-    if not (1 <= count <= MAX_COUNT):
-        return False, f"派遣次数必须在 1-{MAX_COUNT} 之间。"
-    
-    # 此处假设存在 data.didian_list（待在主函数中读取）
-    # 暂校验名称
-    if dungeon_name not in DUNGEON_NAMES:
-        return False, f"当前只可派遣弟子前往：{'、'.join(DUNGEON_NAMES)}。"
-        
-    # 模拟消耗校验与扣除
-    # 实际项目中需对接具体的扣费/道具检查
-    # ...
-    
-    task = {
-        "dungeon": dungeon_name,
-        "count": count,
-        "started_at": time.time(),
-        "total_time": count * MINUTES_PER_COUNT * 60
-    }
-    doc.ext["dispatch_task"] = task
-    return True, f"【势力弟子派遣】{dungeon_name} 已出发，执行 {count} 轮任务（约 {count * MINUTES_PER_COUNT} 分钟）。"
 
-def recall(doc: Any) -> tuple[bool, str]:
-    task = doc.ext.pop("dispatch_task", None)
-    if not task:
-        return False, "当前无任务执行。"
-    return True, f"【召回】弟子已撤离，任务中止。"
+def authority(doc: Any) -> tuple[bool, str, str, str]:
+    ext = getattr(doc, "ext", {}) or {}
+    faction = str(ext.get("势力") or "")
+    position = str(ext.get("势力职位") or "")
+    if not faction or faction == "无":
+        return False, "你尚未加入任何势力，无法调遣势力弟子。", "", ""
+    positions = AUTHORIZED_POSITIONS.get(faction)
+    if positions is None:
+        return False, f"{faction}暂未开放弟子派遣。", faction, position
+    if position not in positions:
+        return False, f"你当前是{faction}{position or '普通弟子'}，尚无长老级调遣权。", faction, position
+    return True, "", faction, WORKER_NAMES.get(faction, f"{faction}执事弟子")
 
-def claim(doc: Any) -> tuple[bool, str]:
-    task = doc.ext.get("dispatch_task")
-    if not task:
-        return False, "无收获可领取。"
-    if time.time() < task["started_at"] + task["total_time"]:
-        return False, "弟子仍在任务中。"
-    
-    # 结算收益
-    doc.ext.pop("dispatch_task")
-    return True, f"【收获】弟子带回了 {task['dungeon']} 的探索成果。"
+
+def parse_request(message: str) -> tuple[str, int] | None:
+    import re
+    raw = re.sub(r"^#派遣(?:势力)?弟子\s*", "", str(message or "")).strip()
+    match = re.fullmatch(r"(.+?)(?:\s*\*\s*(\d+))?", raw)
+    if not match:
+        return None
+    return match.group(1).strip(), int(match.group(2) or 1)
+
+
+def costs_of(dungeon: Mapping[str, Any], count: int) -> dict[str, int]:
+    return {"灵石": max(0, math.trunc(float(dungeon.get("Price", 0) or 0))) * ROLLS_PER_COUNT * count,
+            "打工券": count, "秘境之匙": count}
+
+
+def _draw_pool(dungeon: Mapping[str, Any], roll: float) -> Sequence[Mapping[str, Any]]:
+    for tier, chance in ROLL_WEIGHTS:
+        pool = dungeon.get(tier)
+        if roll < chance and isinstance(pool, list) and pool:
+            return pool
+    pool = dungeon.get("one")
+    if isinstance(pool, list) and pool:
+        return pool
+    for tier in ("two", "three"):
+        pool = dungeon.get(tier)
+        if isinstance(pool, list) and pool:
+            return pool
+    return ()
+
+
+def rewards_of(dungeon: Mapping[str, Any], count: int, rng: Any) -> list[dict[str, Any]]:
+    combined: dict[tuple[str, str], dict[str, Any]] = {}
+    for _ in range(count * ROLLS_PER_COUNT):
+        pool = _draw_pool(dungeon, float(rng.random()))
+        if not pool:
+            continue
+        item = copy.deepcopy(dict(pool[min(len(pool) - 1, int(float(rng.random()) * len(pool))) ]))
+        category, name = str(item.get("class") or ""), str(item.get("name") or "")
+        if category not in INVENTORY_CATEGORIES or not name:
+            continue
+        row = combined.get((category, name))
+        if row:
+            row["count"] += 1
+        else:
+            combined[(category, name)] = {"name": name, "class": category,
+                                          "tier": "", "count": 1, "item": item}
+    return list(combined.values())
+
+
+def create_task(doc: Any, dungeon: Mapping[str, Any], count: int,
+                now_ms: float, rng: Any, task_id: str) -> tuple[bool, str, dict | None]:
+    allowed, message, faction, worker = authority(doc)
+    if not allowed:
+        return False, message, None
+    if not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
+        return False, f"派遣次数必须在1-{MAX_COUNT}之间。", None
+    if str(dungeon.get("name") or "") not in DISPATCH_DUNGEON_NAMES:
+        return False, f"当前只可派遣弟子前往：{'、'.join(DISPATCH_DUNGEON_NAMES)}。", None
+    costs = costs_of(dungeon, count)
+    duration = count * MINUTES_PER_COUNT * 60 * 1000
+    return True, "", {"version": 1, "id": str(task_id), "status": "running",
+                       "faction": faction, "position": str((getattr(doc, "ext", {}) or {}).get("势力职位") or ""),
+                       "workerName": worker,
+                       "dungeon": {"id": dungeon.get("id"), "name": dungeon.get("name")},
+                       "count": count, "costs": costs,
+                       "rewards": rewards_of(dungeon, count, rng),
+                       "startedAt": float(now_ms), "endAt": float(now_ms) + duration}
+
+
+def task_of(doc: Any) -> dict | None:
+    task = (getattr(doc, "ext", {}) or {}).get("faction_dispatch")
+    return dict(task) if isinstance(task, Mapping) else None
+
+
+def dispatch_identity_is_current(state: Mapping, doc: Any, task: Mapping | None) -> bool:
+    from . import faction
+
+    return faction.dispatch_identity_is_current(state, doc, task)
+
+
+def task_state(task: Mapping | None, now_ms: float) -> str:
+    if not isinstance(task, Mapping):
+        return "none"
+    status = str(task.get("status") or "")
+    if status not in TASK_STATUSES:
+        return "none"
+    if status in ("claimed", "cancelled"):
+        return status
+    return "ready" if float(task.get("endAt", 0) or 0) <= float(now_ms) else "running"
+
+
+def task_blocks_exit(task: Mapping | None, now_ms: float) -> bool:
+    return task_state(task, now_ms) in ("running", "ready")
+
+
+def apply_rewards_once(inventory: Mapping[str, int], task: Mapping[str, Any],
+                       receipts: Sequence[str] = ()) -> tuple[bool, dict[str, int], list[str]]:
+    out = {str(k): max(0, int(v or 0)) for k, v in (inventory or {}).items()}
+    receipts = [str(value) for value in receipts]
+    if str(task.get("id")) in receipts:
+        return True, out, receipts
+    for reward in task.get("rewards") or []:
+        if not isinstance(reward, Mapping):
+            continue
+        name, qty = str(reward.get("name") or ""), max(0, int(reward.get("count", 0) or 0))
+        if name and qty:
+            out[name] = out.get(name, 0) + qty
+    return False, out, (receipts + [str(task.get("id"))])[-MAX_RECEIPTS:]
+
+
+def format_rewards(rewards: Sequence[Mapping[str, Any]]) -> str:
+    return "、".join(f"{row.get('name')}×{int(row.get('count', 0) or 0)}" for row in rewards) or "本次未带回任何道具"
+
+
+def help_text(doc: Any, dungeon: Mapping[str, Any] | None) -> str:
+    allowed, msg, faction, position = authority(doc)
+    if not allowed:
+        return msg
+    if not dungeon:
+        return "大千世界副本数据暂不可用。"
+    cost = costs_of(dungeon, 1)
+    return "\n".join(("【势力弟子派遣】", f"身份：{faction}{position}",
+                      f"可派遣：{WORKER_NAMES[faction]}",
+                      f"大千世界：每次{MINUTES_PER_COUNT}分钟，{cost['灵石']}灵石、1张打工券、1把秘境之匙",
+                      f"最多{MAX_COUNT}次；按每次3次原版副本掉落抽取。", "",
+                      "派遣：#派遣势力弟子大千世界*次数", "状态：#势力弟子状态",
+                      "领取：#领取势力弟子收获", "召回：#召回势力弟子"))

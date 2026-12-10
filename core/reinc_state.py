@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -132,7 +133,22 @@ def _initialize_npcs(st: dict) -> None:
 
 def state_of(doc: Any) -> dict[str, Any]:
     st = base.state_of(doc)
+    archive = archive_of(doc)
+    raw = getattr(doc, "ext", {}).get(base.EXT_KEY) or {}
+    st["points"] = max(int(st.get("points", 0) or 0), int(archive.get("points", 0) or 0))
+    st["best"] = max(int(st.get("best", 0) or 0), int(archive.get("best", 0) or 0))
+    st["original_exchanges"] = copy.deepcopy(archive.get("purchases") or st.get("original_exchanges") or {})
+    st["archiveBranchRights"] = copy.deepcopy(archive.get("branchRights") or {})
+    st["archiveEndings"] = copy.deepcopy(archive.get("endings") or {})
+    st["archiveHighestEvaluation"] = archive.get("highestEvaluation", "D")
+    st["archiveHistory"] = copy.deepcopy(archive.get("history") or [])
+    st["lastEnding"] = archive.get("lastEnding") or st.get("lastEnding")
     st.setdefault("phase", "scene" if st.get("active") else "idle")
+    st.setdefault("geneLockPermanentStage", int(archive.get("geneLockStage", 0) or 0))
+    st.setdefault("geneLockAwakenings", int(archive.get("geneLockAwakenings", 0) or 0))
+    st.setdefault("geneLockStability", int(archive.get("geneLockStability", 0) or 0))
+    st.setdefault("completedWorlds", int(archive.get("completedWorlds", 0) or 0))
+    st.setdefault("lastEnding", archive.get("lastEnding"))
     st.setdefault("worldline", 0)
     st.setdefault("geneLockStage", 0)
     st.setdefault("geneLockStability", 0)
@@ -142,8 +158,14 @@ def state_of(doc: Any) -> dict[str, Any]:
     st.setdefault("branchEvents", [])
     st.setdefault("defeated_monsters", [])
     st.setdefault("encounters", {})
-    st.setdefault("history", [])
+    st.setdefault("history", copy.deepcopy(archive.get("history") or []))
     st.setdefault("flags", {})
+    if int(st.get("geneLockPermanentStage", 0) or 0) < int(archive.get("geneLockStage", 0) or 0):
+        st["geneLockPermanentStage"] = int(archive.get("geneLockStage", 0) or 0)
+    if int(st.get("geneLockAwakenings", 0) or 0) < int(archive.get("geneLockAwakenings", 0) or 0):
+        st["geneLockAwakenings"] = int(archive.get("geneLockAwakenings", 0) or 0)
+    if int(st.get("geneLockStability", 0) or 0) < int(archive.get("geneLockStability", 0) or 0):
+        st["geneLockStability"] = int(archive.get("geneLockStability", 0) or 0)
     if not isinstance(st["flags"], dict):
         st["flags"] = {}
     if not isinstance(st.get("attributes"), dict):
@@ -165,6 +187,114 @@ def state_of(doc: Any) -> dict[str, Any]:
 
 def save(doc: Any, st: dict[str, Any]) -> None:
     base.save(doc, st)
+    archive = archive_of(doc)
+    for key in ("geneLockPermanentStage", "geneLockAwakenings", "geneLockStability", "completedWorlds", "points", "best", "grade", "lastEnding"):
+        target = {"geneLockPermanentStage": "geneLockStage"}.get(key, key)
+        if key in st:
+            archive[target] = copy.deepcopy(st[key])
+    if "settlementHistory" in st:
+        archive["history"] = copy.deepcopy(st["settlementHistory"][-10:])
+    if "archiveBranchRights" in st:
+        archive["branchRights"] = copy.deepcopy(st["archiveBranchRights"])
+    if "archiveEndings" in st:
+        archive["endings"] = copy.deepcopy(st["archiveEndings"])
+    if "archiveHighestEvaluation" in st:
+        archive["highestEvaluation"] = st["archiveHighestEvaluation"]
+    if "original_exchanges" in st:
+        archive["purchases"] = copy.deepcopy(st["original_exchanges"])
+    archive["geneLockStage"] = int(st.get("geneLockPermanentStage", archive.get("geneLockStage", 0)) or 0)
+    archive["geneLockAwakenings"] = int(st.get("geneLockAwakenings", archive.get("geneLockAwakenings", 0)) or 0)
+    archive["geneLockStability"] = int(st.get("geneLockStability", archive.get("geneLockStability", 0)) or 0)
+    archive["completedWorlds"] = int(st.get("completedWorlds", archive.get("completedWorlds", 0)) or 0)
+    if not st.get("active"):
+        archive["points"] = int(st.get("points", archive.get("points", 0)) or 0)
+        archive["best"] = int(st.get("best", archive.get("best", 0)) or 0)
+        archive["grade"] = str(st.get("grade", archive.get("grade", "")) or "")
+    if st.get("lastEnding"):
+        archive["lastEnding"] = copy.deepcopy(st["lastEnding"])
+    save_archive(doc, archive)
+
+
+def archive_of(doc: Any) -> dict[str, Any]:
+    ext = getattr(doc, "ext", None)
+    raw = ext.get("reincarnation_archive") if isinstance(ext, dict) else None
+    archive = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    local = ext.get(base.EXT_KEY) if isinstance(ext, dict) else None
+    local = local if isinstance(local, dict) else {}
+    source = ext.get("legacy_source") if isinstance(ext, dict) else None
+    source = source.get("无尽轮回") if isinstance(source, dict) else None
+    source = source if isinstance(source, dict) else {}
+    # Legacy source is immutable. Select one migration source, then make the
+    # normalized archive the sole authority so spent rights/purchases stay spent.
+    saved_archive = isinstance(raw, dict) and bool(raw)
+    legacy_import_pending = not bool(archive.get("_legacyImported"))
+    if not legacy_import_pending:
+        source = {}
+    gene = source.get("geneLock") if isinstance(source.get("geneLock"), dict) else {}
+    archive.setdefault("geneLockStage", int(gene.get("stage", local.get("gene_lock_stage", 0)) or 0))
+    archive.setdefault("geneLockAwakenings", int(gene.get("awakenings", local.get("gene_lock_awakenings", 0)) or 0))
+    archive.setdefault("geneLockStability", int(gene.get("stability", local.get("gene_lock_stability", 0)) or 0))
+    for key in ("completedWorlds", "points", "best"):
+        archive.setdefault(key, int(source.get(key, local.get(key, 0)) or 0))
+        if key in source:
+            archive[key] = max(int(archive.get(key, 0) or 0), int(source.get(key, 0) or 0))
+    archive.setdefault("grade", str(local.get("grade", "") or ""))
+    source_highest = source.get("highestEvaluation") if source.get("highestEvaluation") in BRANCH_GRADES else "D"
+    raw_highest = archive.get("highestEvaluation") if archive.get("highestEvaluation") in BRANCH_GRADES else "D"
+    archive["highestEvaluation"] = max((raw_highest, source_highest), key=BRANCH_GRADES.index)
+    source_last = source.get("lastEnding") if isinstance(source.get("lastEnding"), dict) else None
+    archive["lastEnding"] = archive.get("lastEnding") or source_last or local.get("lastEnding")
+    local_history = [row for row in local.get("history", [])
+                     if isinstance(row, dict) and (row.get("ending_id") or row.get("endingId"))]
+    archive_history = [row for row in (archive.get("history") or [])
+                       if isinstance(row, dict) and (row.get("ending_id") or row.get("endingId"))]
+    source_history = [row for row in (source.get("history") or [])
+                      if isinstance(row, dict) and (row.get("ending_id") or row.get("endingId"))]
+    history = archive_history or source_history or local_history
+    archive["history"] = [{
+        **row,
+        "ending_id": str(row.get("ending_id") or row.get("endingId") or ""),
+        "ending_name": str(row.get("ending_name") or row.get("name") or ""),
+        "evaluation": str(row.get("evaluation") or row.get("grade") or "D"),
+        "points": max(0, int(row.get("points", 0) or 0)),
+    } for row in history[-10:]]
+    raw_rights = archive.get("branchRights") if isinstance(archive.get("branchRights"), dict) else None
+    source_rights = source.get("branchRights") if isinstance(source.get("branchRights"), dict) else {}
+    local_rights = local.get("archiveBranchRights") if isinstance(local.get("archiveBranchRights"), dict) else None
+    rights_seed = raw_rights if raw_rights is not None else local_rights
+    archive["branchRights"] = {
+        grade: max(0, int((rights_seed or {}).get(grade,
+                         source_rights.get(grade, 0) if legacy_import_pending else 0) or 0))
+        for grade in BRANCH_GRADES
+    }
+    archive.setdefault("endings", {})
+    source_endings = source.get("endings") if isinstance(source.get("endings"), dict) else {}
+    local_endings = local.get("archiveEndings") if isinstance(local.get("archiveEndings"), dict) else {}
+    archive["endings"] = {
+        ending: max(int((archive.get("endings") or {}).get(ending, 0) or 0),
+                    int(source_endings.get(ending, 0) or 0), int(local_endings.get(ending, 0) or 0))
+        for ending in (set(source_endings) | set(local_endings) | set(archive.get("endings") or {}))
+    }
+    raw_purchases = archive.get("purchases") if isinstance(archive.get("purchases"), dict) else None
+    source_purchases = source.get("purchases") if isinstance(source.get("purchases"), dict) else {}
+    local_purchases = local.get("original_exchanges") if isinstance(local.get("original_exchanges"), dict) else None
+    purchases_seed = raw_purchases if raw_purchases is not None else local_purchases
+    archive["purchases"] = {
+        key: max(0, int((purchases_seed or {}).get(key,
+                     source_purchases.get(key, 0) if legacy_import_pending else 0) or 0))
+        for key in set(source_purchases) | set(local_purchases or {}) | set(archive.get("purchases") or {})
+    }
+    archive["highestEvaluation"] = archive["highestEvaluation"] if archive["highestEvaluation"] in BRANCH_GRADES else "D"
+    archive["branchRights"] = {grade: max(0, int((archive.get("branchRights") or {}).get(grade, 0) or 0))
+                               for grade in BRANCH_GRADES}
+    archive["_legacyImported"] = True
+    if isinstance(ext, dict) and legacy_import_pending:
+        ext["reincarnation_archive"] = copy.deepcopy(archive)
+    return archive
+
+
+def save_archive(doc: Any, archive: dict[str, Any]) -> None:
+    doc.ext["reincarnation_archive"] = archive
 
 
 def profession_names() -> tuple[str, ...]:
@@ -172,25 +302,44 @@ def profession_names() -> tuple[str, ...]:
 
 
 def start(doc: Any, job: str, seed: int | None = None) -> tuple[bool, str]:
+    if base.state_of(doc).get("active"):
+        return False, "你已有进行中的无尽轮回，请继续当前世界线。"
     job = (job or "").strip()
     profession = next((p for p in PROFESSIONS if job in (p["name"], p["id"])), None)
-    if profession is None:
-        return False, "用法：#开启无尽轮回 " + "/".join(profession_names())
+    if job and profession is None:
+        return False, "用法：#开启无尽轮回（原版每次随机职业）"
+    initial = state_of(doc)
+    base.save(doc, initial)
     ok, text = base.start(doc, "老兵")
     if not ok:
         return ok, text
-    st = base.state_of(doc)
+    st = state_of(doc)
+    archive = archive_of(doc)
+    st["points"] = max(int(st.get("points", 0) or 0), int(archive.get("points", 0) or 0))
+    st["best"] = max(int(st.get("best", 0) or 0), int(archive.get("best", 0) or 0))
+    st["original_exchanges"] = copy.deepcopy(archive.get("purchases") or st.get("original_exchanges") or {})
+    st["archiveBranchRights"] = copy.deepcopy(archive.get("branchRights") or {})
+    st["archiveEndings"] = copy.deepcopy(archive.get("endings") or {})
+    st["archiveHighestEvaluation"] = archive.get("highestEvaluation", "D")
+    gene_stage = int(archive.get("geneLockStage", 0) or 0)
+    gene_stability = int(archive.get("geneLockStability", st.get("geneLockStability", 0)) or 0)
     st.update({
-        "job": profession["name"], "profession": copy.deepcopy(profession),
         "active": True, "phase": "scene", "scene": 0, "scene_id": "awakening",
         "stress": 8, "max_stress": 100, "hp": 100, "max_hp": 100,
         "worldline": 0, "flags": {}, "npcs": [], "encounters": {},
+        "meta_attributes": copy.deepcopy(initial.get("meta_attributes") or {}),
+        "meta_groups": copy.deepcopy(initial.get("meta_groups") or {}),
+        "original_exchanges": copy.deepcopy(initial.get("original_exchanges") or {}),
         "defeated_monsters": [], "branchEvents": [], "history": [],
-        "scene_visits": {}, "geneLockStage": 0, "geneLockStability": 0,
+        "scene_visits": {}, "geneLockStage": gene_stage, "geneLockStability": gene_stability,
         "geneLockUsed": False, "geneLockAwakened": False,
         "lastOutcome": None, "ending": None, "settlement": None,
         "rngState": int(seed if seed is not None else time.time_ns()) & 0xFFFFFFFF,
-        "attributes": {name: max(1, 5 + int(profession.get("attributes", {}).get(name, 0))
+    })
+    if profession is None:
+        profession = PROFESSIONS[min(len(PROFESSIONS) - 1, int(_rand(st) * len(PROFESSIONS)))]
+    st["job"], st["profession"] = profession["name"], copy.deepcopy(profession)
+    st["attributes"] = {name: max(1, 5 + int(profession.get("attributes", {}).get(name, 0))
                                   + int((st.get("meta_attributes") or {}).get(name, 0))
                                   + int((st.get("meta_attributes") or {}).get("*", 0))
                                   + int((st.get("meta_groups") or {}).get(group, 0))
@@ -198,8 +347,7 @@ def start(doc: Any, job: str, seed: int | None = None) -> tuple[bool, str]:
                        for group, names in ATTRIBUTE_GROUPS.items()
                        for name in names
                        for legacy in [ {"生命力": "体术", "战斗力": "体术",
-                                        "智力": "心智", "精神力": "源能"}[group] ]},
-    })
+                                        "智力": "心智", "精神力": "源能"}[group] ]}
     _initialize_npcs(st)
     _prepare_scene(st, "awakening")
     scene = scene_view(st)
@@ -421,9 +569,18 @@ def _resolve_ending_id(st: dict, requested: str) -> str:
 
 def _finish(st: dict, requested: str) -> None:
     ending_id = _resolve_ending_id(st, requested)
+    if ending_id == "true":
+        branch = {"id": "world_never_ended", "grade": "SSS", "title": "令终点从未发生"}
+        if not any(row.get("id") == branch["id"] for row in st.get("branchEvents", [])):
+            st.setdefault("branchEvents", []).append(branch)
     ending = copy.deepcopy(ENDINGS.get(ending_id, ENDINGS["failure"]))
     returned = sum(1 for npc in st["npcs"] if npc.get("alive") and not npc.get("separated"))
     grade_index = {grade: index for index, grade in enumerate(BRANCH_GRADES)}
+    unique_branches: dict[str, dict] = {}
+    for event in st["branchEvents"]:
+        if isinstance(event, dict) and event.get("id"):
+            unique_branches.setdefault(str(event["id"]), event)
+    st["branchEvents"] = list(unique_branches.values())
     branch_bonus = sum(60 + grade_index.get(event.get("grade"), 0) * 50 for event in st["branchEvents"])
     monster_bonus = len(st["defeated_monsters"]) * 120
     points = int(ending["points"] + st["worldline"] * 120 + returned * 80 + branch_bonus + monster_bonus)
@@ -438,12 +595,14 @@ def _finish(st: dict, requested: str) -> None:
     st["active"] = True
     st["ending"] = {"id": ending_id, **ending}
     st["settlement"] = {
-        "worldName": "终点站·雾海市", "endingId": ending_id, "ending": ending,
+        "worldId": "mist_terminal", "worldName": "终点站·雾海市", "endingId": ending_id, "ending": ending,
         "evaluation": ending["grade"], "points": points, "rights": rights,
         "branchEvents": copy.deepcopy(st["branchEvents"]), "worldline": st["worldline"],
         "returnedNpcs": returned, "totalNpcs": len(st["npcs"]),
         "defeatedMonsters": copy.deepcopy(st["defeated_monsters"]),
         "monsterBonus": monster_bonus,
+        "geneLockAwakened": bool(st.get("geneLockAwakened")),
+        "geneLockStage": int(st.get("geneLockStage", 0) or 0),
     }
     st["run_points"] = int(st.get("run_start_points", 0) or 0) + points
     st["grade"] = ending["grade"]
@@ -508,6 +667,19 @@ def choose(doc: Any, pick: int, now: float | None = None,
     return True, response
 
 
+def choose_and_settle(doc: Any, pick: int, now: float | None = None,
+                      rng: random.Random | None = None) -> tuple[bool, str]:
+    """Resolve a choice and atomically apply the ending to the permanent archive."""
+    ok, message = choose(doc, pick, now, rng)
+    if not ok or state_of(doc).get("phase") != "ending":
+        return ok, message
+    settled, settlement = settle(doc)
+    if settled:
+        message = message.replace("发送 #退出无尽轮回 结算评价。", "结局奖励已自动结算。")
+        message += "\n" + settlement
+    return ok, message
+
+
 def settle(doc: Any) -> tuple[bool, str]:
     st = state_of(doc)
     if not st["active"]:
@@ -515,17 +687,144 @@ def settle(doc: Any) -> tuple[bool, str]:
     if st.get("phase") != "ending":
         return False, "轮回尚未结束；可继续选择，或完成当前结局后结算。"
     settlement = st.get("settlement") or {}
-    ok, base_text = base.settle(doc)
-    if not ok:
-        return ok, base_text
-    st = base.state_of(doc)
+    earned = max(0, int(settlement.get("points", 0) or 0))
+    st["points"] = int(st.get("points", 0) or 0) + earned
+    st["best"] = max(int(st.get("best", 0) or 0), earned)
+    st["grade"] = settlement.get("evaluation", "D")
+    base_text = (f"【无尽轮回·结算】世界评价：{st['grade']}\n"
+                 f"世界：{settlement.get('worldName', '终点站·雾海市')}\n"
+                 f"本次轮回点 +{earned:,}｜可用点数 {st['points']:,}｜"
+                 f"世界线干涉 {int(settlement.get('worldline', 0) or 0)}｜"
+                 f"NPC 归还 {int(settlement.get('returnedNpcs', 0) or 0)}/{int(settlement.get('totalNpcs', 0) or 0)}｜"
+                 f"击破异常体 {len(settlement.get('defeatedMonsters') or [])}（额外 +{int(settlement.get('monsterBonus', 0) or 0)} 点）")
+    branch_events = settlement.get("branchEvents") or []
+    if branch_events:
+        base_text += "\n支线记录：" + "、".join(
+            f"[{row.get('grade', '?')}] {row.get('title', row.get('id', '未知支线'))}"
+            for row in branch_events if isinstance(row, dict))
+    if settlement.get("geneLockAwakened"):
+        base_text += f"\n基因锁突破至 {int(settlement.get('geneLockStage', 0) or 0)} 阶。"
+    st["completedWorlds"] = int(st.get("completedWorlds", 0) or 0) + int(bool((settlement.get("ending") or {}).get("survived")))
+    st["lastEnding"] = {
+        "name": (settlement.get("ending") or {}).get("name", "轮回结局"),
+        "evaluation": settlement.get("evaluation", "D"),
+        "endingId": settlement.get("endingId", "failure"),
+        "ts": int(time.time()),
+    }
+    permanent_stage = int(st.get("geneLockPermanentStage", 0) or 0)
+    if st.get("geneLockAwakened") and int(st.get("geneLockStage", 0) or 0) > permanent_stage:
+        st["geneLockPermanentStage"] = int(st["geneLockStage"])
+        st["geneLockAwakenings"] = int(st.get("geneLockAwakenings", 0) or 0) + 1
+    archive = archive_of(doc)
+    rights = settlement.get("rights") or {}
+    branch_rights = archive.setdefault("branchRights", {grade: 0 for grade in BRANCH_GRADES})
+    for grade in BRANCH_GRADES:
+        branch_rights[grade] = int(branch_rights.get(grade, 0) or 0) + int(rights.get(grade, 0) or 0)
+    endings = archive.setdefault("endings", {})
+    ending_id = str(settlement.get("endingId") or "failure")
+    endings[ending_id] = int(endings.get(ending_id, 0) or 0) + 1
+    if BRANCH_GRADES.index(settlement.get("evaluation", "D")) > BRANCH_GRADES.index(archive.get("highestEvaluation", "D")):
+        archive["highestEvaluation"] = settlement.get("evaluation", "D")
+    st["archiveBranchRights"] = branch_rights
+    st["archiveEndings"] = endings
+    st["archiveHighestEvaluation"] = archive.get("highestEvaluation", "D")
+    history = list(st.get("history") or [])
+    history.append({
+        "ending_name": st["lastEnding"]["name"],
+        "evaluation": st["lastEnding"]["evaluation"],
+        "ending_id": st["lastEnding"]["endingId"],
+        "points": int((settlement or {}).get("points", 0) or 0),
+        "ts": st["lastEnding"]["ts"],
+    })
+    st["history"] = history[-10:]
+    st["settlementHistory"] = (list(archive_of(doc).get("history") or []) + [history[-1]])[-10:]
     st["ending"] = None
     st["phase"] = "idle"
     st["active"] = False
+    st["geneLockStage"] = int(st.get("geneLockPermanentStage", 0) or 0)
+    st["lastRun"] = {
+        "ending": copy.deepcopy(settlement.get("ending")),
+        "settlement": copy.deepcopy(settlement),
+        "outcomes": copy.deepcopy(history),
+    }
+    st["geneLockUsed"] = False
+    st["geneLockAwakened"] = False
     save(doc, st)
     ending = settlement.get("ending", {})
-    return True, (f"{base_text}\n原版结局：【{ending.get('name', '轮回结局')}】\n"
+    return True, (f"{base_text}\n【{ending.get('name', '轮回结局')}】\n"
                   f"{ending.get('description', '')}\n支线权限：{settlement.get('rights', {})}")
+
+
+def abandon(doc: Any) -> tuple[bool, str]:
+    """放弃当前轮回，不结算本局点数或支线权限；永久档案与基因锁保留。"""
+    st = state_of(doc)
+    if not st.get("active"):
+        return False, "不在轮回之中。"
+    st.update({
+        "active": False, "phase": "idle", "ending": None, "settlement": None,
+        "run_points": int(st.get("run_start_points", 0) or 0),
+        "geneLockStage": int(st.get("geneLockPermanentStage", 0) or 0),
+        "geneLockUsed": False, "geneLockAwakened": False,
+        "flags": {},
+    })
+    save(doc, st)
+    return True, "本次世界线已经放弃，未获得本局轮回点与支线权限；永久强化与基因锁档案保留。"
+
+
+def npc_file(doc: Any, name: str) -> tuple[bool, str]:
+    """查询当前轮回中的 NPC 档案。"""
+    st = state_of(doc)
+    if not st.get("active"):
+        return False, "当前没有进行中的无尽轮回。"
+    query = (name or "").strip()
+    npc = next((row for row in st.get("npcs", [])
+                if query in (str(row.get("name") or ""), str(row.get("id") or ""))), None)
+    if not npc:
+        return False, "当前小队中没有这名 NPC，请发送 #轮回小队 查看名单。"
+    state = "阵亡" if not npc.get("alive") else "失散" if npc.get("separated") else "同行"
+    return True, (f"【人物档案·{npc.get('name')}】\n"
+                  f"身份：{npc.get('profession')}｜专长：{'、'.join(npc.get('specialties') or [])}\n"
+                  f"经历：{npc.get('expertise')}\n性格：{'、'.join(npc.get('traits') or [])}\n"
+                  f"底线：{npc.get('bottomLine')}\n恐惧：{npc.get('fear')}\n"
+                  f"当前：{state}｜生命 {int(npc.get('hp', 0) or 0)}/{int(npc.get('maxHp', 0) or 0)}"
+                  f"｜信任 {int(npc.get('trust', 0) or 0)}｜压力 {int(npc.get('stress', 0) or 0)}")
+
+
+def gene_lock_text(doc: Any) -> str:
+    """展示原版已有基因锁进度与稳定度。"""
+    st = state_of(doc)
+    stage = max(0, min(5, int(st.get("geneLockStage", st.get("geneLockPermanentStage", 0)) or 0)))
+    stability = max(0, min(100, int(st.get("geneLockStability", 0) or 0)))
+    labels = ("未开启", "一阶·临界本能", "二阶·神经统御", "三阶·思维超频", "四阶·生命重构", "五阶·自我权柄")
+    lines = ["【基因锁】", f"当前：{labels[stage]}", f"稳定度：{stability}/100",
+             f"成功突破次数：{int(st.get('geneLockAwakenings', 0) or 0)}",
+             f"永久强化：稳定剂 {int((st.get('original_exchanges') or {}).get('gene_stabilizer', 0) or 0)}/5"]
+    if st.get("geneLockAwakened"):
+        lines.append("本轮已在真实危机中突破基因锁，结局后会写入永久档案。")
+    else:
+        lines.append("基因锁需在真实危机中触发；基因稳定剂只降低开启反噬，不直接开启。")
+    return "\n".join(lines)
+
+
+def archive_text(doc: Any) -> str:
+    st = base.state_of(doc)
+    archive = archive_of(doc)
+    history = st.get("history") if isinstance(st.get("history"), list) else []
+    history = archive.get("history") if isinstance(archive.get("history"), list) else history
+    meta = archive.get("lastEnding") if isinstance(archive.get("lastEnding"), dict) else {}
+    lines = ["--- 无尽轮回·档案 ---",
+             f"状态：{'进行中' if st.get('active') else '待投放'}｜当前职业：{st.get('job') or '—'}",
+             f"轮回点：{int(st.get('points', 0) or 0):,}｜历史最高：{int(st.get('best', 0) or 0):,} 点（{base.grade_of(int(st.get('best', 0) or 0))}）",
+             f"已封存结局：{meta.get('name') or '尚无'}｜评价：{meta.get('evaluation') or '—'}",
+             f"完成世界：{int(archive.get('completedWorlds', 0) or 0)}｜结局记录：{len([row for row in history if isinstance(row, dict) and row.get('ending_id')])} 次"]
+    rights = archive.get("branchRights") or {}
+    lines.append("支线权限：" + "、".join(f"{grade}{int(rights.get(grade, 0) or 0)}" for grade in BRANCH_GRADES))
+    lines.append("最高评价：" + str(archive.get("highestEvaluation") or "D"))
+    for index, row in enumerate(reversed(history[-5:]), 1):
+        if isinstance(row, dict):
+            lines.append(f"{index}. {row.get('ending_name') or row.get('name') or '无名结局'}｜{row.get('evaluation') or row.get('grade') or '—'}｜{int(row.get('points', 0) or 0):,} 点")
+    lines.extend([gene_lock_text(doc), "指令：#无尽轮回 / #轮回档案 NPC姓名 / #基因锁"])
+    return "\n".join(lines)
 
 
 def enhance(doc: Any, attr: str) -> tuple[bool, str]:
@@ -553,11 +852,11 @@ def exchange(doc: Any, name: str) -> tuple[bool, str]:
         legacy = next((row[0] for row in base.EXCHANGES if row[0] == name), None)
         if legacy:
             return base.exchange(doc, legacy)
-        lines = "\\n".join(
+        lines = "\n".join(
             f"· {row['name']}｜{row['pointCost']:,} 点｜{row['description']}"
             for row in EXCHANGES
         )
-        return False, "--- 轮回兑换 ---\\n" + lines + "\\n用法：#轮回兑换 名称"
+        return False, "--- 轮回兑换 ---\n" + lines + "\n用法：#轮回兑换 名称"
 
     st = base.state_of(doc)
     counts = st.setdefault("original_exchanges", {})
@@ -565,24 +864,28 @@ def exchange(doc: Any, name: str) -> tuple[bool, str]:
     if count >= int(product.get("max", 1)):
         return False, f"【{product['name']}】已达购买上限。"
     required = product.get("requiredGrade")
-    if required:
-        required_points = min((int(row["points"]) for row in ENDINGS.values()
-                               if row.get("grade") == required), default=10**18)
-        if int(st.get("best", 0) or 0) < required_points:
-            return False, f"【{product['name']}】需历史评价达到 {required} 档。"
-    cost = int(product["pointCost"])
+    archive = archive_of(doc)
+    rights = archive.setdefault("branchRights", {grade: 0 for grade in BRANCH_GRADES})
+    if required and int(rights.get(required, 0) or 0) < 1:
+        return False, f"需要{required}级支线权限×1。"
+    # JavaScript Math.round semantics: half-up, including odd base prices.
+    cost = math.floor(int(product["pointCost"]) * (1 + count * 0.5) + 0.5)
     if int(st.get("points", 0) or 0) < cost:
         return False, f"点数不足：{product['name']} 需 {cost:,}（现有 {st['points']:,}）。"
 
     st["points"] -= cost
     counts[product["key"]] = count + 1
+    if required:
+        rights[required] -= 1
+        st["archiveBranchRights"] = rights
+        save_archive(doc, archive)
     attrs = st.setdefault("meta_attributes", {})
     for attribute, amount in product.get("attributes", {}).items():
         attrs[attribute] = int(attrs.get(attribute, 0) or 0) + int(amount)
     attrs["*"] = int(attrs.get("*", 0) or 0) + int(product.get("allAttributes", 0) or 0)
     st["geneLockStability"] = int(st.get("geneLockStability", 0) or 0) + int(product.get("geneStability", 0) or 0)
     save(doc, st)
-    return True, f"【轮回兑换·{product['name']}】{product['description']}（消耗 {cost:,} 点）。"
+    return True, f"【轮回兑换·{product['name']}】{product['description']}（消耗 {cost:,} 点，已购买 {count + 1} 次）。"
 
 
 def _task_status(st: dict, scene_id: str, success_flag: str, failure_flag: str | None = None) -> str:

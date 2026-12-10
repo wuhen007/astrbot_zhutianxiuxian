@@ -26,9 +26,11 @@ shortcut（与原版差异，写清楚便于以后升级）：
 6. 神兵榜：原版扫 custom.json + 全服纳戒，本移植扫 `all_players()` 的私有
    artifacts，Top20 缓存进全服状态，30 分钟重建；同样**无奖励**。
 7. `#神兵重铸` 与既有 `CMD_RECAST` 撞名 → 不重复注册，只在既有 handler 里补同步。
-8. 跳过：仙宠炼器加成、丹药备用位、万道神炉待用、天骄夺炉战、岁云月华仙炉
+8. 已接入当前出战仙宠的炼器经验加成；跳过丹药备用位、天骄夺炉战、岁云月华仙炉
    月华值分支、五行 `Restraint()` 随机词缀（收敛为固定表）、redis 动作互斥、
-   FileRollbackTransaction、puppeteer 榜单截图。`#全体清空锻炉` 保留为管理员指令。
+   FileRollbackTransaction、puppeteer 榜单截图。万道神炉「万道开炉」待用已接
+   `xtzb.consume_furnace_pending(..., "forge")`（本炉系数 +0.5，一次性）。
+   `#全体清空锻炉` 保留为管理员指令。
 9. 炉阶「月华仙炉」容量取源码硬编码 34（`duanzaofu.js:29`，测试亦断言 34），
    而非 `炼器炉.json` 的 77。
 """
@@ -537,6 +539,15 @@ def open_forge(doc: Any, mode: str, inv: Mapping[str, int], now: float, *,
     else:
         window_note = "一键开炉：跳过时间衰减"
 
+    # 原版 duanzao.js:693：万道神炉「万道开炉」待用 → 本炉炼器系数 +0.5（一次性）
+    furnace_note = ""
+    from . import xtzb as _xt_mod
+    pending = _xt_mod.consume_furnace_pending(doc, "forge", now)
+    if pending and float(pending.get("furnace_bonus", 0) or 0) > 0:
+        bonus = float(pending["furnace_bonus"])
+        xishu += bonus
+        furnace_note = f"\n【万道开炉】万道炉火共鸣，本炉炼器系数+{bonus:.2f}！"
+
     atk = min(499.0, int(s[0] * xishu * 1000) / 1000)
     defense = min(499.0, int(s[1] * xishu * 1000) / 1000)
     hp = min(499.0, int(s[2] * xishu * 1000) / 1000)
@@ -579,6 +590,8 @@ def open_forge(doc: Any, mode: str, inv: Mapping[str, int], now: float, *,
     v = 1.0 if not st.get("hidden") else 0.8
     k = ((talent + 100) * v) / 200 + 1
     gain = int((s[0] + s[1] + s[2]) * 1000 * 0.7 * k + 200)
+    from . import pet as _pet_mod
+    gain = _pet_mod.forge_experience(gain, doc.ext.get("pet"))
     st["proficiency"] = min(100, int(st.get("proficiency") or 0) + 2)
     st["forges"] = int(st.get("forges") or 0) + 1
     bonus_used = int(st.get("furnace_bonus") or 0)
@@ -591,7 +604,7 @@ def open_forge(doc: Any, mode: str, inv: Mapping[str, int], now: float, *,
         f"获得 {new_name}（{slot}｜{rarity} 阶｜灵韵 {score:,}）\n"
         f"三维 攻 {atk:.3f} / 防 {defense:.3f} / 血 {hp:.3f}｜暴 {bao:.3f}\n"
         f"词缀【{affix_name}】｜总系数 ×{xishu:.2f}｜{window_note}\n"
-        f"{bonus_note}"
+        f"{bonus_note}{furnace_note}"
         f"熟练度 +2（现 {st['proficiency']}/100）｜炼器经验 +{gain:,}\n"
         f"发 #赋名 {new_name}*新名 可登记神兵榜；#我的锻炉 看全部产出。", delta)
 
@@ -734,7 +747,8 @@ def rules_text() -> str:
         "6. 每次开炉熟练度 +2（满 100），换功法重置 0；#大道权柄 开铸要求熟练度 100。",
         "7. shortcut：原版 duanlu.json 全服共用 → 本移植玩家私有；动态装备 → 私有神兵卡",
         "   注入装备聚合，三维按本移植比例语义 clamp 到 0.99；跳过天骄夺炉战、",
-        "   仙宠加成、岁云月华值分支、redis 互斥与全服广播。未建档旧档沿用 C3 职业等级门槛。",
+        "   岁云月华值分支、redis 互斥与全服广播；当前出战仙宠的炼器加成会提高职业经验。",
+        "   未建档旧档沿用 C3 职业等级门槛。",
     ])
 
 

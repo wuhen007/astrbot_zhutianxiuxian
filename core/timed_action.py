@@ -8,8 +8,7 @@ from . import xtzb
 
 
 def multiplier(doc, now: float) -> float:
-    snapshot = doc.model_copy(deep=True)
-    return min(1.0, max(0.3, float(xtzb.time_mult(snapshot, now))))
+    return min(1.0, max(0.3, float(xtzb.cultivation_time_mult(doc, now))))
 
 
 def credited_minutes(started_at: float, now: float, time_multiplier: float) -> int:

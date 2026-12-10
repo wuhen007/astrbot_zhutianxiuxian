@@ -31,6 +31,20 @@ def learned_battle_skills(doc: Any, item_lookup: Any) -> list[dict]:
     return out
 
 
+def defense_skill_multiplier(skill: Mapping[str, Any], proficiency: Mapping[str, Any]) -> float:
+    base = float(skill.get("beilv", 1) if skill.get("beilv") is not None else 1)
+    if base > 1:
+        return base
+    if base < 0:
+        base = 1 + base
+    try:
+        from ..trib import stage_of
+        numeric = float(stage_of(float(proficiency.get(str(skill.get("name") or ""), 0) or 0))[3])
+    except (TypeError, ValueError):
+        numeric = 1.0
+    return 1.0 - min(0.95, max(0.0, 1 - base) * numeric)
+
+
 def apply_start_bonuses(f: Fighter, battle_skills: list[dict]) -> Fighter:
     """开场三维乘区：攻/防/血 ×（1 + 对应加成之和）。"""
     atk_b = sum(float(s.get("攻击加成", 0) or 0) for s in battle_skills)
@@ -90,14 +104,18 @@ def equip_skill_pool(f: Fighter, doc: Any, tables: Mapping[str, Any] | None) -> 
                 if isinstance(e, Mapping) and e.get("name") in want]
     heal_pool = [dict(e) for e in (tables.get("heal") or [])
                  if isinstance(e, Mapping) and e.get("name") in want]
+    revive_pool = [dict(e) for e in (tables.get("revive") or [])
+                   if isinstance(e, Mapping) and e.get("name") in learned]
 
     # 玩家配置（原版 战斗技能配置）：仅约束已学功法技能，灵根自带始终生效
-    cfg = loadout_config.effective(doc, tables, learned)
+    config_tables = {**tables, "heal": [*(tables.get("heal") or []), *(tables.get("revive") or [])]}
+    cfg = loadout_config.effective(doc, config_tables, learned)
     atk_sel, def_sel, vit_sel = set(cfg["攻击"]), set(cfg["防御"]), cfg["生机"]
     atk_by_name = {k: v for k, v in atk_by_name.items() if k in innate or k in atk_sel}
     def_pool = [e for e in def_pool if str(e.get("name")) in innate or str(e.get("name")) in def_sel]
     heal_pool = [e for e in heal_pool
                  if str(e.get("name")) in innate or str(e.get("name")) == vit_sel]
+    revive_pool = [e for e in revive_pool if str(e.get("name")) == vit_sel]
 
     if atk_by_name:
         f.tags["atk_skills"] = list(atk_by_name.values())
@@ -105,6 +123,21 @@ def equip_skill_pool(f: Fighter, doc: Any, tables: Mapping[str, Any] | None) -> 
         f.tags["def_skills"] = def_pool
     if heal_pool:
         f.tags["heal_skills"] = heal_pool
+    if revive_pool:
+        f.tags["revive_skills"] = revive_pool
+        revive = revive_pool[0]
+        raw_pr = revive.get("pr")
+        f.effects["revive"] = {
+            "name": str(revive.get("name") or "复活技"),
+            "ratio": min(1.0, max(0.05, float(revive.get("恢复比例", 0.7) or 0.7))),
+            "恢复比例上限": revive.get("恢复比例上限", 0.9),
+            "pr": 1.0 if raw_pr is None else min(1.0, max(0.0, float(raw_pr))),
+            "msg": str(revive.get("msg2") or ""),
+            "免控": revive.get("免控", 0), "免控类型": list(revive.get("免控类型") or []),
+            "攻击加成": revive.get("攻击加成", 0), "防御加成": revive.get("防御加成", 0),
+            "生命加成": revive.get("生命加成", 0), "解除控制": bool(revive.get("解除控制")),
+            "创造者ID": str(revive.get("创造者ID") or ""), "used": False,
+        }
 
 
 def apply_proficiency(f: Fighter, doc: Any) -> None:
@@ -119,9 +152,6 @@ def apply_proficiency(f: Fighter, doc: Any) -> None:
         f.defense = max(1, int(f.defense * combat))
         f.hp_max = max(1, int(f.hp_max * combat))
         f.hp = min(f.hp_max, max(1, int(f.hp * combat)))
-    if trigger > 1.0 and isinstance(f.tags.get("atk_skills"), list):
-        for sk in f.tags["atk_skills"]:
-            sk["pr"] = min(0.95, float(sk.get("pr", 0) or 0) * trigger)
     if numeric > 1.0:
         f.effects["dmg_dealt_mult"] = (float(f.eff("dmg_dealt_mult", 1.0))
                                       * min(1.10, numeric))
@@ -149,11 +179,25 @@ def build_fighter(
     from .. import authority as authority_mod
     from .. import battle as battle_mod
 
+    skill_tables = {key: list(value or []) for key, value in (skill_tables or {}).items()}
+    dynamic_items = {
+        str(row.get("name")): dict(row)
+        for key in ("atk", "def", "revive")
+        for row in skill_tables.get(key, [])
+        if isinstance(row, Mapping) and row.get("name")
+    }
+    base_lookup = item_lookup.get if hasattr(item_lookup, "get") else item_lookup
+
+    def lookup_item(item_name: str):
+        return dynamic_items.get(str(item_name)) or base_lookup(item_name)
+
     f = Fighter(name=name, atk=int(atk), defense=int(defense), hp=int(hp),
                 hp_max=int(hp), bao=float(bao or 0.0), speed=battle_mod.speed_of(doc),
                 action_bar=battle_mod.initial_action_bar(doc),
                 crit_damage=(min(float(bao or 0.0) + battle_mod.CRIT_BASE, battle_mod.CRIT_CAP)
                              if crit_damage is None else float(crit_damage)))
+    f.tags["gongfa_prof"] = dict(doc.ext.get("prof") or {})
+    f.tags["gongfa_base_pr"] = {}
     lg = getattr(doc, "ext", {}).get("linggen")
     try:
         from ..pet import ability_bonus
@@ -167,7 +211,7 @@ def build_fighter(
         f.effects["orb"] = orb
     dodge = control_dodge = damage_reduction = orb_flat = 0.0
     for item_name in (getattr(doc, "ext", {}).get("equipment") or {}).values():
-        item = item_lookup(item_name)
+        item = lookup_item(item_name)
         if not item:
             continue
         item_dodge = max(0.0, float(item.get("闪避率", 0) or 0))
@@ -193,27 +237,94 @@ def build_fighter(
         f.effects["damage_reduction"] = min(0.65, damage_reduction)
     if orb_flat:
         f.effects["orb_damage_flat"] = orb_flat
+    learned_names = set(getattr(doc, "ext", {}).get("gongfa") or [])
+    own_way_skill = None
+    ownway_mod = None
+    try:
+        from .. import ownway as ownway_mod
+        own_way_skill = ownway_mod.skill_definition(doc)
+        if own_way_skill and str(own_way_skill.get("name")) not in learned_names:
+            own_way_skill = None
+    except (AttributeError, TypeError, ValueError):
+        own_way_skill = None
+    if own_way_skill:
+        list_key = {1: "atk", 2: "def", 3: "revive"}.get(
+            ownway_mod.skill_list_type(str(ownway_mod.state_of(doc).get("type") or "")))
+        rows = skill_tables.setdefault(list_key or "atk", [])
+        for index, row in enumerate(rows):
+            if isinstance(row, Mapping) and row.get("name") == own_way_skill.get("name"):
+                skill_row = dict(own_way_skill)
+                if list_key == "def" and float(skill_row.get("beilv", 1) or 0) < 0:
+                    skill_row["beilv"] = max(0.05, 1 + float(skill_row["beilv"]))
+                rows[index] = skill_row
+                break
+        else:
+            skill_row = dict(own_way_skill)
+            if list_key == "def" and float(skill_row.get("beilv", 1) or 0) < 0:
+                skill_row["beilv"] = max(0.05, 1 + float(skill_row["beilv"]))
+            rows.append(skill_row)
+        dynamic_items[str(own_way_skill["name"])] = next(
+            (dict(row) for row in rows if row.get("name") == own_way_skill.get("name")),
+            dict(own_way_skill))
     # 身份挂载：开场镇杀 / 岁云裁决 / 帝骑助战 依据
     f.tags["auth_of"] = authority_mod.authority_of(doc)
     f.tags["auth21"] = authority_mod.authority_21(doc)
     f.tags["realm_index"] = int(getattr(doc, "realm_index", 0) or 0)
     f.tags["physique_index"] = int(getattr(doc, "physique_index", 0) or 0)
     f.tags["linggen_name"] = str(lg.get("name") or "") if isinstance(lg, Mapping) else ""
+    f.tags["gongfa_prof"] = dict(doc.ext.get("prof") or {})
     if base_rows:
         f.tags["base_rows"] = base_rows
-    battle_skills = learned_battle_skills(doc, item_lookup)
+    battle_skills = learned_battle_skills(doc, lookup_item)
     if battle_skills:
-        f = apply_start_bonuses(f, battle_skills)
-        revive = battle_skills[0]      # 一场一次；多本取第一本（原版同为单次复活）
+        startup_skills = [skill for skill in battle_skills if "自身之道阶段" not in skill]
+        if startup_skills:
+            f = apply_start_bonuses(f, startup_skills)
+        revive_rows = skill_tables.setdefault("revive", [])
+        for skill in battle_skills:
+            if not any(isinstance(row, Mapping) and row.get("name") == skill.get("name")
+                       for row in revive_rows):
+                revive_rows.append(dict(skill))
+    learned = learned_names
+    for skill_name in learned:
+        item = lookup_item(skill_name)
+        if not isinstance(item, Mapping) or item.get("class") != "功法":
+            continue
+        if int(item.get("复活技能", 0) or 0) == 1:
+            continue
+        target = "def" if item.get("效果类型") == "护体" else "atk"
+        rows = skill_tables.setdefault(target, [])
+        if not any(isinstance(row, Mapping) and row.get("name") == skill_name for row in rows):
+            skill_row = dict(item)
+            if target == "def" and float(skill_row.get("beilv", 1) or 0) < 0:
+                skill_row["beilv"] = max(0.05, 1 + float(skill_row["beilv"]))
+            rows.append(skill_row)
+    equip_skill_pool(f, doc, skill_tables)
+    selected_vitality = loadout_config.effective(
+        doc, {**skill_tables, "heal": [*(skill_tables.get("heal") or []),
+                                        *(skill_tables.get("revive") or [])]}, learned_names)["生机"]
+    selected_revive = next((row for row in (f.tags.get("revive_skills") or [])
+                            if str(row.get("name") or "") == selected_vitality), None)
+    if selected_revive:
+        revive = selected_revive
         raw_pr = revive.get("pr")
+        if str(revive.get("创造者ID") or "") == str(getattr(doc, "uid", "")):
+            f.tags["revive_attack_bonus"] = float(revive.get("攻击加成", 0) or 0)
+            f.tags["revive_defense_bonus"] = float(revive.get("防御加成", 0) or 0)
+            f.tags["revive_health_bonus"] = float(revive.get("生命加成", 0) or 0)
         f.effects["revive"] = {
             "name": str(revive.get("name") or "复活技"),
             "ratio": min(1.0, max(0.05, float(revive.get("恢复比例", 0.7) or 0.7))),
+            "恢复比例上限": revive.get("恢复比例上限", 0.9),
             "pr": 1.0 if raw_pr is None else min(1.0, max(0.0, float(raw_pr))),
             "msg": str(revive.get("msg2") or ""),
+            "免控": revive.get("免控", 0), "免控类型": list(revive.get("免控类型") or []),
+            "攻击加成": revive.get("攻击加成", 0), "防御加成": revive.get("防御加成", 0),
+            "生命加成": revive.get("生命加成", 0), "解除控制": bool(revive.get("解除控制")),
+            "创造者ID": str(revive.get("创造者ID") or ""),
             "used": False,
         }
-        f.tags["battle_skills"] = [str(s.get("name")) for s in battle_skills]
+        f.tags["battle_skills"] = [str(revive.get("name") or "")]
     try:
         from ..mingge import signed_bonus as _mingge_bonus
         f.tags["speed"] = f.speed
@@ -231,7 +342,21 @@ def build_fighter(
                 }
     except (TypeError, ValueError):
         pass
-    equip_skill_pool(f, doc, skill_tables)
+    for row in (f.tags.get("atk_skills") or []) + (f.tags.get("def_skills") or []):
+        row_name = str(row.get("name") or "")
+        if row_name:
+            f.tags.setdefault("gongfa_prof", {})[row_name] = int(doc.ext.get("prof", {}).get(row_name, 0) or 0)
+    revive_rows = f.tags.get("revive_skills") or []
+    if revive_rows:
+        for revive in revive_rows:
+            row_name = str(revive.get("name") or "")
+            if row_name:
+                f.tags.setdefault("gongfa_prof", {})[row_name] = int(
+                    doc.ext.get("prof", {}).get(row_name, 0) or 0)
+    for row in (f.tags.get("atk_skills") or []) + (f.tags.get("def_skills") or []):
+        row_name = str(row.get("name") or "")
+        if row_name:
+            f.tags["gongfa_base_pr"][row_name] = float(row.get("pr", 0) or 0)
     skills.ensure_builtin()
     # W8-A1 诸天遗珍：增伤/减伤/汲取/开战护盾（暴击率已在 equipment.aggregate 里并入 bao）
     try:
@@ -332,25 +457,26 @@ def build_fighter(
             f.effects["revive"] = cx["revive"]
     except Exception:
         pass
-    # W8-C3 大道炼器：敕令权柄（须完整）+ 终极功法 + 大道界 + 天资
+    # W8-C3 大道炼器 combat effects are resolved per opening/action/hit in the engine.
     try:
         from .. import daotreasure as dt_mod
+        from ..activity import aptitude_of
         c3 = dt_mod.combat(doc)
-        if c3.get("dealt"):
-            f.effects["dmg_dealt_mult"] = float(f.eff("dmg_dealt_mult", 1.0)) * (1 + c3["dealt"])
-        if c3.get("taken"):
-            f.effects["dmg_taken_mult"] = max(0.15, float(f.eff("dmg_taken_mult", 1.0))
-                                              * (1 - c3["taken"]))
-        if c3.get("crit"):
-            f.bao = 1.0
-        if c3.get("revive"):
-            rev = f.effects.get("revive")
-            if isinstance(rev, dict):
-                rev["pr"] = 1.0
-                rev["used"] = False
-            else:
-                f.effects["revive"] = {"name": "大道生死", "ratio": 0.7, "pr": 1.0,
-                                      "msg": "生死权柄，一缕真灵不灭", "used": False}
+        aptitude = str(dt_mod._player(doc).get("aptitude") or aptitude_of(doc))
+        aptitude_bonus = float(dt_mod.APTITUDE_MULT.get(aptitude, 0.0))
+        if aptitude_bonus:
+            f.effects["dmg_dealt_mult"] = max(
+                0.000001, float(f.eff("dmg_dealt_mult", 1.0)) * (1 + aptitude_bonus))
+        f.tags["dao_treasure_authority"] = c3.get("authority") or ""
+        f.tags["dao_treasure_name"] = str(dt_mod._player(doc).get("owned") or "")
+        f.tags["dao_treasure_technique"] = c3.get("technique")
+        f.tags["dao_world"] = c3.get("dao_world") or ""
+        f.tags["boss"] = bool(f.tags.get("boss"))
+        if f.tags["dao_treasure_authority"] == "命运":
+            f.tags["dao_treasure_crit_damage"] = float(f.crit_damage or 1.5)
+        if f.tags["dao_treasure_authority"] == "世界":
+            f.speed_boost *= 1.3
+            f.effects["speed_down_pct"] = max(float(f.eff("speed_down_pct", 0) or 0), 0.2)
     except Exception:
         pass
     apply_proficiency(f, doc)   # W7-0：三乘区 + 档位共鸣，PvP/PvE 同源

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 OTHER_SHORE_SUPPRESSION_MULTIPLIER = 0.7
@@ -145,13 +146,16 @@ def is_other_shore_suppression_immune(player: dict[str, Any] | None = None) -> b
     has_own = lambda target, key: bool(target) and key in target  # noqa: E731
 
     system = player.get("自创修炼体系")
-    if player.get("xiangu_yishenweizhong") is True:
+    own = player.get("ownway")
+    if player.get("xiangu_yishenweizhong") is True or (
+            isinstance(own, Mapping) and (own.get("seg", 0) or own.get("jidao"))):
         return True
     if has_own(system, "name") and str(system.get("name", "")).strip():
         return True
     if has_own(player, "xiangu_yishenweizhong") or has_own(system, "name"):
         return False
-    return max(int(player.get("xiangulevel_id") or 0), int(player.get("xianggulevel_id") or 0)) >= 12
+    return max(int(player.get("xiangulevel_id") or 0),
+               int(player.get("xianggulevel_id") or 0)) >= 12
 
 
 def get_other_shore_suppression(player: dict[str, Any] | None = None) -> dict[str, Any]:

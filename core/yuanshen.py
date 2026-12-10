@@ -40,6 +40,16 @@ HEART_BASE_MAX = 30
 HEART_LEVEL_BONUS = 3         # 每级元神 +3 上限
 HEART_HARD_CAP = 100
 HEART_RECOVER_SECONDS = 30 * 60
+WENDAO_PALACE_NAME = "伪·先天至宝·问道仙宫"
+WENDAO_PALACE_RECOVERY_MULT = 0.9
+
+
+def grant_wendao_palace(doc: Any) -> bool:
+    """Quest reward flag for the original permanent, non-tradeable heart-capacity treasure."""
+    if bool(doc.ext.get("xutian_wendao_palace")):
+        return False
+    doc.ext["xutian_wendao_palace"] = True
+    return True
 
 # ---------------------------------------------------------------- 元神境界（16 级）
 
@@ -241,7 +251,8 @@ def heart_max(doc: Any, st: Mapping | None = None) -> int:
     base = HEART_BASE_MAX + (0 if lv is None else int(lv) * HEART_LEVEL_BONUS)
     base += max(0, int(st.get("extra_max", 0) or 0))
     fate_extra = int((getattr(doc, "ext", {}) or {}).get("mingge_heart_extra", 0) or 0)
-    return max(HEART_BASE_MAX, min(HEART_HARD_CAP + fate_extra, base + fate_extra))
+    cap = max(HEART_BASE_MAX, min(HEART_HARD_CAP + fate_extra, base + fate_extra))
+    return cap * (2 if bool(doc.ext.get("xutian_wendao_palace")) else 1)
 
 
 def heart_cost(doc: Any, base: int) -> int:
@@ -271,10 +282,13 @@ def heart_of(doc: Any, now: float | None = None) -> tuple[int, int]:
     last = float(heart["last"])
     if last > now:
         last = now
-    ticks = max(0, int((now - last) // HEART_RECOVER_SECONDS))
+    recovery = HEART_RECOVER_SECONDS
+    if bool(doc.ext.get("xutian_wendao_palace")):
+        recovery = max(1, int(recovery * WENDAO_PALACE_RECOVERY_MULT))
+    ticks = max(0, int((now - last) // recovery))
     if ticks:
         heart["cur"] = min(cap, int(heart["cur"]) + ticks)
-        heart["last"] = now if heart["cur"] >= cap else last + ticks * HEART_RECOVER_SECONDS
+        heart["last"] = now if heart["cur"] >= cap else last + ticks * recovery
     heart["cur"] = max(0, min(cap, int(heart["cur"])))
     st["heart"] = heart
     save(doc, st)
@@ -287,7 +301,10 @@ def heart_minutes_left(doc: Any, now: float | None = None) -> int:
     last = float(st["heart"].get("last", 0) or 0)
     if last <= 0:
         return 0
-    left = HEART_RECOVER_SECONDS - ((now - last) % HEART_RECOVER_SECONDS)
+    recovery = HEART_RECOVER_SECONDS
+    if bool(doc.ext.get("xutian_wendao_palace")):
+        recovery = max(1, int(recovery * WENDAO_PALACE_RECOVERY_MULT))
+    left = recovery - ((now - last) % recovery)
     return max(1, int(left // 60))
 
 
@@ -1002,7 +1019,13 @@ def deep(doc: Any, now: float | None = None,
             _ok, tail, items = settle(doc, forced=False, now=now, rng=rng, extra=[
                 {"kind": "item", "name": "虚天神钥", "class": "道具", "type": "宝物"}])
             return True, "\n".join(lines + ["守关残念中浮现一枚【虚天神钥】。", "", tail]), items
-        _ok, tail, items = settle(doc, forced=False, now=now, rng=rng)
+        from .xutian_treasury import REPEAT_CLEAR_KEY_CHANCE
+        repeat_key = rng.random() < REPEAT_CLEAR_KEY_CHANCE
+        extra = ([{"kind": "item", "name": "虚天神钥", "class": "道具", "type": "宝物"}]
+                 if repeat_key else None)
+        _ok, tail, items = settle(doc, forced=False, now=now, rng=rng, extra=extra)
+        if repeat_key:
+            lines.append("守关残念中浮现一枚【虚天神钥】。")
         return True, "\n".join(lines + ["", tail]), items
     nxt = _layer_of(place, layer_no + 1)
     state["layer"] = layer_no + 1

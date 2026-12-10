@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import random
 import unittest
+from unittest.mock import patch
 
 from core import battle, boss
 from core.player import PlayerDoc
-from core.combat.engine import Fighter, run_1v1
+from core.combat.engine import (
+    Fighter, _tick_action_effects, _tick_control_immunity, run_1v1, run_team_battle,
+)
 from core.combat.loadout import build_fighter
+from core.combat.skills import SkillSpec
 
 
 class SequenceRng:
@@ -73,6 +77,110 @@ class OriginalDamageParityTests(unittest.TestCase):
 
 
 class OriginalActionBarParityTests(unittest.TestCase):
+    def test_unblockable_attack_does_not_consume_one_shot_dodge_or_rng(self):
+        attacker = Fighter(
+            "无视闪避者", 10_000, 1, 100_000, 100_000, speed=5000,
+            tags={"atk_skills": [{
+                "name": "必中神通", "pr": 1, "cnt": -1, "beilv": 1,
+                "不可防御": 1,
+            }]},
+        )
+        defender = Fighter(
+            "闪避者", 1, 1_000_000, 100_000, 100_000, speed=1,
+            effects={"dodge_chance_once": 0.4},
+        )
+        rng = SequenceRng(0.99, 0.5, 0.0, 0.1)
+
+        run_1v1(attacker, defender, rng, max_rounds=1)
+
+        self.assertEqual(rng.calls, 3)  # 暴击、伤害、攻击技能；没有闪避判定
+        self.assertEqual(defender.eff("dodge_chance_once"), 0.4)
+
+    def test_control_immunity_ticks_once_per_run_1v1_action(self):
+        actor = Fighter("免控者", 1, 1_000_000, 100_000, 100_000, speed=5000,
+                        effects={"control_immunity_turns": 3})
+        opponent = Fighter("对手", 1, 1_000_000, 100_000, 100_000, speed=1)
+
+        run_1v1(actor, opponent, random.Random(12), max_rounds=1)
+
+        self.assertEqual(actor.eff("control_immunity_turns"), 2)
+
+    def test_control_immunity_granted_on_action_keeps_full_duration(self):
+        def grant_immunity(actor, _opponent, _ctx):
+            actor.effects["control_immunity_turns"] = 3
+
+        actor = Fighter("新获免控者", 1, 1_000_000, 100_000, 100_000, speed=5000,
+                        skills=("grant_immunity",))
+        opponent = Fighter("对手", 1, 1_000_000, 100_000, 100_000, speed=1)
+        spec = SkillSpec("grant_immunity", "获得免控", on_turn=grant_immunity)
+
+        with patch("core.combat.engine.skills.get", return_value=spec):
+            run_1v1(actor, opponent, random.Random(13), max_rounds=1)
+
+        self.assertEqual(actor.eff("control_immunity_turns"), 3)
+
+    def test_fresh_control_immunity_keeps_its_duration_and_clears_stun(self):
+        unit = Fighter("复生者", 10, 1, 100, 100, effects={
+            "control_immunity_turns": 3,
+            "control_immunity_fresh": True,
+            "stun_turns": 4,
+        })
+
+        _tick_control_immunity(unit)
+
+        self.assertEqual(unit.eff("control_immunity_turns"), 3)
+        self.assertEqual(unit.eff("stun_turns"), 0)
+        self.assertNotIn("control_immunity_fresh", unit.effects)
+
+    def test_dao_domain_duration_ticks_once_per_action(self):
+        unit = Fighter("持宝者", 10, 1, 100, 100, effects={
+            "dao_treasure_domain_turns": 2,
+            "dao_treasure_domain_reduction": 0.3,
+        })
+        hp = [100]
+        log = []
+
+        _tick_action_effects(unit, hp, 0, log)
+
+        self.assertEqual(unit.eff("dao_treasure_domain_turns"), 1)
+        self.assertEqual(unit.eff("dao_treasure_domain_reduction"), 0.3)
+        self.assertFalse(any("大道界归隐" in line for line in log))
+
+        _tick_action_effects(unit, hp, 0, log)
+        self.assertEqual(unit.eff("dao_treasure_domain_turns"), 0)
+        self.assertEqual(unit.eff("dao_treasure_domain_reduction"), 0)
+        self.assertEqual(sum("大道界归隐" in line for line in log), 1)
+
+    def test_team_battle_applies_original_revive_transition_and_immediate_action(self):
+        player = Fighter("挑战者", 10_000, 100, 10_000, 10_000, speed=5_000)
+        boss = Fighter(
+            "彼岸魔主", 10, 1, 100, 100, speed=1,
+            effects={
+                "revive": {
+                    "name": "逆命劫生经", "ratio": 1.0, "pr": 1.0, "times": 1,
+                    "original_transition": True, "attack_bonus": 0.25,
+                    "defense_bonus": 0.25, "hp_bonus": 0.25,
+                    "clear_control": True, "control_immunity_turns": 3,
+                    "immediate_action": True,
+                },
+                "stun_turns": 4, "speed_down_pct": 0.9,
+            },
+        )
+
+        result = run_team_battle([player], [boss], random.Random(5))
+
+        self.assertEqual((boss.atk, boss.defense, boss.hp_max), (12, 1, 125))
+        self.assertEqual(boss.eff("stun_turns"), 0)
+        self.assertEqual(boss.eff("speed_down_pct"), 0)
+        self.assertFalse(boss.eff("immediate_action"))
+        self.assertEqual(boss.eff("control_immunity_turns"), 2)
+        revive_at = next(i for i, line in enumerate(result.log) if "逆命劫生经" in line)
+        boss_action_at = next(
+            i for i, line in enumerate(result.log)
+            if "彼岸魔主抢占先机" in line and i > revive_at
+        )
+        self.assertEqual(boss_action_at, revive_at + 1)
+
     def test_faster_side_can_take_repeated_actions_before_slower_side_is_ready(self):
         fast = Fighter("快者", 1000, 1_000_000, 100_000, 100_000, speed=5000)
         slow = Fighter("慢者", 1000, 1_000_000, 100_000, 100_000, speed=100)

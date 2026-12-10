@@ -16,8 +16,8 @@ shortcut（与原版差异，写清楚便于以后升级）：
 2. 原版要求 `炉阶∈{混沌炉,造化仙炉}` + `炉火=道火` + `炼器功法=无上炼器道/熟练度100`；
    C4 锻炉落地后由 `duanzao.gate()` 回填这三项（见 `open_forge`）；未建档的旧存档
    仍回退「炼器师职业等级 ≥20（炉火纯青）」，避免卡死 C3 已有进度。
-3. 至宝三维：原版固定 +1e12 与套装乘区 +300，按本移植 C1/C2 的 ÷1000 口径折算为
-   flat 300_000 / ratio 0.30 / bao 0.15；超纲的 1e12 会碾平全部既有体系。
+3. 大道至宝使用原版固定 +1e12（最终加算）、套装乘区加法 +300、暴击 0；
+   完整度仅用于本体 / 权柄状态，不缩放属性。领取入纳戒，装备本人本体后生效。
 4. 原版「永寂之界复活 / 指定命格表 / 小世界升格大道界」依赖三套本移植没有的外部系统，
    折算为：清寿元救援倒计时 + 道伤 + 渡劫损耗、按 `item/命格词条` 换整条快照、
    记 `dao_world` 旗标（由战斗装配消费，不留无消费者的死字段）。
@@ -32,6 +32,8 @@ import random
 import time
 from collections.abc import Mapping
 from typing import Any
+
+from . import gongfa_teaching
 
 WORLD_KEY = "daotreasure"
 EXT_KEY = "dt"
@@ -76,18 +78,17 @@ APTITUDES: dict[str, str] = {
     "天弃之人": "被天道抛弃，每一步修行皆有劫难",
     "生而愚痴": "识海混沌，修行之路极其艰难",
 }
-# 天资 → 三维乘区增量（本移植自定，让「#重塑天资」有真实消费者）
 APTITUDE_MULT: dict[str, float] = {
     "无演无尽": 0.30, "万古无双": 0.24, "绝世天骄": 0.18, "旷世奇才": 0.13,
     "天纵之资": 0.09, "超凡资质": 0.05, "平庸之资": 0.0, "先天不足": -0.05,
     "天弃之人": -0.10, "生而愚痴": -0.15,
 }
-
 COST_LIFE, COST_FATE, COST_APT = 6, 3, 3
 COST_APT_TOP, COST_TECH, COST_WORLD = 6, 8, 12
 
-# 至宝三维（原版 1e12 / +300 / 1.0 ÷1000 再按本移植量级收敛）
-FLAT_ALL, RATIO_ALL, BAO_FLAT = 300_000.0, 0.30, 0.15
+# model/daoTreasure.js::createDaoTreasureItem; fixed stats are added after all multipliers.
+FLAT_ALL, RATIO_ALL, BAO_FLAT = 1_000_000_000_000, 300.0, 0.0
+ITEMS_KEY = "dao_treasure_items"
 
 
 def _ok(msg: str, delta: dict[str, int] | None = None) -> tuple[bool, str, dict[str, int]]:
@@ -106,21 +107,70 @@ def world_of(calamity: Mapping[str, Any] | None) -> dict[str, Any]:
     w.setdefault("treasure", None)
     w.setdefault("invites", {})
     w.setdefault("history", [])
+    w.setdefault("gongfa_registry", [])
     for key in ("invites",):
         if not isinstance(w[key], dict):
             w[key] = {}
     if not isinstance(w["history"], list):
         w["history"] = []
+    # 根注册表是当前唯一数据源；把旧的至宝内嵌注册表并进来，避免旧档
+    # 在根注册表为空或已有同名条目时被覆盖。根定义优先于旧定义。
+    root_gongfa = (calamity or {}).get(gongfa_teaching.DYNAMIC_GONGFA_KEY) \
+        if isinstance(calamity, Mapping) else None
+    w[gongfa_teaching.DYNAMIC_GONGFA_KEY] = gongfa_teaching.merge_gongfa_rows(
+        root_gongfa, w.get("gongfa_registry"))
+    from . import ownway
+    w[ownway.DYNAMIC_BATTLE_SKILL_KEY] = list(
+        (calamity or {}).get(ownway.DYNAMIC_BATTLE_SKILL_KEY) or []) \
+        if isinstance(calamity, Mapping) else []
     return w
 
 
 def set_world(calamity: dict[str, Any], w: Mapping[str, Any]) -> None:
-    calamity[WORLD_KEY] = dict(w)
+    world = dict(w)
+    from . import ownway
+    ownway.merge_dynamic_battle_skills(
+        calamity, world.pop(ownway.DYNAMIC_BATTLE_SKILL_KEY, []) or [])
+    old = calamity.get(WORLD_KEY)
+    old = old if isinstance(old, Mapping) else {}
+    # 保留根表已有定义，并迁移旧嵌套数据与本次操作新添的功法。这里同时
+    # 回写根表供全服消费者读取、保留嵌套副本供旧存档兼容。
+    registry = gongfa_teaching.merge_gongfa_rows(
+        calamity.get(gongfa_teaching.DYNAMIC_GONGFA_KEY),
+        old.get("gongfa_registry"), world.get("gongfa_registry"))
+    calamity[gongfa_teaching.DYNAMIC_GONGFA_KEY] = registry
+    world["gongfa_registry"] = registry
+    calamity[WORLD_KEY] = world
 
 
 def _player(doc: Any) -> dict[str, Any]:
     st = doc.ext.get(EXT_KEY)
     st = dict(st) if isinstance(st, Mapping) else {}
+    legacy = doc.ext.get("daotreasure")
+    if isinstance(legacy, Mapping):
+        for key in ("owned", "authority", "aptitude", "technique", "dao_world"):
+            if key not in st and legacy.get(key):
+                st[key] = legacy[key]
+    legacy_aptitude = doc.ext.get("legacy_aptitude")
+    if not st.get("aptitude") and isinstance(legacy_aptitude, Mapping):
+        st["aptitude"] = str(legacy_aptitude.get("name") or "")
+    if not st.get("owned"):
+        legacy_source = doc.ext.get("legacy_source")
+        legacy_source = legacy_source if isinstance(legacy_source, Mapping) else {}
+        equipment = doc.ext.get("equipment")
+        equipment = equipment if isinstance(equipment, Mapping) else {}
+        slot = equipment.get("至宝")
+        slot_name = _equipment_name(slot)
+        slot_owner = (slot.get("绑定者") or slot.get("author_name") or slot.get("ownerId") or "") \
+            if isinstance(slot, Mapping) else ""
+        legacy_name = (str(legacy_source.get("当前大道至宝") or "").strip()
+                       or str(legacy_source.get("大道至宝") or "").strip())
+        if slot_name and is_item(slot) and str(slot_owner or doc.uid) == str(doc.uid):
+            st["owned"] = slot_name
+            st["owner_id"] = str(doc.uid)
+        elif legacy_name and legacy_name != "永恒仙图":
+            st["owned"] = legacy_name
+            st["owner_id"] = str(doc.uid)
     st.setdefault("owned", "")
     st.setdefault("authority", "")
     st.setdefault("aptitude", "")
@@ -134,6 +184,103 @@ def _player(doc: Any) -> dict[str, Any]:
 
 def _save(doc: Any, st: Mapping[str, Any]) -> None:
     doc.ext[EXT_KEY] = dict(st)
+
+
+def _equipment_name(value: Any) -> str:
+    return str(value.get("name") or "") if isinstance(value, Mapping) else str(value or "")
+
+
+def is_item(item: Any) -> bool:
+    return isinstance(item, Mapping) and bool(item.get("大道至宝本体")
+                                             or item.get("品阶") == "大道至宝")
+
+
+def is_bound_to(item: Any, uid: str) -> bool:
+    if not is_item(item) or item.get("先天投影截止"):
+        return False
+    owner = item.get("绑定者") or item.get("author_name") or item.get("ownerId")
+    return bool(owner) and str(owner) == str(uid)
+
+
+def create_item(treasure: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the original item fields; the inventory stores its canonical name separately."""
+    owner = str(treasure.get("owner_id") or treasure.get("ownerId") or "")
+    return {
+        "id": 39_000_001, "name": str(treasure.get("name") or ""),
+        "class": "装备", "type": "至宝", "品阶": "大道至宝", "大道至宝本体": True,
+        "author_name": owner, "绑定者": owner,
+        "固定全属性": FLAT_ALL, "全属性倍率加成": RATIO_ALL,
+        "atk": 0, "def": 0, "HP": 0, "bao": BAO_FLAT, "全属性": 0,
+        "出售价": 0, "pinji": 6, "稀有度": 10, "数量": 1,
+        "islockd": 1, "不可交易": True,
+        "完整度": int(treasure.get("integrity", 100) or 0),
+        "成器世界年": int(treasure.get("completed_year")
+                          or treasure.get("completedWorldYear") or 0),
+    }
+
+
+def item_card(doc: Any, name: str) -> dict[str, Any] | None:
+    """Resolve owner-scoped civilization and imported DAO bodies without a public registry."""
+    name = str(name or "")
+    st = _player(doc)
+    if name and str(st.get("owned") or "") == name:
+        owner = str(st.get("owner_id") or doc.uid)
+        if owner != str(doc.uid):
+            return None
+        card = create_item({"name": name, "owner_id": owner,
+                            "integrity": doc.ext.get("dt_integrity", 100),
+                            "completed_year": st.get("completed_year", 0)})
+        if st.get("display_name"):
+            card["自定义名称"] = str(st["display_name"])
+        return card
+    cards = doc.ext.get(ITEMS_KEY)
+    card = cards.get(name) if isinstance(cards, Mapping) else None
+    if is_bound_to(card, str(doc.uid)):
+        return dict(card)
+    return None
+
+
+def equipped_item(doc: Any, item_lookup: Any = None) -> dict[str, Any] | None:
+    equipment = doc.ext.get("equipment")
+    value = equipment.get("至宝") if isinstance(equipment, Mapping) else None
+    name = _equipment_name(value)
+    if not name:
+        return None
+    card = item_card(doc, name)
+    if card is None:
+        from . import xtzb
+        card = xtzb.eternal_item_card(doc, name)
+    if card is None and isinstance(value, Mapping):
+        card = dict(value)
+    if card is None and item_lookup is not None:
+        get = item_lookup.get if hasattr(item_lookup, "get") else item_lookup
+        card = get(name)
+    return dict(card) if is_bound_to(card, str(doc.uid)) else None
+
+
+def claim_treasure(doc: Any, inventory: Mapping[str, int], w: dict[str, Any],
+                   years_total: int) -> tuple[bool, str, dict[str, int]]:
+    """Deliver once, including old delivered markers that never received an inventory item."""
+    t = w.get("treasure")
+    if not isinstance(t, dict) or str(t.get("owner_id")) != str(doc.uid):
+        return _ok(treasure_panel(doc, w, years_total))
+    st = _player(doc)
+    delivery = t.get("delivery")
+    status = delivery.get("status") if isinstance(delivery, Mapping) else delivery
+    delta: dict[str, int] = {}
+    if status == "pending" or not st.get("inventory_delivered"):
+        name = str(t.get("name") or "")
+        equipment = doc.ext.get("equipment")
+        equipped = _equipment_name(equipment.get("至宝")) if isinstance(equipment, Mapping) else ""
+        if name and equipped != name and int(inventory.get(name, 0) or 0) <= 0:
+            delta[name] = 1
+        st["owned"] = name
+        st["owner_id"] = str(doc.uid)
+        st["inventory_delivered"] = True
+        _save(doc, st)
+        t["delivery"] = "delivered"
+    sync_treasure(doc, w)
+    return _ok(treasure_panel(doc, w, years_total), delta)
 
 
 def epoch_of(years_total: int) -> int:
@@ -224,6 +371,9 @@ def _authority_ok(doc: Any, w: Mapping[str, Any], key: str) -> str | None:
     if err:
         return err
     t = w["treasure"]
+    equipped = equipped_item(doc)
+    if not equipped or equipped.get("name") != t.get("name"):
+        return f"需先将【{t.get('name')}】装备至至宝槽位，方可行使大道权柄。"
     if t.get("authorities", {}).get(key) != "完整":
         return f"【{key}】权柄残缺，请先 #修复大道权柄 {key}。"
     return None
@@ -278,20 +428,17 @@ def treasure_panel(doc: Any, w: dict[str, Any], years_total: int) -> str:
     t = w.get("treasure")
     if not isinstance(t, dict):
         return "文明大道至宝尚未出世。发 #大道炼器 查看熔炉进度。"
-    # 成器发放：原版靠 10 分钟 cron，本移植改由本指令主动触发（一次性）
-    if t.get("delivery") == "pending" and str(t.get("owner_id")) == str(doc.uid):
-        st = _player(doc)
-        st["owned"] = t["name"]
-        _save(doc, st)
-        t["delivery"] = "delivered"
+    st = _player(doc)
+    display = st.get("display_name") if str(t.get("owner_id")) == str(doc.uid) else ""
     lines = [
-        f"【文明大道至宝 · {t.get('name')}】",
+        f"【文明大道至宝 · {display or t.get('name')}】",
+        f"本名：{t.get('name')}｜固定三维各 +{FLAT_ALL:,}（最终加算）｜套装层全属性倍率 +{RATIO_ALL:g}",
+        "完整度不缩放本体属性；无额外暴击属性，装备本人本体后生效。",
         f"器主：{t.get('owner_name')}｜成器世界年 {int(t.get('completed_year') or 0):,}",
         f"本体：{t.get('body')}｜完整度 {int(t.get('integrity') or 0)}%",
         "权柄：" + "、".join(f"{k} {v}" for k, v in (t.get("authorities") or {}).items()),
         f"文明本源：{int(t.get('origin') or 0)}/{MAX_ORIGIN}（每纪元恢复 {EPOCH_RECOVERY}）",
     ]
-    st = _player(doc)
     if str(t.get("owner_id")) == str(doc.uid):
         lines.append(f"已领取：{'是' if st.get('owned') else '否（再发一次本指令即可）'}"
                      f"｜敕令权柄：{st.get('authority') or '未设'}")
@@ -317,7 +464,7 @@ def help_text() -> str:
         "#修复大道权柄 本体|生死|命运|万法|世界　耗燃料补残缺、完整度 +20",
         "#改写生死 [目标]　耗 6 本源，消寿元救援倒计时 / 道伤 / 渡劫损耗",
         "#改写命格 命格名 [目标]　耗 3 本源，换整条命格快照",
-        "#重塑天资 十级天资名 [目标]　耗 3 本源（无演无尽 6），改三维乘区",
+        "#重塑天资 十级天资名 [目标]　耗 3 本源（无演无尽 6），改天资等级与评价",
         "#同意大道改命　他人在 60 秒内确认改命邀请",
         "#推演终极功法 名 [攻伐|护道|轮回|悟道]　耗 8 本源，每件至宝一次",
         "#开辟大道界 名　耗 12 本源，每件至宝一次",
@@ -339,7 +486,8 @@ def rules_text() -> str:
         f"5. 本源：成器 {MAX_ORIGIN} 点，每跨一纪元恢复 {EPOCH_RECOVERY} 点（懒计算，上限 {MAX_ORIGIN}）。"
         "改命 6/3/3（无演无尽 6）、终极功法 8（一次）、大道界 12（一次）。",
         "6. 改命他人：@目标 后须由对方 60 秒内发 #同意大道改命；改自己立即生效。",
-        "7. 三维：成器本体按完整度给固定三维 + 全属性乘区（原版 1e12/+300 已按本移植量级折算）。",
+        f"7. 三维：本体装备后固定各 +{FLAT_ALL:,}（最终加算），套装层加法 +{RATIO_ALL:g}；"
+        "完整度不缩放属性，不提供额外暴击。",
         "8. 权柄需「完整」方能敕令生效：生死=复活、命运=必暴、万法=增伤、世界=减伤。",
         "shortcut：未做全服广播 / 10 分钟 cron 发放 / Promise 串行锁 / 梦幻权柄旁路。",
     ])
@@ -501,22 +649,53 @@ def tribulation(doc: Any, w: dict[str, Any], years_total: int, stats: Any,
                f"文明道痕 {st['traces']}。")
 
 
-def rename(doc: Any, arg: str, w: dict[str, Any]) -> tuple[bool, str, dict[str, int]]:
+def rename(doc: Any, arg: str, w: dict[str, Any], name_exists=None
+           ) -> tuple[bool, str, dict[str, int]]:
     err = _owner_ok(doc, w)
     if err:
         return _no(err)
     t = w["treasure"]
+    equipment = doc.ext.get("equipment")
+    equipped = equipped_item(doc)
+    if not equipped or equipped.get("name") != t.get("name"):
+        return _no("请先装备已认主的大道至宝，再使用改名指令。")
+    zt = doc.ext.get("zhutian")
+    if isinstance(zt, Mapping) and str(zt.get("current") or "") not in ("", "本源"):
+        return _no("请先发送 #装载化身 本源，再为大道至宝改名。")
     new = (arg or "").strip()
     if not new:
         return _no("格式：#大道至宝改名 新名称（1-10 字；填本名可复原）")
-    if not (1 <= len(new) <= 10) or any(c in new for c in "\r\n<>"):
-        return _no("名称需为 1 至 10 个字符，且不可包含换行或尖括号。")
-    old = str(t.get("name") or "")
-    t["name"] = new
+    if (not (1 <= len(new) <= 10)
+            or any(c.isspace() or c in "<>#*" or ord(c) < 32 or ord(c) == 127 for c in new)):
+        return _no("器名限 1 至 10 字，避开空白、换行、尖括号、# 与 *。")
     st = _player(doc)
-    st["owned"] = new
+    original = str(t.get("name") or "")
+    old = str(st.get("display_name") or original)
+    if new == old:
+        return _no(f"当前器名已是【{new}】，无需重复修改。")
+    if new != original and name_exists is not None and name_exists(new):
+        return _no(f"诸天已有【{new}】，请另择器名。")
+    if new == original:
+        st.pop("display_name", None)
+    else:
+        st["display_name"] = new
+    if isinstance(equipment, dict) and isinstance(equipment.get("至宝"), dict):
+        equipment["至宝"].pop("自定义名称", None)
+        if new != original:
+            equipment["至宝"]["自定义名称"] = new
     _save(doc, st)
-    return _ok(f"【大道至宝】更名：{old} → {new}。")
+    return _ok(f"【大道铭名】{old}的器名已改为【{new}】。\n本名【{original}】、绑定、属性与权柄保留；换装仍使用本名。")
+
+
+def rename_inventory(doc: Any, old_name: str, new_name: str) -> None:
+    """Apply a display-only rename to owner-scoped copies, leaving canonical IDs intact."""
+    cards = doc.ext.get(ITEMS_KEY)
+    if isinstance(cards, dict) and old_name in cards:
+        card = cards[old_name]
+        if isinstance(card, dict):
+            card.pop("自定义名称", None)
+            if new_name != old_name:
+                card["自定义名称"] = new_name
 
 
 def decree(doc: Any, arg: str, w: dict[str, Any]) -> tuple[bool, str, dict[str, int]]:
@@ -526,8 +705,9 @@ def decree(doc: Any, arg: str, w: dict[str, Any]) -> tuple[bool, str, dict[str, 
     key = (arg or "").strip()
     if key not in AUTHORITIES:
         return _no("格式：#敕令大道 生死|命运|万法|世界")
-    if w["treasure"].get("authorities", {}).get(key) != "完整":
-        return _no(f"【{key}】权柄残缺，请先 #修复大道权柄 {key}。")
+    err = _authority_ok(doc, w, key)
+    if err:
+        return _no(err)
     st = _player(doc)
     st["authority"] = key
     _save(doc, st)
@@ -603,7 +783,12 @@ def _apply_aptitude(target: Any, arg: str) -> str | None:
     st = _player(target)
     st["aptitude"] = arg
     _save(target, st)
-    return f"天资重塑为【{arg}】：{APTITUDES[arg]}｜三维乘区 {APTITUDE_MULT[arg]:+.0%}。"
+    legacy = target.ext.get("legacy_source")
+    legacy = dict(legacy) if isinstance(legacy, Mapping) else {}
+    legacy["天资等级"] = arg
+    legacy["天资评价"] = APTITUDES[arg]
+    target.ext["legacy_source"] = legacy
+    return f"天资重塑为【{arg}】：{APTITUDES[arg]}"
 
 
 def _rewrite_apply(kind: str, arg: str, target: Any, w: dict[str, Any],
@@ -671,36 +856,100 @@ def accept_rewrite(doc: Any, w: dict[str, Any], content: Any, now: float
     return _ok(f"【同意大道改命】已应允器主之请（耗 {cost} 本源）。\n{msg}")
 
 
-def deduce(doc: Any, arg: str, w: dict[str, Any]) -> tuple[bool, str, dict[str, int]]:
-    err = _owner_ok(doc, w)
+def deduce(doc: Any, arg: str, w: dict[str, Any], *,
+           existing_names=(), now: float | None = None) -> tuple[bool, str, dict[str, int]]:
+    name, kind = technique_request(arg)
+    if not name:
+        return _no("格式：#推演终极功法 功法名 [攻伐|护道|轮回|悟道]")
+    err = _authority_ok(doc, w, "万法")
     if err:
         return _no(err)
-    parts = (arg or "").split()
-    if not parts:
-        return _no("格式：#推演终极功法 功法名 [攻伐|护道|轮回|悟道]")
-    name = parts[0]
-    kind = parts[1] if len(parts) > 1 and parts[1] in TECH_TYPES else "悟道"
+    if name in {str(value) for value in existing_names} or name in gongfa_teaching.dynamic_gongfa_index(w):
+        return _no(f"诸天已有功法【{name}】，推演不可覆盖既有传承。")
+    st = _player(doc)
+    existing_technique = (st.get("technique") or st.get("ultimate_technique")
+                          or w.get("treasure", {}).get("ultimate_technique"))
+    if not existing_technique:
+        existing_technique = next((row for row in gongfa_teaching.dynamic_gongfa_index(w).values()
+                                   if str(row.get("创造者ID") or "") == str(doc.uid)
+                                   and row.get("type") == "终极功法"), None)
+    if isinstance(existing_technique, str):
+        existing_technique = {"name": existing_technique}
+    if isinstance(existing_technique, Mapping) and str(existing_technique.get("name") or ""):
+        return _no("此件大道至宝只能推演一次终极功法。")
     err = _spend(w, COST_TECH, "ultimate-technique")
     if err:
         return _no(err)
-    st = _player(doc)
-    st["technique"] = {"name": name, "type": kind}
+    now = time.time() if now is None else float(now)
+    if not gongfa_teaching.register_dynamic_gongfa(w, {
+        "id": int(now * 1000), "name": name, "class": "功法", "type": "终极功法",
+        "修炼加成": 20, "终极路线": kind, "创造者": str(doc.name or doc.uid),
+        "创造者ID": str(doc.uid),
+        "创造时间": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+        "出售价": 0, "稀有度": 10,
+    }):
+        # Keep the pure operation failure-atomic if a normalized-name collision
+        # appears in a caller-supplied registry.
+        w["treasure"]["origin"] = int(w["treasure"].get("origin") or 0) + COST_TECH
+        (w["treasure"].get("uses") or {}).pop("ultimate-technique", None)
+        return _no(f"诸天已有功法【{name}】，推演不可覆盖既有传承。")
+    st["technique"] = {"name": name, "type": kind, "createdAt": int(now * 1000)}
     _save(doc, st)
-    w["treasure"]["ultimate_technique"] = name
+    learned = doc.ext.get("gongfa")
+    learned = list(learned) if isinstance(learned, list) else []
+    if name not in learned:
+        learned.append(name)
+    doc.ext["gongfa"] = learned
+    w["treasure"]["ultimate_technique"] = {
+        "name": name, "type": kind, "createdAt": int(now * 1000),
+    }
     return _ok(f"【推演终极功法】耗 {COST_TECH} 本源，《{name}》（{kind}）成书，"
-               "此后战斗出手伤害 +20%。")
+               "修炼加成 20，已录入已学功法。")
+
+
+def technique_request(arg: str) -> tuple[str, str]:
+    parts = str(arg or "").split()
+    if not parts:
+        return "", "悟道"
+    kind = "悟道"
+    if len(parts) > 1 and parts[-1] in TECH_TYPES:
+        kind = parts.pop()
+    elif len(parts) > 1 and parts[1] in TECH_TYPES:
+        kind = parts[1]
+    name = " ".join(parts).strip()
+    if not (1 <= len(name) <= 10) or any(char in name for char in "\r\n<>"):
+        return "", kind
+    return name, kind
 
 
 def create_world(doc: Any, arg: str, w: dict[str, Any]) -> tuple[bool, str, dict[str, int]]:
-    err = _owner_ok(doc, w)
+    err = _authority_ok(doc, w, "世界")
     if err:
         return _no(err)
     name = (arg or "").strip()
     if not (1 <= len(name) <= 10) or any(c in name for c in "\r\n<>"):
         return _no("格式：#开辟大道界 界名（1-10 字）")
+    world = doc.ext.get("xiaoshijie")
+    if not isinstance(world, dict):
+        return _no("需先开辟并演化自己的小世界，才能以其为界胚。")
     err = _spend(w, COST_WORLD, "dao-world")
     if err:
         return _no(err)
+    world["原世界名"] = str(world.get("原世界名") or world.get("name") or "")
+    world["大道界原等级"] = max(1, min(5, int(world.get("level", 1) or 1)))
+    world["name"] = name
+    world["level"] = max(6, int(world.get("level", 1) or 1))
+    world["大道界"] = True
+    world["大道界器主"] = str(w["treasure"].get("name") or "")
+    attributes = world.get("attributes")
+    if not isinstance(attributes, dict):
+        attributes = world["attributes"] = {}
+    attributes["灵气浓度"] = max(100_000, int(attributes.get("灵气浓度", 0) or 0))
+    attributes["面积"] = "自成位面"
+    attributes["时间流速"] = "1:12"
+    resources = world.get("特殊资源")
+    world["特殊资源"] = list(dict.fromkeys([*(resources if isinstance(resources, list) else []),
+                                             "文明本源", "大道结晶"]))
     st = _player(doc)
     st["dao_world"] = name
     _save(doc, st)
@@ -710,39 +959,38 @@ def create_world(doc: Any, arg: str, w: dict[str, Any]) -> tuple[bool, str, dict
 
 
 # ── 消费点（装备聚合 / 战斗装配 / 秘境投放） ─────────────────────────────────
-def bonus(doc: Any) -> tuple[float, float, float]:
-    """成器至宝给 aggregate 的 (flat 三维, 全属性比例, 暴击)，按完整度缩放。"""
-    st = _player(doc)
-    if not st.get("owned"):
+def bonus(doc: Any, item_lookup: Any = None) -> tuple[float, float, float]:
+    """Equipped and bound DAO body: (final flat stats, additive set multiplier, crit)."""
+    item = equipped_item(doc, item_lookup)
+    if item is None:
         return 0.0, 0.0, 0.0
-    scale = max(0.2, min(1.0, float((doc.ext.get("dt_integrity") or 100)) / 100))
-    return FLAT_ALL * scale, RATIO_ALL * scale, BAO_FLAT * scale
+    try:
+        fixed = max(0.0, float(item.get("固定全属性", 0) or 0))
+        ratio = max(0.0, float(item.get("全属性倍率加成", RATIO_ALL) or RATIO_ALL))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0, 0.0, 0.0
+    return fixed, ratio, 0.0
 
 
 def combat(doc: Any) -> dict[str, Any]:
-    """战斗装配出口：敕令权柄（须完整）+ 终极功法 + 大道界 + 天资。"""
+    """战斗开场用完整权柄标记；持续与每击效果由共享战斗引擎结算。"""
     st = _player(doc)
-    if not st.get("owned"):
+    item = equipped_item(doc)
+    if not st.get("owned") or not item or item.get("name") != st.get("owned"):
         return {}
-    out: dict[str, Any] = {"dealt": 0.0, "taken": 0.0, "crit": False, "revive": False}
+    out: dict[str, Any] = {"authority": "", "technique": st.get("technique"),
+                           "dao_world": st.get("dao_world") or ""}
     key = str(st.get("authority") or "")
     full = doc.ext.get("dt_authorities") or {}
     if key and full.get(key) == "完整":
         if key == "生死":
-            out["revive"] = True
+            out["authority"] = key
         elif key == "命运":
-            out["crit"] = True
+            out["authority"] = key
         elif key == "万法":
-            out["dealt"] += 0.25
+            out["authority"] = key
         elif key == "世界":
-            out["taken"] += 0.35
-    if isinstance(st.get("technique"), dict):
-        out["dealt"] += 0.20
-    if st.get("dao_world"):
-        out["taken"] += 0.15
-    apt = str(st.get("aptitude") or "")
-    if apt in APTITUDE_MULT:
-        out["dealt"] += APTITUDE_MULT[apt]
+            out["authority"] = key
     return out
 
 
@@ -751,9 +999,20 @@ def sync_treasure(doc: Any, w: Mapping[str, Any]) -> None:
     使 aggregate / build_fighter 这类纯读函数无需接触全服状态。"""
     t = w.get("treasure")
     if isinstance(t, dict) and str(t.get("owner_id")) == str(doc.uid):
+        st = _player(doc)
+        st["owner_id"] = str(doc.uid)
+        st["completed_year"] = int(t.get("completed_year") or 0)
+        if st.get("owned"):
+            st["owned"] = str(t.get("name") or st["owned"])
+        _save(doc, st)
         doc.ext["dt_integrity"] = int(t.get("integrity") or 0)
         doc.ext["dt_authorities"] = dict(t.get("authorities") or {})
     else:
+        if isinstance(t, dict):
+            st = _player(doc)
+            if st.get("owned") == t.get("name"):
+                st["owner_id"] = str(t.get("owner_id") or "")
+                _save(doc, st)
         doc.ext.pop("dt_integrity", None)
         doc.ext.pop("dt_authorities", None)
 

@@ -62,6 +62,38 @@ def high_realm_exec(a: Fighter, b: Fighter) -> tuple[int, list[str]] | None:
     return winner, msgs
 
 
+def dao_treasure_opening(a: Fighter, b: Fighter) -> list[str]:
+    """Apply equipped original civilization treasure's battle-opening authority."""
+    messages: list[str] = []
+    for holder, opponent in ((a, b), (b, a)):
+        authority = str(holder.tags.get("dao_treasure_authority") or "")
+        name = str(holder.tags.get("dao_treasure_name") or "大道至宝")
+        if not authority and not holder.tags.get("dao_world"):
+            continue
+        if not authority:
+            authority = "大道界"
+        if authority == "生死":
+            holder.effects["dao_treasure_revive"] = True
+            opponent.effects["revive_disabled_once"] = True
+            messages.append(f"【生死改写】{holder.name}免于本场一次致死结局，并抹去{opponent.name}一次复生结局。")
+        elif authority == "命运":
+            holder.effects["dao_treasure_crit_once"] = True
+            opponent.effects["dao_treasure_crit_block_once"] = True
+            messages.append(f"【命运重书】{holder.name}首击必定暴击，{opponent.name}首次暴击被否决。")
+        elif authority == "万法":
+            holder.effects["dao_treasure_law_counter"] = 0
+            messages.append(f"【诸法推演】{holder.name}借{name}解析敌法，每三次攻伐触发法则反演。")
+        elif authority == "世界":
+            holder.effects["dao_treasure_domain_turns"] = 5
+            holder.effects["dao_treasure_domain_reduction"] = 0.35
+            messages.append(f"【一界镇压】{name}展开五次行动的大道界，{holder.name}减伤35%。")
+        elif authority == "大道界":
+            holder.effects["dao_treasure_domain_turns"] = 5
+            holder.effects["dao_treasure_domain_reduction"] = 0.15
+            messages.append(f"【大道界镇压】{name}展开五次行动的大道界，{holder.name}减伤15%。")
+    return messages
+
+
 def suiyun_verdict(
     a: Fighter, b: Fighter, qi_table: list[dict], body_table: list[dict]
 ) -> list[str]:

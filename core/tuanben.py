@@ -297,6 +297,7 @@ def boss_fighter(avg_atk: int, member_count: int, rng: random.Random) -> Fighter
         name=EMPEROR, atk=max(1, int(avg * 1.05 * jitter)),
         defense=max(1, int(avg * 0.42 * jitter)), hp=hp, hp_max=hp, bao=0.35,
         speed=1500, tags={"key": "boss", "speed": 1500, "aoe": True,
+              "raid_is_boss": True,
               "phase_revive": 1, "phase_mult": PHASE_MULT,
               "phase_name": "者字秘·极尽"},
     )
@@ -307,15 +308,56 @@ def boss_fighter(avg_atk: int, member_count: int, rng: random.Random) -> Fighter
 
 def player_fighter(
     uid: str, name: str, atk: int, defense: int, hp: int, hp_max: int,
-    bao: float, zhezi: int, speed: int = 100,
+    bao: float, _legacy_zhezi: int = 0, *, speed: int = 100, doc: Any = None,
+    item_lookup: Any = None, skill_tables: Mapping[str, Any] | None = None,
 ) -> Fighter:
-    """者字秘次数来自玩家团本档；复活比例对齐原版特殊档 [1, 0.55]。"""
-    f = Fighter(
-        name=name or uid[:8], atk=max(1, int(atk)), defense=max(1, int(defense)),
-        hp=max(1, int(hp)), hp_max=max(1, int(hp_max)), bao=float(bao or 0.0),
-        speed=max(1, int(speed)), tags={"key": str(uid), "speed": int(speed), "revives": max(0, int(zhezi)),
-              "revive_ratio": 0.55 if int(zhezi) > 1 else 1.0},
-    )
+    """团本战斗副本：挂载已学且装备的生机技能与命途/岁云局内复活状态。"""
+    if doc is not None and item_lookup is not None:
+        from .combat import loadout_config
+        from .combat.loadout import build_fighter
+        f = build_fighter(doc, name or uid[:8], atk, defense, hp, bao, item_lookup,
+                          skill_tables=skill_tables)
+        learned = set(getattr(doc, "ext", {}).get("gongfa") or [])
+        f.tags["raid_learned_gongfa"] = learned
+        tables = dict(skill_tables or {})
+        tables["heal"] = [*(tables.get("heal") or []), *(tables.get("revive") or [])]
+        selected = loadout_config.effective(doc, tables, learned)["生机"]
+        rows = tables.get("revive") or []
+        revive_skills = []
+        for skill in rows:
+            if not isinstance(skill, Mapping) or int(skill.get("复活技能", 0) or 0) != 1:
+                continue
+            owner = str(skill.get("熟练度归属") or skill.get("name") or "").strip()
+            if owner not in learned or owner != selected:
+                continue
+            revive_skills.append(dict(skill))
+            skill_name = str(skill.get("name") or "").strip()
+            if skill_name and owner != skill_name:
+                f.tags.setdefault("gongfa_prof", {})[skill_name] = int(
+                    (getattr(doc, "ext", {}).get("prof") or {}).get(owner, 0) or 0)
+            f.tags.setdefault("gongfa_prof", {})[owner] = int(
+                (getattr(doc, "ext", {}).get("prof") or {}).get(owner, 0) or 0)
+        f.tags["raid_revive_skills"] = revive_skills
+        from . import memory, suiyun
+        f.tags["raid_memory_death_tier"] = memory.memory_factor_tier(doc, "死亡")
+        f.tags["raid_memory_conflict_tier"] = memory.memory_factor_tier(doc, "纷争")
+        f.tags["raid_memory_trick_tier"] = memory.memory_factor_tier(doc, "诡计")
+        f.tags["raid_memory_negative_tier"] = memory.memory_factor_tier(doc, "负世")
+        f.tags["raid_memory_base_attack"] = int(f.atk)
+        f.tags["raid_memory_base_hp"] = int(f.hp_max)
+        f.tags["raid_suiyun_revives"] = int(suiyun.combat(doc).get("revives", 0) or 0)
+        f.tags["raid_suiyun_eligible"] = bool(suiyun.combat(doc).get("revive_eligible"))
+        f.tags["raid_madoka_innate"] = str(f.tags.get("linggen_name") or "") == "鹿目圆"
+        f.tags["raid_is_player"] = True
+        f.hp_max = max(f.hp, int(hp_max))
+        f.tags["raid_memory_base_hp"] = int(f.hp_max)
+        f.hp = min(f.hp_max, max(1, int(hp)))
+    else:
+        f = Fighter(name=name or uid[:8], atk=max(1, int(atk)),
+                    defense=max(1, int(defense)), hp=max(1, int(hp)),
+                    hp_max=max(1, int(hp_max)), bao=float(bao or 0.0))
+    f.speed = max(1, int(speed))
+    f.tags.update({"key": str(uid), "speed": int(speed)})
     return f
 
 
@@ -525,7 +567,7 @@ def rules_text() -> str:
         "· 帝尊线：不计奖励、不占 24h CD；败则道伤 +5 并沉眠 2h，胜则帝尊感知归寂（唯一回滚 #复苏帝尊）。",
         f"· 战斗：真实多人行动条（Boss 按仇恨点名、每 5 大回合群体秘术），上限 {RAID_ROUNDS} 回合。",
         f"· 二阶段：者字秘·极尽，Boss 首次被打空时满血复活且三维 ×{PHASE_MULT:g}。",
-        "· 者字秘：玩家致死复活，次数取团本档 zhezi（2 次时第二次仅回 55%）。",
+        "· 玩家复活：按已学且装备的生机技能顺序逐项尝试；技能未触发会继续尝试后续技能，普通技能成功后本场不再复活。者字秘未圆满可复活 1 次并恢复 100%，圆满后可复活 2 次（100%/55%）。",
         "· 伤害榜：原版 tuanben 不落伤害账本，本移植补 DPS 账本 + 战报（借鉴 TeamBoss 的 GardenRecord）。",
         f"· 普通讨伐 CD 24h（原版奖励文案误写 16h）；{MOJUN} 不吃 24h，改令牌 + 自然周 {WEEKLY_LIMIT} 次。",
         f"· 魔君批量结算：#结算魔君奖励*N（# 可省，N ≤ {BATCH_LIMIT}），每轮 {MOJUN_STONES:,} 灵石 + 5 组奖励。",

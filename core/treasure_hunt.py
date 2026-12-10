@@ -27,6 +27,8 @@ ACTS = {
     "mining": "挖掘", "logging": "砍伐", "farming": "耕作",
     "fishing": "垂钓", "special": "探寻",
 }
+# 原版 CATEGORY_CONFIG.sort：钓鱼 1 / 砍树 2 / 种植 3 / 挖矿 4 / 特殊 5
+CATEGORY_ORDER = ("fishing", "logging", "farming", "mining", "special")
 
 
 def _tables(data: Mapping[str, Any]) -> tuple[dict, dict, dict, dict]:
@@ -138,6 +140,16 @@ def settle(place: Mapping[str, Any], rng: Any) -> dict[str, int]:
     return gain
 
 
+def apply_pet_luck(doc: Any, rewards: Mapping[str, int], rng: Any
+                   ) -> tuple[dict[str, int], bool]:
+    """Double the selected map-hunt reward when the active pet's luck triggers."""
+    from . import pet
+
+    doubled = float(rng.random()) < pet.luck_chance(doc)
+    multiplier = 2 if doubled else 1
+    return {str(name): int(amount) * multiplier for name, amount in rewards.items()}, doubled
+
+
 def panel(data: Mapping[str, Any], category: str, doc: Any,
           inv: Mapping[str, int], now: float) -> str:
     names = places(data, category)
@@ -170,3 +182,57 @@ def panel(data: Mapping[str, Any], category: str, doc: Any,
 def result_text(name: str, gain: Mapping[str, int]) -> str:
     body = "、".join(f"{k}×{v}" for k, v in gain.items()) or "一无所获"
     return f"【寻宝·{name}】\n铲开泥土，收获：{body}。"
+
+
+def difficulty_stars(price: int) -> int:
+    """原版 calcDifficulty：按口粮灵石分 1-5 星。"""
+    if price <= 500:
+        return 1
+    if price <= 2000:
+        return 2
+    if price <= 5000:
+        return 3
+    if price <= 10000:
+        return 4
+    return 5
+
+
+def all_places(data: Mapping[str, Any]) -> list[str]:
+    """原版 #寻宝 的地点集合：五类目去重后按类目序 + 口粮升序。"""
+    maps, _cats, _food, _lv = _tables(data)
+    rows: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for index, category in enumerate(CATEGORY_ORDER):
+        for name in places(data, category):
+            if name in maps and name not in seen:
+                seen.add(name)
+                rows.append((index, price_of(data, name)[0], name))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return [row[2] for row in rows]
+
+
+def overview(data: Mapping[str, Any]) -> str:
+    """原版 #寻宝「全部寻宝地点」（原版为图片，移植输出等价文本）。"""
+    maps, _cats, _food, _lv = _tables(data)
+    names = all_places(data)
+    if not names:
+        return "未找到全部寻宝地点的寻宝地点信息。"
+    lines = [f"【寻宝·全部寻宝地点】共 {len(names)} 处"]
+    for name in names:
+        place = maps.get(name) or {}
+        cost, immortal = price_of(data, name)
+        need = realm_need(data, name)
+        tags = []
+        if need:
+            tags.append(f"境界 {need}+")
+        if immortal:
+            tags.append("仙人")
+        lines.append(f"· {name}（{place.get('grade', '?')}）口粮 {cost:,}"
+                     + (f"｜{'、'.join(tags)}" if tags else "")
+                     + f"｜难度 {'★' * difficulty_stars(cost)}")
+        best = place.get("bestRewards") or []
+        if best:
+            lines.append(f"   头奖：{'、'.join(str(x) for x in best[:3])}")
+    lines.append("分类查看：" + " / ".join(f"#{label_of(c)}" for c in CATEGORY_ORDER))
+    lines.append(f"前往：#前往寻宝 地点名（例：#前往寻宝 {names[0]}）")
+    return "\n".join(lines)

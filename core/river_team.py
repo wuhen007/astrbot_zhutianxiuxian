@@ -515,23 +515,6 @@ def accept_sacrifice(team: dict, donor: Any, target: Any,
     next_level = max(1, int(info["level"]) - 1)
     from . import extra_cultivation
     extra_cultivation.set_level(donor, info["path"], next_level)
-    if info["path"] == "huafen":
-        flower_state = donor_ext.get("flower")
-        if isinstance(flower_state, dict):
-            flower_state["level"] = next_level
-            flower_state["extremes"] = []
-    elif info["path"] == "xiangu":
-        xiangu_state = donor_ext.get("xiangu")
-        if isinstance(xiangu_state, dict):
-            xiangu_state["extremes"] = []
-            shenhuo = xiangu_state.get("shenhuo")
-            if next_level < 8:
-                xiangu_state.pop("shenhuo", None)
-            elif isinstance(shenhuo, dict):
-                shenhuo["极境达成"] = False
-                shenhuo.pop("极境名称", None)
-            xiangu_state["xianqi"] = 0
-            xiangu_state["xianqi_detail"] = []
     donor.realm_index = 0
     donor.physique_index = 0
     team.update({"status": "exploring", "stage": str(team.get("retry_stage") or "initial"),

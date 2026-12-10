@@ -22,6 +22,7 @@ rng 约定：只用 rng.random()。
 from __future__ import annotations
 
 import random
+import math
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -33,8 +34,11 @@ SUBLIME_MULT = 4.0           # 攻防血 ×4（原版 +300%）
 SUBLIME_SECONDS = 600        # 原版 30 秒 → 10 分钟（群聊节奏，登记 shortcut）
 BATCH_CAP = 99
 MOJIE_MODEAO_COST = 100
-MOJIE_EXP_COST = 4_000
+MOJIE_EXP_COST = 4_000_000
 
+MOJIE_DURATION = 60 * 60
+MOJIE_RUNS = 10
+MOJIE_TICK_SECONDS = 60
 
 # ---------------------------------------------------------------- 一键服用 / 一键回血
 
@@ -192,9 +196,240 @@ def emperor_title_set(doc: Any, st: Mapping, title: str) -> tuple[bool, str]:
 def mojie_gate(doc: Any, s: Mapping) -> str | None:
     if int(getattr(doc, "exp", 0) or 0) < MOJIE_EXP_COST:
         return f"【堕入魔界·修为不足】需修为 {MOJIE_EXP_COST:,}。"
-    if float(s.get("modao", 0) or 0) < MOJIE_MODEAO_COST:
+    root = getattr(doc, "ext", {}).get("linggen") or {}
+    is_motou = isinstance(root, Mapping) and str(root.get("type") or "") in {"魔头", "天魔"}
+    if float(s.get("modao", 0) or 0) < MOJIE_MODEAO_COST and not is_motou:
         return ("【堕入魔界·非真魔】魔道值不足 100——供奉魔石或洗劫积攒魔道后再入。")
     return None
+
+
+def start_mojie(doc: Any, s: dict, now: float, duration: float | None = None) -> tuple[bool, str]:
+    """Start the original 60-minute action and reserve its ten loot attempts."""
+    if restore_legacy_mojie_action(doc, now):
+        return False, "已恢复旧档魔界历练进度；历练仍在进行，请稍后领取结算。"
+    current = (getattr(doc, "ext", {}) or {}).get("mojie_action")
+    if (str(getattr(doc, "state", "")) == "魔界中"
+            and isinstance(current, Mapping)
+            and int(current.get("runs_left", MOJIE_RUNS) or 0) <= 0):
+        # A zero-run action has nothing left to settle; drop the stale shell so
+        # the idle-state gate below does not strand the player in 魔界中.
+        doc.ext.pop("mojie_action", None)
+        doc.state = "空闲"
+        doc.state_start = 0.0
+        current = None
+    if (str(getattr(doc, "state", "")) == "魔界中"
+            and (not isinstance(current, Mapping)
+                 or int(current.get("runs_left", MOJIE_RUNS) or 0) > 0)):
+        remain = int(current.get("runs_left", MOJIE_RUNS) or 0) if isinstance(current, Mapping) else MOJIE_RUNS
+        return False, f"仍在魔界中，历练剩余 {remain}/10 趟。"
+    gate = mojie_gate(doc, s)
+    if gate:
+        return False, gate
+    if str(getattr(doc, "state", "空闲")) != "空闲":
+        return False, f"道友正在「{doc.state}」中，无法分心。"
+    doc.exp = max(0, int(doc.exp) - MOJIE_EXP_COST)
+    s["modao"] = float(s.get("modao", 0) or 0) - MOJIE_MODEAO_COST
+    doc.ext["evil"] = dict(s)
+    doc.ext["modao"] = float(s["modao"])
+    doc.state = "魔界中"
+    doc.state_start = float(now)
+    from . import timed_action
+    seconds = (MOJIE_DURATION * timed_action.multiplier(doc, now)
+               if duration is None else max(60.0, float(duration)))
+    first_tick = _next_mojie_tick(max(float(now), float(now) + seconds - MOJIE_DURATION))
+    doc.ext["mojie_action"] = {
+        "ends_at": float(now) + seconds,
+        "runs_left": MOJIE_RUNS,
+        "claimed": 0,
+        "started_at": float(now),
+        "ticks_completed": 0,
+        "next_tick_at": first_tick,
+    }
+    return True, f"开始进入魔界，约 {int(seconds // 60)} 分钟后归来；每分钟结算一次机缘（最多十次）。"
+
+
+def restore_legacy_mojie_action(doc: Any, now: float) -> bool:
+    """Restore legacy 魔界中 state on demand without charging entry resources."""
+    if str(getattr(doc, "state", "")) != "魔界中":
+        return False
+    ext = getattr(doc, "ext", {}) or {}
+    if isinstance(ext.get("mojie_action"), Mapping):
+        return False
+    started_at = float(getattr(doc, "state_start", 0) or now)
+    if not isinstance(ext.get("evil"), Mapping):
+        doc.ext["evil"] = motou.state_of(doc)
+    doc.ext["mojie_action"] = {
+        "ends_at": started_at + MOJIE_DURATION,
+        "runs_left": MOJIE_RUNS,
+        "claimed": 0,
+        "started_at": started_at,
+        "ticks_completed": 0,
+        "next_tick_at": _next_mojie_tick(started_at),
+    }
+    return True
+
+
+def mojie_can_raid(doc: Any, now: float) -> tuple[bool, str]:
+    action = (getattr(doc, "ext", {}) or {}).get("mojie_action")
+    if not isinstance(action, Mapping):
+        return False, "当前没有魔界行动。"
+    if str(getattr(doc, "state", "")) != "魔界中":
+        return False, "当前没有魔界行动。"
+    return False, "正在魔界历练中，无法同时洗劫商店；十次机缘结算后自动归来。"
+
+
+def record_mojie_raid(doc: Any) -> int:
+    """Deprecated: the original forbids shop raids during a magic-realm action."""
+    return max(0, int(((getattr(doc, "ext", {}) or {}).get("mojie_action") or {})
+                      .get("runs_left", MOJIE_RUNS) or 0))
+
+
+def finalize_mojie(doc: Any) -> tuple[bool, str]:
+    """Clear a completed/legacy-claimed action without issuing any extra rewards."""
+    action = (getattr(doc, "ext", {}) or {}).get("mojie_action")
+    if not isinstance(action, Mapping) or str(getattr(doc, "state", "")) != "魔界中":
+        return False, "当前没有待结算的魔界行动。"
+    if int(action.get("runs_left", 0) or 0) > 0:
+        return False, f"魔界还剩 {int(action.get('runs_left', MOJIE_RUNS) or 0)}/10 趟历练，不能提前归来。"
+    doc.ext.pop("mojie_action", None)
+    doc.state = "空闲"
+    doc.state_start = 0.0
+    return True, "【魔界归来】十趟历练已经结算，已离开魔界。"
+
+
+def _next_mojie_tick(now: float) -> float:
+    return float((int(now - 20) // MOJIE_TICK_SECONDS + 1) * MOJIE_TICK_SECONDS + 20)
+
+
+def settle_mojie_tick(doc: Any, s: dict, now: float, rng: random.Random,
+                      loot_rows: list[dict], inventory: Mapping[str, int]
+                      ) -> tuple[bool, str, dict[str, int], dict[str, int], bool]:
+    """Settle one due original-style exploration tick.
+
+    Returns (settled, message, loot, inventory_delta, action_finished). A missed
+    scheduler interval settles at most one tick, matching the original cron.
+    Callers must lock and re-read the player, then commit the mutated document
+    and inventory_delta atomically; discard both on failure. No I/O occurs here.
+    """
+    restore_legacy_mojie_action(doc, now)
+    action = (getattr(doc, "ext", {}) or {}).get("mojie_action")
+    if not isinstance(action, dict) or str(getattr(doc, "state", "")) != "魔界中":
+        return False, "当前没有待结算的魔界行动。", {}, {}, False
+
+    started_at = float(action.get("started_at", float(action.get("ends_at", now) or now) - MOJIE_DURATION))
+    tick_at = float(action.get("next_tick_at", _next_mojie_tick(started_at)))
+    if float(now) < tick_at:
+        return False, "本轮魔界历练尚未到结算时间。", {}, {}, False
+
+    remaining = min(MOJIE_RUNS, max(0, int(action.get("runs_left", MOJIE_RUNS) or 0)))
+    if remaining <= 0:
+        doc.state = "空闲"
+        doc.state_start = 0.0
+        doc.ext.pop("mojie_action", None)
+        return True, "【魔界历练】十趟机缘已经结算，已离开魔界。", {}, {}, True
+
+    drop_roll, tier_roll, rare_roll = rng.random(), rng.random(), rng.random()
+    row = None
+    tier = "空手"
+    key = ""
+    if drop_roll <= 0.98:
+        key = "three" if tier_roll <= 0.4 and rare_roll <= 0.15 else "two" if tier_roll <= 0.4 else "one"
+        pool = next((item.get(key) for item in loot_rows if isinstance(item, Mapping) and item.get(key)), None)
+        if not pool:
+            return False, f"魔界 {key} 机缘池缺失，本轮未结算。", {}, {}, False
+        row = dict(rng.choice(pool))
+        tier = key
+    if key == "three" or not key:
+        mult_exp, mult_blood = 2 + rng.random(), 2 + rng.random()
+    elif key == "two":
+        mult_exp, mult_blood = 1 + rng.random(), 1 + rng.random()
+    else:
+        mult_exp = 0.5 + rng.random() * 0.5
+        mult_blood = 0.5 + rng.random() * 0.5
+
+    base_exp_gain = int(2000 + (100 * (doc.realm_index + 1) ** 2 * mult_exp * 0.1) / 5)
+    blood_gain = int(2000 + 100 * (doc.physique_index + 1) ** 2 * mult_blood * 0.1)
+    loot: dict[str, int] = {}
+    inventory_delta: dict[str, int] = {}
+    if int(inventory.get("修魔丹", 0) or 0) > 0:
+        base_exp_gain *= 100
+        inventory_delta["修魔丹"] = -1
+    if int(inventory.get("血魔丹", 0) or 0) > 0:
+        blood_gain *= 18
+        inventory_delta["血魔丹"] = -1
+
+    from . import linggen, mingge, pet, suiyun
+    legacy = doc.ext.get("legacy_source") or {}
+    lucky_buff = (doc.ext.get("buffs") or {}).get("lucky") or {}
+    buff_times = max(0, int(lucky_buff.get("times", 0) or 0))
+    legacy_times = max(0, int(doc.ext.get("islucky", legacy.get("islucky", 0)) or 0))
+    legacy_bonus = float(doc.ext.get("addluckyNo", legacy.get("addluckyNo", 0)) or 0) if legacy_times else 0.0
+    luck = float(doc.ext.get("luck", 0) or 0)
+    # Imported `幸运` is already the original aggregate (fortune pill + pet +
+    # spirit-root bonus); current Python records keep pet and Suiyun sources
+    # separately and add them here.
+    if not isinstance(doc.ext.get("legacy_source"), Mapping):
+        active_pet = doc.ext.get("pet") or {}
+        pet_luck = (float(active_pet.get("加成", 0) or 0)
+                    if active_pet.get("type") == "幸运" else 0.0)
+        inherited = active_pet.get("炼妖继承能力") or {}
+        if inherited.get("type") == "幸运":
+            pet_luck += float(inherited.get("加成", 0) or 0)
+        luck += pet_luck + float(suiyun.effects(doc).get("luck", 0) or 0)
+    if buff_times:
+        luck += float(lucky_buff.get("bonus", 0) or 0)
+    elif "luck" not in doc.ext:
+        luck += legacy_bonus
+    quantity = 10 if str((doc.ext.get("linggen") or {}).get("type") or "") == "神慧者" and key == "three" else 1
+    if rng.random() < max(0.0, min(1.0, luck)):
+        quantity += 1
+    if buff_times:
+        lucky_buff["times"] = buff_times - 1
+    elif legacy_times:
+        doc.ext["islucky"] = legacy_times - 1
+        if legacy_times == 1:
+            luck_record = doc.ext.get("luck")
+            if luck_record is not None:
+                doc.ext["luck"] = float(luck_record or 0) - legacy_bonus
+            doc.ext["addluckyNo"] = 0
+    if row and str(row.get("name") or ""):
+        loot[str(row["name"])] = quantity
+    # Original mojietask calls Add_修为, whose gain multiplier is the Mingge
+    # bonus only. Linggen/technique/sect efficiency affects closed cultivation,
+    # not this periodic magic-realm reward.
+    exp_gain = max(0, math.floor(
+        base_exp_gain * max(0.0, 1 + mingge.signed_bonus(doc, "修炼加成"))))
+
+    doc.exp += exp_gain
+    doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + blood_gain
+    action["ticks_completed"] = max(0, int(action.get("ticks_completed", MOJIE_RUNS - remaining) or 0)) + 1
+    action["runs_left"] = remaining - 1
+    finished = remaining <= 1
+    action["next_tick_at"] = _next_mojie_tick(float(now))
+    if finished:
+        doc.state = "空闲"
+        doc.state_start = 0.0
+        doc.ext.pop("mojie_action", None)
+    doc.ext["evil"] = dict(s)
+    doc.ext["modao"] = float(s.get("modao", 0) or 0)
+    item = str(row.get("name")) if row else "未发现机缘"
+    result = (f"【魔界历练·第 {action['ticks_completed']} 轮】{tier}｜{item}｜"
+              f"修为 +{exp_gain:,}｜气血 +{blood_gain:,}；"
+              + ("十轮历练已结束，已离开魔界。" if finished else f"剩余历练 {remaining - 1}/10。"))
+    for name, quantity in loot.items():
+        inventory_delta[name] = inventory_delta.get(name, 0) + quantity
+    inventory_delta = {name: qty for name, qty in inventory_delta.items() if qty}
+    return True, result, loot, inventory_delta, finished
+
+
+def settle_mojie(doc: Any, s: dict, now: float,
+                 rng: random.Random, loot_rows: list[dict],
+                 inventory: Mapping[str, int] | None = None
+                 ) -> tuple[bool, str, dict[str, int], dict[str, int]]:
+    """Compatibility command entry: advance one due tick, never batch rewards."""
+    settled, message, loot, delta, _finished = settle_mojie_tick(
+        doc, s, now, rng, loot_rows, inventory or {})
+    return settled, message, loot, delta
 
 
 def mojie_run(doc: Any, s: dict, rng: Callable[[], float]) -> tuple[str, int]:

@@ -148,6 +148,40 @@ def current(st: Mapping) -> str:
     return str(st.get("current") or DEFAULT_PLANE)
 
 
+def original_name(location: Any) -> str:
+    """Map original numeric Player.power_place IDs to the maintained plane name."""
+    if isinstance(location, str) and location in LEVELS:
+        return location
+    try:
+        number = float(location)
+    except (TypeError, ValueError, OverflowError):
+        return str(location or "")
+    original = {
+        0: "凡间", 0.6: "试炼宇宙", 0.7: "剑与魔法", 1: "仙界",
+        1.5: "下界八域", 2: "遮天位面", 2.5: "九天十地", 3: "界海",
+        3.2: "异域", 3.5: "太初星墟", 3.6: "时间长河", 3.8: "彼岸世界",
+        4: "小阴间", 5: "大阴间", 6: "仙域", 7: "阳间", 20: "厄土高原",
+        40: "上苍之上", 42: "永恒未知之地", 45: "超维宇宙", 60: "百维真界",
+        80: "原初宇宙海", 100: "千维宙古界", 120: "万维梵宇界", 150: "神维丝线海",
+    }
+    return original.get(number, str(location or ""))
+
+
+def original_id(name: str) -> int | float | None:
+    """Convert a maintained plane name to the original `Player.power_place` id."""
+    target = str(name or "")
+    ids = {
+        "凡间": 0, "试炼宇宙": 0.6, "剑与魔法": 0.7, "仙界": 1,
+        "下界八域": 1.5, "遮天位面": 2, "九天十地": 2.5, "界海": 3,
+        "异域": 3.2, "太初星墟": 3.5, "时间长河": 3.6, "彼岸世界": 3.8,
+        "小阴间": 4, "大阴间": 5, "仙域": 6, "阳间": 7,
+        "厄土高原": 20, "上苍之上": 40, "永恒未知之地": 42,
+        "超维宇宙": 45, "百维真界": 60, "原初宇宙海": 80,
+        "千维宙古界": 100, "万维梵宇界": 120, "神维丝线海": 150,
+    }
+    return ids.get(target)
+
+
 def known_of(st: Mapping) -> list[str]:
     return [str(x) for x in (st.get("known") or [DEFAULT_PLANE])]
 
@@ -440,7 +474,7 @@ PLANE_DAMAGE_BEARING_COST = 100_000
 
 
 def damage_planes(calamity_state: dict, names: Sequence[str], source: str,
-                  actor: str, now: float) -> dict[str, Any]:
+                  actor: str, now: float, world_year: int | None = None) -> dict[str, Any]:
     """Record original-style plane damage and deduct bearing without destroying gates."""
     records = calamity_state.get("plane_damage")
     if not isinstance(records, dict):
@@ -458,9 +492,11 @@ def damage_planes(calamity_state: dict, names: Sequence[str], source: str,
         raw_record = records.get(name)
         record = dict(raw_record) if isinstance(raw_record, Mapping) else {}
         record["damage"] = min(PLANE_DAMAGE_CAP,
-                              max(0, int(record.get("damage", 0) or 0)) + PLANE_DAMAGE_PER_EVENT)
+                               max(0, int(record.get("damage", 0) or 0)) + PLANE_DAMAGE_PER_EVENT)
         record["count"] = max(0, int(record.get("count", 0) or 0)) + 1
         record.update({"source": str(source), "actor": str(actor), "updated_at": float(now)})
+        if world_year is not None:
+            record["world_year"] = max(0, int(world_year))
         records[name] = record
         damaged.append(name)
     bearing_loss = min(bearing_before, PLANE_DAMAGE_BEARING_COST * len(damaged))

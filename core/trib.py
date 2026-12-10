@@ -14,6 +14,7 @@ import random
 import time
 from typing import Any
 
+from .clock import day_key
 from .player import PlayerDoc
 
 TRIB_REALM = 40            # 无妄真劫境（0-based）
@@ -51,6 +52,48 @@ def prof_of(doc: Any) -> dict:
     return dict(prof) if isinstance(prof, dict) else {}
 
 
+def _prof_daily_of(doc: Any) -> dict:
+    ext = getattr(doc, "ext", None)
+    raw = ext.get("prof_daily") if isinstance(ext, dict) else None
+    daily = raw if isinstance(raw, dict) else {}
+    gains = daily.get("gains") if isinstance(daily.get("gains"), dict) else {}
+    return {"date": str(daily.get("date") or ""), "gains": dict(gains)}
+
+
+def settle_battle_proficiency(doc: PlayerDoc, triggered: Any, now: float) -> dict[str, int]:
+    """Award one mastery point for each learned technique triggered this battle.
+
+    Mirrors the maintained source's unique per-battle trigger set, 20/day and
+    1000 total caps. Callers must merge this delta into a freshly loaded player.
+    """
+    learned = {str(name).strip() for name in (doc.ext.get("gongfa") or [])
+               if str(name).strip()}
+    names = sorted({str(name).strip() for name in (triggered or ())
+                    if str(name).strip()} & learned)
+    if not names:
+        return {}
+
+    date = day_key(float(now))
+    daily = _prof_daily_of(doc)
+    if daily["date"] != date:
+        daily = {"date": date, "gains": {}}
+    proficiency = prof_of(doc)
+    gains: dict[str, int] = {}
+    for name in names:
+        current_daily = max(0, int(daily["gains"].get(name, 0) or 0))
+        current = min(PROF_MAX, max(0, int(proficiency.get(name, 0) or 0)))
+        actual = min(1, max(0, PROF_DAILY - current_daily), max(0, PROF_MAX - current))
+        if not actual:
+            continue
+        proficiency[name] = current + actual
+        daily["gains"][name] = current_daily + actual
+        gains[name] = actual
+    if gains:
+        doc.ext["prof"] = proficiency
+        doc.ext["prof_daily"] = daily
+    return gains
+
+
 def stage_of(prof: float) -> tuple[str, float, float, float]:
     """(档名, trigger, combat, numeric)。"""
     cur = PROF_STAGES[0]
@@ -58,6 +101,34 @@ def stage_of(prof: float) -> tuple[str, float, float, float]:
         if prof >= row[1]:
             cur = row
     return cur[0], cur[2], cur[3], cur[4]
+
+
+def stage_index(prof: float) -> int:
+    idx = 0
+    for i, row in enumerate(PROF_STAGES):
+        if prof >= row[1]:
+            idx = i
+    return idx
+
+
+DOUZI_MIMIC_BASE_CHANCE = 0.02
+DOUZI_MIMIC_MAX_CHANCE = 0.10
+ZHEZI_HEAL_RATES = (0.10, 0.10, 0.15, 0.20, 0.25, 0.35)
+BUMIE_HEAL_RATES = (0.12, 0.12, 0.20, 0.30, 0.40, 0.55)
+
+
+def douzi_mimic_chance(prof: float) -> float:
+    """原版 getDouziMimicChance：2% 起，按熟练度线性升到 10%。"""
+    return DOUZI_MIMIC_BASE_CHANCE + (
+        DOUZI_MIMIC_MAX_CHANCE - DOUZI_MIMIC_BASE_CHANCE
+    ) * max(0.0, min(1.0, float(prof) / PROF_MAX))
+
+
+def vitality_recovery_rate(name: str, prof: float) -> float:
+    """原版 getVitalityRecoveryRate：者字秘/不灭经按熟练度档位回血。"""
+    rates = ZHEZI_HEAL_RATES if name == "者字秘" else (
+        BUMIE_HEAL_RATES if name == "不灭经" else None)
+    return rates[stage_index(prof)] if rates else 0.0
 
 
 def best_stage(doc: Any) -> tuple[str, float, float, float]:
@@ -107,18 +178,115 @@ def allocate(doc: PlayerDoc, name: str, amount: int) -> tuple[bool, str]:
                   f"剩余感悟 {doc.ext['insight']} 点。")
 
 
-def prof_text(doc: PlayerDoc) -> str:
+def tracked_gongfa(doc: PlayerDoc, skill_tables: dict[str, list] | None = None) -> list[str]:
+    learned = [str(x) for x in (doc.ext.get("gongfa") or [])]
+    tables = skill_tables or {}
+    battle_names = {
+        str(skill.get("熟练度归属") or skill.get("name") or "")
+        for table_name in ("atk", "def", "heal", "revive")
+        for skill in (tables.get(table_name) or [])
+        if isinstance(skill, dict) and skill.get("class") == "功法"
+    }
+    special = {"一气化三清", "皆字秘", "临字秘", "者字秘", "行字秘",
+               "鲲鹏宝术", "浑源法门·悟道", "不灭经", "斗字秘"}
+    recorded = prof_of(doc)
+    return [name for name in learned if name in battle_names or name in special or name in recorded]
+
+
+def prof_text(doc: PlayerDoc, skill_tables: dict[str, list] | None = None) -> str:
     learned = [str(x) for x in (doc.ext.get("gongfa") or [])]
     prof = prof_of(doc)
+    tables = skill_tables or {}
     lines = [f"--- 功法参悟 ---",
              f"感悟值：{int(doc.ext.get('insight', 0) or 0)}（战斗每场 +{INSIGHT_PER_BATTLE}）",
              f"分配：#分配功法感悟 功法名*数量"]
-    if not learned:
+    tracked = tracked_gongfa(doc, tables)
+    if not tracked:
         lines.append("尚未参悟任何功法。")
-    for name in learned:
+    skill_rows: dict[str, list[tuple[str, dict]]] = {}
+    for table_name, table in (("atk", tables.get("atk") or []),
+                              ("def", tables.get("def") or []),
+                              ("heal", tables.get("heal") or []),
+                              ("revive", tables.get("revive") or [])):
+        for skill in table:
+            if not isinstance(skill, dict) or skill.get("class") != "功法":
+                continue
+            owner = str(skill.get("熟练度归属") or skill.get("name") or "")
+            if owner:
+                skill_rows.setdefault(owner, []).append((table_name, skill))
+    configured = doc.ext.get("combat_skill_loadout")
+    configured = configured if isinstance(configured, dict) else {}
+    prof_daily = doc.ext.get("prof_daily")
+    prof_daily = prof_daily if isinstance(prof_daily, dict) else {}
+    from . import clock as _clock
+    today = _clock.day_key(time.time())
+    daily_gains = (prof_daily.get("gains") if prof_daily.get("date") == today else {})
+    daily_gains = daily_gains if isinstance(daily_gains, dict) else {}
+    for name in tracked:
         v = int(prof.get(name, 0) or 0)
         st = stage_of(v)
-        lines.append(f"· {name}：{v}/{PROF_MAX}（{st[0]}｜触发 ×{st[1]:.2f} 战斗 ×{st[2]:.2f}）")
+        rows = skill_rows.get(name, [])
+        lines.append(f"· {name}：{v}/{PROF_MAX}（{st[0]}｜触发 ×{st[1]:.2f} 战斗 ×{st[2]:.2f} 效果 ×{st[3]:.2f}｜今日 +{int(daily_gains.get(name, 0) or 0)}/{PROF_DAILY}）")
+        for table_name, skill in rows:
+            source = {"atk": "攻击技能", "def": "防御技能",
+                      "heal": "治疗技能", "revive": "复活技能"}.get(table_name, "技能")
+            if table_name == "atk":
+                selected = configured.get("攻击")
+                equipped = name in selected if isinstance(selected, list) else True
+                when = "攻击行动时"
+                effect_parts = [f"伤害 ×{float(skill.get('beilv', 1) or 1):.2f}"]
+                if skill.get("控制"):
+                    effect_parts.append("控制目标")
+                if skill.get("不可防御"):
+                    effect_parts.append("不可防御")
+                if skill.get("速度加成"):
+                    effect_parts.append(f"速度+{skill['速度加成']}")
+                if skill.get("拉条"):
+                    effect_parts.append(f"行动条+{skill['拉条']}")
+            elif table_name == "def":
+                selected = configured.get("防御")
+                equipped = name in selected if isinstance(selected, list) else True
+                when = "受到攻击时"
+                effect_parts = [f"承伤 ×{float(skill.get('beilv', 1) or 1):.2f}"]
+                if skill.get("反弹伤害"):
+                    effect_parts.append(f"反弹 {float(skill['反弹伤害']):.0%}")
+                if skill.get("万法不侵"):
+                    effect_parts.append("完全格挡")
+            elif table_name == "heal":
+                selected = configured.get("生机")
+                equipped = (selected == name) if selected is not None else True
+                when = str(skill.get("触发时机") or "行动前")
+                effect_parts = [f"恢复 {float(skill.get('回复比例', 0) or 0):.0%} 生命上限"]
+            else:
+                equipped = True
+                when = "生命归零时"
+                effect_parts = [f"复活恢复 {float(skill.get('恢复比例', 0) or 0):.0%} 生命"]
+                if skill.get("免控"):
+                    effect_parts.append(f"免控 {skill['免控']} 回合")
+            chance = min(0.95, max(0.0, float(skill.get("pr", 0) or 0) * st[1]))
+            status = "已装备" if equipped else "可配置"
+            lines.append(f"  - {source}·{status}｜触发 {chance:.1%}（{when}）｜{'；'.join(effect_parts)}")
+        first_skill = next((skill for _t, skill in rows), None)
+        moves = first_skill.get("招式") if isinstance(first_skill, dict) else None
+        if isinstance(moves, list) and moves:
+            unlocked = [m for m in moves if isinstance(m, dict)
+                        and v >= int(m.get("最低熟练度", 0) or 0)]
+            nxt = moves[len(unlocked)] if len(unlocked) < len(moves) else None
+            if isinstance(nxt, dict):
+                lines.append(f"  已参悟 {len(unlocked)}/{len(moves)} 式｜"
+                             f"下一式需 {int(nxt.get('最低熟练度', 0) or 0)} 熟练度")
+            else:
+                lines.append(f"  已参悟 {len(moves)}/{len(moves)} 式｜招式圆满")
+        if name == "斗字秘":
+            lines.append(f"  天骄演法：{douzi_mimic_chance(v) * 100:.2f}%")
+        elif name == "者字秘":
+            revive = ("每局可复生 2 次（第二次 55% 生命）" if stage_index(v) >= 5
+                      else "每局可复生 1 次")
+            lines.append(f"  受击未死：概率恢复 "
+                         f"{vitality_recovery_rate(name, v) * 100:.0f}% 最大生命｜{revive}")
+        elif name == "不灭经":
+            lines.append(f"  行动前：概率恢复 "
+                         f"{vitality_recovery_rate(name, v) * 100:.0f}% 最大生命")
     return "\n".join(lines)
 
 

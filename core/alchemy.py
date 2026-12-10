@@ -1,7 +1,7 @@
 """炼丹生活职业：配方 + 制造结算（纯函数，无 IO）。
 
 配方取自原版 resources/data/occupation/炼丹配方.json（21 条，材料 100% 在物品索引）。
-等级经验制：成功得 exp[0]、失败得 exp[1]（原版字段），等级 = 阈值表升档；
+等级经验制：每次请求按 exp[1] × 炉数累计经验（原版 liandan 口径），等级 = 阈值表升档；
 成功率 = 配方 rate + 等级加成（每级 +2%），封顶 1.0。
 产物在物品索引中且效果已实装（修为/血量/血气/天资洗炼类）的配方才开放。
 """
@@ -76,7 +76,8 @@ def craft_pills(
     - 特殊丹（SPECIAL_DIRECT）→ {"": 成功炉数} 直接得原丹；
     - 其余掷品质：凡品阈值 = clamp(0.1 + 炼丹等级×3%, 0, 0.95)（等级越高凡品越少），
       未过阈值再以 40% 出仙品，否则极品 → {"凡品": n, "极品": m, ...}。
-    经验按配方 exp[0]/exp[1] 分别结算成功/失败炉。
+    经验按原版 `Occupation.js#liandan` 的请求炉数计算：exp[1] × qty；
+    成功率和宠物/神炉的产出倍率不改变经验基数。
     """
     total = max(1, int(qty))
     name = str(recipe.get("name", "?"))
@@ -85,7 +86,7 @@ def craft_pills(
     ok_n = total if rate >= 1 else sum(1 for _ in range(total) if rng.random() < rate)
     fail_n = total - ok_n
     exp_row = recipe.get("exp") or [0, 0]
-    exp_gain = int(exp_row[0] or 0) * ok_n + int(exp_row[1] or 0) * fail_n
+    exp_gain = int(exp_row[1] or 0) * total if len(exp_row) > 1 else 0
     if name in SPECIAL_DIRECT:
         return ({"": ok_n} if ok_n else {}), exp_gain
     # quality_bonus（命格·炼丹品质，W4-2）：抬升非凡品门槛 → 凡品更少
@@ -116,7 +117,8 @@ def craft(
     rate = min(1.0, max(0.0, success_rate(recipe, lv) + float(success_bonus or 0)))
     ok_n = sum(1 for _ in range(max(1, qty)) if rng.random() < rate)
     fail_n = qty - ok_n
-    exp_gain = int(recipe.get("exp", [0, 0])[0]) * ok_n + int(recipe.get("exp", [0, 0])[1]) * fail_n
+    exp_row = recipe.get("exp") or [0, 0]
+    exp_gain = int(exp_row[1] or 0) * max(1, int(qty)) if len(exp_row) > 1 else 0
     name = str(recipe.get("name", "?"))
     if ok_n == qty:
         return True, alchemy_exp + exp_gain, f"丹炉火候正好，{name} ×{ok_n} 炼制成功！"

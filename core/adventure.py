@@ -21,6 +21,15 @@ TOWER_CD = 2 * 60
 PET_EXPLORE_COST = 8_000_000
 PET_EXPLORE_MIN_MINUTES = 120
 PET_EXPLORE_MAX_COUNT = 8
+PET_EXPLORE_SPECIAL_CHANCE = 0.08
+PET_EXPLORE_SPECIAL_EVENTS = (
+    {"name": "龙窟奇遇", "description": "误闯太古龙窟，得真龙赐下龙族秘令",
+     "reward": {"name": "遣龙令", "class": "道具", "quantity": 1}},
+    {"name": "虎王峡谷", "description": "于虎啸峡谷得白虎王青睐",
+     "reward": {"name": "遣虎令", "class": "道具", "quantity": 1}},
+    {"name": "仙玉矿脉", "description": "发现上古仙玉矿脉，采得仙兽本源之玉",
+     "reward": {"name": "仙兽玉", "class": "道具", "quantity": 1}},
+)
 RAID_CD = 2 * 3600
 RAID_MODAO_PER_GRADE = 25
 
@@ -177,24 +186,98 @@ def pet_explore_start(doc: Mapping, now: float, rng: random.Random) -> tuple[boo
 
 
 def pet_explore_collect(
-    doc: Mapping, pool: list[Mapping], now: float, rng: random.Random,
+    doc: Mapping, pool: list[Mapping], now: float, rng: random.Random, *,
+    required_minutes: int = PET_EXPLORE_MIN_MINUTES,
+    max_minutes: int | None = None,
+    reward_multiplier: float = 1.0,
+    mingge_bonus: float = 0.0,
+    dream_mount: bool = False,
+    special_events: tuple[Mapping, ...] = PET_EXPLORE_SPECIAL_EVENTS,
 ) -> tuple[bool, str, dict, dict[str, int]]:
     """结算寻宝：返回 (ok, msg, 状态清理, 收获表)。"""
     ext = doc.ext if isinstance(doc.ext, Mapping) else {}
     st = ext.get("pet_explore") or {}
     if not st:
         return False, "没有仙宠在外寻宝。", {}, {}
-    minutes = (now - float(st.get("ts", now))) / 60
-    if minutes < PET_EXPLORE_MIN_MINUTES:
-        return False, f"天地禁制未消！还需 {int(PET_EXPLORE_MIN_MINUTES - minutes)} 分钟才能召回 {st.get('name')}。", {}, {}
-    count = min(int(minutes // 4), PET_EXPLORE_MAX_COUNT)
+    elapsed_minutes = math.floor((float(now) - float(st.get("ts", now))) / 60)
+    required_minutes = max(0, int(required_minutes))
+    if elapsed_minutes < required_minutes:
+        return False, (f"天地禁制未消！还需 {required_minutes - elapsed_minutes} 分钟"
+                       f"才能召回 {st.get('name')}。"), {}, {}
+    effective_minutes = min(elapsed_minutes, max(0, int(max_minutes))) if max_minutes else elapsed_minutes
+    count_cap = max(1, int(max_minutes) // 4) if max_minutes else PET_EXPLORE_MAX_COUNT
+    count = min(effective_minutes // 4, count_cap)
+    if dream_mount:
+        dream_cap = math.ceil((int(max_minutes) / 4) * 1.5) if max_minutes else 12
+        count = min(math.ceil(count * 1.5), dream_cap)
+
     gains: dict[str, int] = {}
-    for _ in range(max(1, count)):
-        item = pool and rng.choice(pool)
-        if item:
-            gains[item["name"]] = gains.get(item["name"], 0) + int(item.get("数量", 1) or 1)
-    parts = "，".join(f"{k} ×{v}" for k, v in gains.items()) or "一缕仙缘之气"
-    msg = f"{st.get('name')} 自「{st.get('place')}」归来！\n收获：{parts}（{count} 次探查）"
+    ordinary: dict[str, int] = {}
+    special: list[tuple[str, int, str]] = []
+    rewards = [row for row in (pool or ())
+               if isinstance(row, Mapping) and row.get("name")
+               and row.get("name") not in {"遣龙令", "遣虎令", "仙兽玉"}]
+    weights = []
+    for row in rewards:
+        try:
+            weight = float(row.get("概率") or 1)
+        except (TypeError, ValueError, OverflowError):
+            weight = 1.0
+        weights.append(max(0.0, weight))
+    total_weight = sum(weights)
+    treasure_multiplier = max(0.0, float(reward_multiplier))
+    fate_multiplier = max(0.0, 1.0 + float(mingge_bonus))
+
+    def add_reward(target: dict[str, int], name: str, amount: int) -> None:
+        if name and amount > 0:
+            target[name] = target.get(name, 0) + amount
+            if target is not gains:
+                gains[name] = gains.get(name, 0) + amount
+
+    for _ in range(count):
+        if total_weight > 0:
+            roll = rng.random() * total_weight
+            item = rewards[-1]
+            for row, weight in zip(rewards, weights):
+                roll -= weight
+                if roll < 0:
+                    item = row
+                    break
+            quantity = max(1, int(item.get("数量", 1) or 1))
+            if dream_mount:
+                quantity = math.ceil(quantity * 1.5)
+            expected = quantity * fate_multiplier
+            quantity = math.floor(expected)
+            fraction = expected - quantity
+            if fraction > 0 and rng.random() < fraction:
+                quantity += 1
+            quantity = max(1, math.floor(quantity * treasure_multiplier))
+            add_reward(ordinary, str(item["name"]), quantity)
+
+        if special_events and rng.random() < PET_EXPLORE_SPECIAL_CHANCE:
+            event = rng.choice(special_events)
+            reward = event.get("reward") or {}
+            quantity = max(1, int(reward.get("quantity", 1) or 1))
+            if dream_mount:
+                quantity = math.ceil(quantity * 1.5)
+            quantity = max(1, math.floor(quantity * treasure_multiplier))
+            name = str(reward.get("name") or "")
+            add_reward(gains, name, quantity)
+            special.append((name, quantity, str(event.get("description") or event.get("name") or "秘境奇遇")))
+
+    lines = [f"◇◇◇虚空震荡间{st.get('name')}骤然归来◇◇◇",
+             f"「历经{count}次秘境探查，自「{st.get('place')}」携回仙缘。」"]
+    if special:
+        lines.append("【秘境奇遇】")
+        lines.extend(f"· {description}：{name}×{quantity}" for name, quantity, description in special)
+    if ordinary:
+        lines.append("【仙宠收获】")
+        lines.extend(f"· {name}×{quantity}" for name, quantity in ordinary.items())
+    if dream_mount:
+        lines.append("如梦道祖的坐骑果然不凡，寻宝效率远超寻常仙宠！")
+    if not gains:
+        lines.append("仙宠空手归来，只带回一缕仙缘之气。")
+    msg = "\n".join(lines)
     return True, msg, {}, gains
 
 

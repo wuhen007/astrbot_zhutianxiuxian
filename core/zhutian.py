@@ -51,6 +51,15 @@ AVATAR_ROOTS: dict[str, dict] = {
     "门矢士": {"name": "门矢士", "type": "假面驾驭", "eff": 1.0, "atk": 0.25, "def": 0.25, "hp": 0.25, "rarity": 5},
 }
 
+LEGACY_AVATAR_ROOTS = {
+    "木之本樱": "木之本樱", "星之杖·木之本樱": "木之本樱", "梦之杖·木之本樱": "木之本樱",
+    "鹿目圆": "鹿目圆", "许愿者·圆": "鹿目圆", "希望之光·圆": "鹿目圆", "圆神": "鹿目圆",
+    "门矢士": "门矢士", "帝骑": "门矢士", "帝骑·神主": "门矢士", "帝骑·终极神主": "门矢士",
+    "少女流萤": "少女流萤", "流萤萨姆机甲": "少女流萤", "伊蕾娜": "伊蕾娜",
+    "爱莉希雅": "爱莉希雅", "人之律者·爱莉希雅": "爱莉希雅", "始源之律者·爱莉希雅": "爱莉希雅",
+    "天命青儿": "天命青儿",
+}
+
 LOCATIONS: dict[str, dict[str, dict]] = {
     "魔卡少女樱": {
         "友枝小学": {"min": 1, "cards": ["影", "静", "歌", "眠", "声", "灯", "花", "甘", "小"]},
@@ -140,6 +149,29 @@ def system_of(doc: Mapping) -> dict:
     zt.setdefault("hopes", 0)
     zt.setdefault("explored", 0)
     return zt
+
+
+def active_legacy_avatar_name(root_name: Any) -> str:
+    """Resolve a legacy avatar root that implies the avatar is currently loaded."""
+    return LEGACY_AVATAR_ROOTS.get(str(root_name or "").strip(), "")
+
+
+def sync_legacy_avatar_root(doc: Any, root: Mapping, avatar_name: str = "爱莉希雅",
+                            stage: int | None = None) -> None:
+    """Mirror an evolved legacy root back to its active avatar card."""
+    zt = system_of(doc)
+    avatars = zt.setdefault("avatars", {})
+    previous = avatars.get(avatar_name) if isinstance(avatars, dict) else None
+    root_stage = {"真我·人之律者": 2, "始源律者": 3}.get(str(root.get("type") or ""), 1)
+    stage = max(root_stage, int(stage or 1), int((previous or {}).get("stage", 1) or 1))
+    if not zt.get("origin_root"):
+        current = getattr(doc, "ext", {}).get("linggen") if hasattr(doc, "ext") else None
+        if isinstance(current, Mapping) and str(current.get("name") or "") != avatar_name:
+            zt["origin_root"] = copy.deepcopy(dict(current))
+    if isinstance(avatars, dict):
+        avatars[avatar_name] = {"root": copy.deepcopy(dict(root)), "stage": stage}
+    zt["current"] = avatar_name
+    doc.ext["zhutian"] = zt
 
 
 def daily_reset(zt: dict) -> bool:

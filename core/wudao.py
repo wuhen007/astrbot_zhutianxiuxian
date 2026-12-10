@@ -173,6 +173,94 @@ def current_node(st: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def free_enlightenment(doc: PlayerDoc, world: Mapping[str, Any], now: float,
+                       rng: random.Random | None = None) -> str:
+    """Source Bodhi effect: free guaranteed doubled progress on the selected DAO route."""
+    from . import extra_cultivation, flower
+    rng = rng or random.Random(f"{doc.uid}:bodhi-wudao:{int(now)}")
+    route = selected_route(doc)
+    if route == "xiangu":
+        levels = extra_cultivation.levels_of(doc)
+        level = int(levels["xiangu"])
+        node = next((row for row in XIANGU_DAO_NODES if int(row["realm_id"]) == level), None)
+        if node is None:
+            return "仙古道途当前没有可悟道的节点。"
+        st = xiangu_state_of(doc)
+        exp = st.setdefault("exp", {})
+        key = str(node["key"])
+        progress = min(int(node["exp"]), max(0, int(exp.get(key, 0) or 0)))
+        if progress >= int(node["exp"]):
+            return f"【{node['name']}】已圆满，仙古道途进度未变化。"
+        from .trib import best_stage
+        gain = _source_free_gain(doc, node, rng, best_stage(doc)[3], world, now)
+        exp[key] = min(int(node["exp"]), progress + gain)
+        st["completed"] = [row["key"] for row in XIANGU_DAO_NODES
+                            if int(exp.get(row["key"], 0) or 0) >= int(row["exp"])]
+        doc.ext["xiangu_dao"] = st
+        return f"顿悟成功：{node['name']} 仙古道途进度 +{gain}（无条件、无消耗）。"
+    if route == "huafen":
+        st = flower.state_of(doc)
+        if st is None:
+            return "尚未踏上花粉路，本次未增加花粉道途进度。"
+        level = int(st.get("level", 1) or 1)
+        rule = flower.DAO_RULES.get(level)
+        if not rule:
+            return f"花粉境「{flower.level_name(level)}」当前无可悟道节点。"
+        progress, target = flower.dao_progress(st, level)
+        if progress >= target:
+            return f"【{rule[0]}】已圆满，花粉道途进度未变化。"
+        mult = 1.0 + 0.03 * len(st.get("extremes") or [])
+        mult *= _source_wudao_multiplier(doc, world, now)
+        gain = max(1, int(rule[2] * rng.uniform(0.9, 1.1) * mult * 2))
+        st.setdefault("dao", {})[str(level)] = min(target, progress + gain)
+        flower.set_state(doc, st)
+        return f"顿悟成功：{rule[0]} 花粉道韵 +{gain}（无条件、无消耗）。"
+    st = state_of(doc)
+    node = current_node(st)
+    if node is None:
+        return "八重己道尽皆圆满，己道进度未变化。"
+    idx = next(i for i, row in enumerate(DAO_NODES) if row["name"] == node["name"])
+    progress = min(int(node["exp"]), _node_exp(st, str(node["name"])))
+    if progress >= int(node["exp"]):
+        return f"【{node['name']}】已圆满，己道进度未变化。"
+    from .trib import best_stage
+    gain = _source_free_gain(doc, node, rng, best_stage(doc)[3], world, now)
+    st["exp"][node["name"]] = min(int(node["exp"]), progress + gain)
+    if st["exp"][node["name"]] >= int(node["exp"]):
+        st["completed"] = list(dict.fromkeys([*(st.get("completed") or []), node["name"]]))
+    save(doc, st)
+    return f"顿悟成功：{node['name']} 己道进度 +{gain}（无条件、无消耗）。"
+
+
+def _source_free_gain(doc: PlayerDoc, node: Mapping[str, Any], rng: random.Random,
+                      technique_mult: float, world: Mapping[str, Any], now: float) -> int:
+    """Mirror the ported route gain factors; enlightenment itself is guaranteed/doubled."""
+    from . import era
+    from .mingge import signed_bonus
+    era_state = era.state_of(int(world.get("years_total", 0) or 0))
+    aptitude = str((doc.ext.get("legacy_aptitude") or {}).get("name") or
+                   (doc.ext.get("legacy_source") or {}).get("天资等级") or "")
+    aptitude_bonus = {"无演无尽": .30, "万古无双": .25, "绝世天骄": .20,
+                      "旷世奇才": .15, "天纵之资": .10, "超凡资质": .05,
+                      "平庸之资": 0, "先天不足": -.10, "天弃之人": -.20,
+                      "生而愚痴": -.25}.get(aptitude, 0.0)
+    bonus = (_physique_mult(doc) - 1.0 + float(era_state.get("wudao_rate", 0) or 0)
+             + aptitude_bonus + (max(0.0, technique_mult - 1.0))
+             + max(-.5, min(1.0, signed_bonus(doc, "悟道收益"))))
+    mult = max(.5, min(2.5, 1.0 + bonus)) * _source_wudao_multiplier(doc, world, now)
+    try:
+        from . import zhengdao
+        mult *= zhengdao.effects(doc, now)["dao_multiplier"]
+    except (KeyError, TypeError, ValueError):
+        pass
+    return max(1, int(int(node["gain"]) * mult * rng.uniform(.9, 1.1) * 2))
+
+
+def _source_wudao_multiplier(doc: PlayerDoc, world: Mapping[str, Any], now: float) -> float:
+    from . import xtzb
+    return xtzb.wudao_mult(doc, world, now)
+
+
 def stage_of(node_exp: int, target: int) -> str:
     if node_exp >= target:
         return STAGE_NAMES[4]
@@ -198,6 +286,11 @@ def _physique_mult(doc: Any) -> float:
         if key in name:
             return mult
     return 1.0
+
+
+def _aptitude_bonus(doc: Any) -> float:
+    from .activity import aptitude_wudao_bonus
+    return aptitude_wudao_bonus(doc)
 
 
 def costs_of(doc: Any, node_idx: int) -> dict[str, int]:
@@ -358,7 +451,8 @@ def attempt_xiangu(doc: PlayerDoc, inv: Mapping[str, int], now: float,
     except (AttributeError, IndexError, TypeError, ValueError):
         technique_mult = 1.0
     mult = max(GAIN_CLAMP[0], min(GAIN_CLAMP[1],
-               _physique_mult(doc) * technique_mult * dao_mult * max(0.0, 1.0 + fate_gain)))
+               _physique_mult(doc) * (1 + _aptitude_bonus(doc)) * technique_mult
+               * dao_mult * max(0.0, 1.0 + fate_gain)))
     mult *= rng.uniform(0.9, 1.1)
     epiphany = rng.random() < min(INSIGHT_CAP, INSIGHT_BASE + INSIGHT_TEA * use_tea + insight_bonus)
     if epiphany:
@@ -506,7 +600,7 @@ def attempt(doc: PlayerDoc, inv: Mapping[str, int], now: float | None = None,
     except Exception:
         prof_mult = 1.0
     mult = max(GAIN_CLAMP[0], min(GAIN_CLAMP[1],
-               _physique_mult(doc) * prof_mult * dao_mult)) * rng.uniform(0.9, 1.1)
+               _physique_mult(doc) * (1 + _aptitude_bonus(doc)) * prof_mult * dao_mult)) * rng.uniform(0.9, 1.1)
     if epiphany:
         mult *= 2.0
     gain = max(1, int(node["gain"] * mult))

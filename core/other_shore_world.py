@@ -380,7 +380,7 @@ def find_other_shore_shortest_path(world: dict[str, Any], from_, to) -> list[str
         if not queue:
             return None
         current = queue.pop(0)
-        for neighbor in get_other_shore_neighbors(world, current):
+        for neighbor in get_other_shore_neighbors(world, require_star(world, current)):
             nid = neighbor["id"]
             if nid in previous:
                 continue

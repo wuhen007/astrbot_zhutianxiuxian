@@ -52,14 +52,24 @@ class SecretFeedbackTests(unittest.TestCase):
         self.assertIsInstance(command.args[0], ast.Name)
         self.assertEqual(command.args[0].id, "CMD_SEARCH")
         self.assertEqual(command.args[1].value, "秘境寻宝")
-        # 禁止注册裸命令「#寻宝」（会与寻宝五分支/秘境寻宝冲突）；前缀命令如 #寻宝挖矿 不受限。
-        self.assertNotIn("#" + "寻宝", constants.values())
+        # 裸「#寻宝」只允许整体锚定的正则注册（^#寻宝$），禁止用 filter.command 注册：
+        # 命令按前缀匹配，裸注册会吃掉 #寻宝挖矿 / #秘境寻宝 等分支。
         for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "command"):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr == "command":
                 for arg in node.args:
                     if isinstance(arg, ast.Constant) and arg.value == "#" + "寻宝":
                         self.fail("裸命令 #寻宝 不应注册")
+                    if isinstance(arg, ast.Name) and arg.id == "CMD_HUNT_ALL":
+                        self.fail("裸命令 #寻宝 不应用 filter.command 注册")
+            elif node.func.attr == "regex" and node.args:
+                pattern = node.args[0]
+                if isinstance(pattern, ast.Constant) and isinstance(pattern.value, str):
+                    if "#" + "寻宝" in pattern.value:
+                        self.assertTrue(pattern.value.startswith("^")
+                                        and pattern.value.endswith("$"),
+                                        f"含 #寻宝 的正则必须两端锚定，否则会抢占子命令：{pattern.value}")
 
     def test_state_mutating_single_player_handlers_use_the_player_lock(self):
         main_path = Path(__file__).resolve().parents[1] / "main.py"

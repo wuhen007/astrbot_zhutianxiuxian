@@ -19,11 +19,65 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from collections.abc import Mapping
 
 FEE_RATE = 0.01            # 运输费（端口转账口径 1%）
 GRAB_CD_MS = 3 * 60 * 1000  # 抢红包 CD（原版 CD.honbao）
 EXPIRE_MS = 24 * 3600 * 1000  # 未领部分 24h 懒退回（原版无，登记 shortcut）
 UNIT_ROUND = 100            # 单份灵石取整（原版取整到万 ÷1000 → 百）
+DIVORCE_TIMEOUT_SECONDS = 30
+
+
+def begin_divorce(doc: Any, now: float) -> tuple[bool, str, dict[str, Any] | None]:
+    """Create a 30-second consent request for the current partner."""
+    ext = getattr(doc, "ext", {}) or {}
+    partner_uid = str(ext.get("daolv") or "")
+    if not partner_uid:
+        return False, "你并无道侣。", None
+    existing = ext.get("daolv_divorce_pending")
+    if isinstance(existing, Mapping) and float(existing.get("expires_at", 0) or 0) > float(now):
+        return False, "已有一份离缘请求等待对方回复。", None
+    return True, "", {
+        "from": str(getattr(doc, "uid", "")),
+        "to": partner_uid,
+        "ts": float(now),
+        "expires_at": float(now) + DIVORCE_TIMEOUT_SECONDS,
+    }
+
+
+def resolve_divorce(pending: Mapping[str, Any] | None, responder_uid: str,
+                    accept: bool, now: float) -> tuple[bool, str, str | None, str | None]:
+    """Only the requested partner may accept or reject before the deadline."""
+    if not isinstance(pending, Mapping):
+        return False, "当前没有待处理的离缘请求。", None, None
+    requester = str(pending.get("from") or "")
+    partner = str(pending.get("to") or "")
+    if not requester or not partner or str(responder_uid) not in (requester, partner):
+        return False, "当前没有发给你的待处理离缘请求。", None, None
+    if float(pending.get("expires_at", 0) or 0) <= float(now):
+        return False, "离缘请求已过期，请重新发起。", requester, partner
+    if str(responder_uid) != partner:
+        return False, "等待对方同意或拒绝离缘请求。", requester, partner
+    if not accept:
+        return True, "对方拒绝了解除道侣关系。", requester, partner
+    return True, "双方已同意解除道侣关系。", requester, partner
+
+
+def clear_divorce_pending(doc: Any) -> None:
+    ext = getattr(doc, "ext", None)
+    if isinstance(ext, dict):
+        ext.pop("daolv_divorce_pending", None)
+        ext.pop("daolv_divorce_request", None)
+
+
+def pending_divorce(doc: Any, now: float) -> tuple[bool, str, dict[str, Any] | None]:
+    ext = getattr(doc, "ext", {}) or {}
+    pending = ext.get("daolv_divorce_request")
+    if not isinstance(pending, Mapping):
+        return False, "当前没有待处理的离缘请求。", None
+    if float(pending.get("expires_at", 0) or 0) <= float(now):
+        return False, "离缘请求已过期，请重新发起。", dict(pending)
+    return True, "", dict(pending)
 
 
 def wall_of(world: dict) -> dict:

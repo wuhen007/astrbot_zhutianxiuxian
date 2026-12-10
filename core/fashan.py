@@ -5,15 +5,20 @@
 from __future__ import annotations
 
 import copy
+import math
 import random
+import re
 import secrets
 import time
 from typing import Any, Mapping, Sequence
 
-from . import plane, shengxu as shengxu_mod
+from . import plane, plane_travel_rules, shengxu as shengxu_mod
 from .clock import day_key
 
 GATE_AUTHORITY = 45          # 原版准仙帝权柄；本移植与时间长河同门槛（双轨取高）
+NAMED_JIEHAI_PLANES = {"界海", "异域", "太初星墟", "彼岸世界", "厄土高原",
+                       "上苍之上", "超维宇宙", "百维真界", "原初宇宙海",
+                       "千维宙古界", "万维梵宇界", "神维丝线海"}
 CREATE_EXP = 10_000_000      # 替代原版「纪元积累 10」（本移植无纪元积累系统）
 CREATE_XUEQI = 10_000_000
 INITIAL_PLANE = "仙界"       # 原版初凝绑定仙界
@@ -38,6 +43,12 @@ def state_of(doc: Any) -> dict:
 def authority_of(doc: Any) -> int:
     return max(int(getattr(doc, "realm_index", 0) or 0),
                int(getattr(doc, "physique_index", 0) or 0))
+
+
+def immortal_authority(doc: Any) -> bool:
+    """Original shared free-travel authority for non-local Fashan routes."""
+    from .extra_cultivation import realm_authority_level
+    return realm_authority_level(doc) >= 21
 
 
 def create(doc: Any, now: float) -> tuple[bool, str]:
@@ -155,6 +166,740 @@ def begin(doc: Any, plane_name: str, count: int, now: float) -> tuple[bool, str]
                   f"{count * MINUTES_PER_COUNT} 分钟）。到期发 #法身沉迷收获 结算；"
                   f"真身仍可自由行动。")
 
+
+NAMED_PLACE_BASE_UNITS = {"秘境": 70, "禁地": 70, "仙境": 70,
+                          "遮天位面": 70, "下界八域": 100,
+                          "九天十地": 70}
+NAMED_PLACE_PLANES = {"秘境": "凡间", "禁地": "凡间", "仙境": "仙界", "遮天位面": "遮天位面",
+                     "下界八域": "下界八域", "九天十地": "九天十地"}
+
+
+def _source_seals(doc: Any) -> Mapping[str, Any]:
+    """Read active Suiyun or innate-treasure Sky authority for timed movement."""
+    from . import suiyun
+    state = suiyun.state_of(doc)
+    seals = state.get("seals") if isinstance(state, Mapping) else None
+    if isinstance(seals, Mapping) and "天空" in seals:
+        return seals
+    dt = getattr(doc, "ext", {}).get("daotreasure")
+    if isinstance(dt, Mapping) and str(dt.get("owned") or ""):
+        key = str(dt.get("authority") or "")
+        world = getattr(doc, "ext", {}).get("daotreasure_world")
+        world = world if isinstance(world, Mapping) else {}
+        treasure = world.get("treasure") if isinstance(world.get("treasure"), Mapping) else {}
+        if key == "天空" and treasure.get("authorities", {}).get(key) == "完整":
+            return {"天空": True}
+    return seals if isinstance(seals, Mapping) else {}
+
+
+def parse_named_place_request(message: str) -> dict[str, Any] | None:
+    match = re.fullmatch(
+        r"#法身(探索|沉迷)\s*(秘境|禁地|仙境|遮天位面|下界八域|九天十地)\s*(.+?)(?:\*(\d+))?\s*",
+        str(message or "").strip())
+    if not match:
+        return None
+    mode, category, location, count = match.groups()
+    location = location.strip()
+    if "*" in location:
+        location, suffix = location.rsplit("*", 1)
+        if not suffix.isdigit():
+            return None
+        count = suffix
+    amount = int(count or 1)
+    if not 1 <= amount <= MAX_COUNT or (mode == "探索" and amount != 1):
+        return None
+    return {"category": category, "place": location.strip(),
+            "addiction": mode == "沉迷", "count": amount}
+
+
+def can_proxy_place(doc: Any, category: str, now: float) -> bool:
+    """Only source true-body entrances with an automatic Fashan branch opt in."""
+    st = state_of(doc)
+    body_plane = plane.current(plane.state_of(doc))
+    # Only routes whose original entrance hands off to automatic handleFashanSecretPlace.
+    target = {"秘境": "凡间", "仙境": "仙界", "禁地": body_plane}.get(str(category))
+    return bool(target and st.get("owned") and st.get("plane") == target
+                and st.get("state") != "行动中" and not st.get("action")
+                and float(st.get("recover_until", 0) or 0) <= now)
+
+
+def proxy_expedition(doc: Any, action: Mapping[str, Any], now: float,
+                     *, original_state: str = "空闲", original_state_start: float = 0.0) -> None:
+    """Move an already paid true-body expedition to its independent actor slot."""
+    row = copy.deepcopy(dict(action.get("row") or {}))
+    st = state_of(doc)
+    category = str(action.get("category") or action.get("kind") or "")
+    settlement_id = str(action.get("settlement_id") or secrets.token_hex(16))
+    end = float(action.get("ends_at", now) or now)
+    st["action"] = {
+        "kind": "原版地点", "category": category,
+        "place": str(action.get("place") or row.get("name") or ""),
+        "plane": str(st.get("plane") or ""), "row": row,
+        "count": 1, "rounds": 1, "rounds_done": 0,
+        "start": float(now), "end": end, "interval": max(0.0, end - now),
+        "addiction": False, "automatic": True, "battle_required": False,
+        "fashan_single": True, "fashan_proxy": True,
+        "settlement_id": settlement_id,
+        "platform_id": str(action.get("platform_id") or ""),
+        "group_id": str(action.get("group_id") or ""),
+    }
+    st["state"] = "行动中"
+    doc.ext["fashan_pending_victory"] = {
+        "settlement_id": settlement_id, "place": str(st["action"]["place"]),
+        "kind": category}
+    doc.ext.pop("original_expedition", None)
+    doc.state, doc.state_start = original_state, original_state_start
+
+def begin_named_place(doc: Any, row: Mapping[str, Any], category: str, count: int,
+                      now: float, *, addiction: bool = False,
+                      inventory: Mapping[str, int] | None = None,
+                      destroyed_planes: Mapping[str, Any] | None = None,
+                      daofa_active: bool = False,
+                      automatic: bool = False) -> tuple[bool, str, dict[str, int]]:
+    """Start an original ordinary-place Fashan run; return inventory debits."""
+    from . import lifespan, suiyun
+
+    st = state_of(doc)
+    category = str(category)
+    name = str(row.get("name") or "")
+    if not st.get("owned"):
+        return False, "尚未凝聚无上法身。", {}
+    if st.get("state") == "行动中" or st.get("action"):
+        return False, "法身已有代行行动，请先结算。", {}
+    if float(st.get("recover_until", 0) or 0) > now:
+        return False, "法身正在恢复中。", {}
+    supported_categories = set(NAMED_PLACE_BASE_UNITS) | {"禁地"}
+    if category not in supported_categories or name == "岁云殿堂":
+        return False, "该地点不支持普通法身探索。", {}
+    if not 1 <= int(count or 0) <= MAX_COUNT or (not addiction and int(count) != 1):
+        return False, f"法身沉迷次数必须在 1-{MAX_COUNT} 之间。", {}
+
+    current_plane = str(st.get("plane") or "")
+    expected = (current_plane if category == "禁地" or automatic
+                or current_plane in NAMED_JIEHAI_PLANES
+                else NAMED_PLACE_PLANES.get(category, ""))
+    if current_plane != expected:
+        return False, f"【法身位面不符】需在【{expected}】，当前【{current_plane}】。", {}
+    from . import plane as plane_mod
+    if (current_plane in (destroyed_planes or {})
+            or plane_mod.destroyed_of(plane_mod.state_of(doc), current_plane)):
+        return False, f"【位面毁灭】{current_plane} 已毁灭，恢复前无法进入。", {}
+
+    if category == "九天十地" and name == "岁云殿堂":
+        return False, "岁云殿堂使用 #刻舟求剑 单次探索。", {}
+    if category == "禁地" and row.get("Grade") == "黑暗禁区":
+        return False, "黑暗禁区仅通过当前大事件路线开放。", {}
+    if str(row.get("Grade") or "") == "界海":
+        return False, "界海法身请使用专属界海探索指令。", {}
+
+    rounds = 10 * int(count) if addiction else 1
+    entries = int(count) if addiction else 0
+    free_key = suiyun.free_entry(doc)
+    inv = inventory if isinstance(inventory, Mapping) else {}
+    debits: dict[str, int] = {}
+    if entries and not free_key:
+        debits["秘境之匙"] = entries
+        if category == "秘境" and name in {"小千世界", "中千世界", "大千世界"}:
+            debits["打工券"] = entries
+    if category == "仙境" and not free_key:
+        special = {"往世星海": ("群星秘钥", rounds), "神域星宫": ("神域令牌", rounds),
+                   "瑞泽云海": ("仙舟", rounds), "仙界矿场": ("打工券", entries)}.get(name)
+        if special and special[1]:
+            debits[special[0]] = debits.get(special[0], 0) + special[1]
+    lack = [f"{item}需 {amount}" for item, amount in debits.items()
+            if int(inv.get(item, 0) or 0) < amount]
+    from . import memory
+    source_free_entry = suiyun.free_entry(doc)
+    memory_cost_rate = max(0.0, 1.0 - float(memory.effects(doc).get("gate", 0) or 0))
+    stones_each = (0 if source_free_entry else math.ceil(
+        max(0, float(row.get("Price", 0) or 0)) * memory_cost_rate))
+    exp_each = (0 if source_free_entry else math.ceil(
+        max(0, float(row.get("experience", 0) or 0)) * memory_cost_rate))
+    body_time_reduction = 0.0
+    if category == "遮天位面" and row.get("Grade") == "生命禁区":
+        root = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), Mapping) else {}
+        body_type = str(root.get("type") or "")
+        exp_rate = {"大成圣体": 0, "大成霸体": 0, "小成圣体": .5,
+                    "圣体": .77, "命运": 0, "天魔": 0,
+                    "圣体道胎": 0, "混沌圣体道胎": 0, "大道体": .3}.get(body_type, 1)
+        exp_each = math.ceil(exp_each * exp_rate)
+        body_time_reduction = {"大成圣体": 20, "大成霸体": 20,
+                               "圣体道胎": 30, "混沌圣体道胎": 40,
+                               "大道体": 10}.get(body_type, 0) * (float(count) if addiction else .1)
+    lifespan_each = (0 if source_free_entry else math.ceil(
+        max(0, float(row.get("shouyuan", 0) or 0)) * memory_cost_rate))
+    cost = {"stones": stones_each * rounds, "exp": exp_each * rounds,
+            "xueqi": exp_each * rounds, "lifespan": lifespan_each * rounds}
+    if int(doc.stones) < cost["stones"]: lack.append(f"灵石需 {cost['stones']:,}")
+    if int(doc.exp) < cost["exp"]: lack.append(f"修为需 {cost['exp']:,}")
+    if int(doc.ext.get("xueqi", 0) or 0) < cost["xueqi"]: lack.append(f"血气需 {cost['xueqi']:,}")
+    if lifespan.shouyuan_of(doc) < cost["lifespan"]: lack.append(f"寿元需 {cost['lifespan']:,}")
+    if lack:
+        return False, "【法身探索·资源不足】\n" + "\n".join(lack), {}
+
+    doc.stones -= cost["stones"]
+    doc.exp -= cost["exp"]
+    doc.ext["xueqi"] = max(0, int(doc.ext.get("xueqi", 0) or 0) - cost["xueqi"])
+    lifespan.spend(doc, cost["lifespan"])
+
+    legacy = doc.ext.get("legacy_source")
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    learned_raw = doc.ext.get("gongfa", legacy.get("学习的功法", []))
+    learned_raw = learned_raw if isinstance(learned_raw, (list, tuple, set, Mapping)) else []
+    learned = {str(item.get("name") or "") if isinstance(item, Mapping) else str(item)
+               for item in learned_raw}
+    scale = float(count) if addiction else 0.1
+    base_minutes = float(NAMED_PLACE_BASE_UNITS[category]) * scale
+    reduction = (20 if "行字秘" in learned else 10 if "天璇步法" in learned else 0) * scale
+    if "行字秘" in learned:
+        from . import extra_cultivation
+        mijing = extra_cultivation.level_of(doc, "mijing")
+        reduction += 10 * int(mijing >= 9) * scale + 10 * int(mijing >= 16) * scale
+    reduction += body_time_reduction
+    if daofa_active: reduction += 20 * scale
+    suiyun_state = suiyun.state_of(doc)
+    if suiyun_state and "天空" in (suiyun_state.get("seals") or {}): reduction += 10 * scale
+    from . import mingge, trib
+    reduction += max(0.0, float(mingge.signed_bonus(doc, "秘境加速"))) / 60.0
+    floor = base_minutes * 0.5
+    reduced = max(floor, base_minutes - min(base_minutes * 0.5, reduction))
+    prof = doc.ext.get("prof", legacy.get("功法熟练度", {}))
+    prof = prof if isinstance(prof, Mapping) else {}
+    stage_rates = {"鲲鹏宝术": (0, .02, .04, .06, .08, .10),
+                   "行字秘": (0, .01, .03, .05, .07, .08)}
+    rate = 0.0
+    stages = {"初窥门径": 0, "略有所成": 1, "融会贯通": 2,
+              "炉火纯青": 3, "登峰造极": 4, "出神入化": 5}
+    for technique, rates in stage_rates.items():
+        if technique in learned:
+            stage_name = trib.stage_of(float(prof.get(technique, 0) or 0))[0]
+            rate = max(rate, rates[stages[stage_name]])
+    reduced = max(floor, reduced - min(reduced - floor, reduced * rate))
+    interval = max(1.0, reduced * 60.0 / rounds)
+    settlement_id = f"fashan-place:{doc.uid}:{category}:{name}:{secrets.token_hex(12)}"
+    st["action"] = {"kind": "原版地点", "category": category, "place": name,
+                    "plane": current_plane, "row": copy.deepcopy(dict(row)),
+                    "count": int(count), "rounds": rounds, "rounds_done": 0,
+                    "start": float(now), "end": float(now) + interval * rounds,
+                    "interval": interval, "addiction": bool(addiction),
+                    "settlement_id": settlement_id, "paid": cost,
+                    "automatic": bool(automatic), "battle_required": not automatic,
+                    "fashan_single": bool(automatic), "fashan_proxy": True}
+    st["state"] = "行动中"
+    return True, (f"【法身{'沉迷' if addiction else '探索'}{category}·{name}】\n"
+                  f"法身已开始代行，共 {rounds} 轮；每轮约 {int(math.ceil(interval / 60))} 分钟。"), debits
+
+def _prof_daily_add(doc: Any, name: str, amount: int, now: float) -> int:
+    legacy = doc.ext.get("legacy_source")
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    learned = doc.ext.get("gongfa", legacy.get("学习的功法", []))
+    learned_names = {str(item.get("name") or "") if isinstance(item, Mapping) else str(item)
+                     for item in learned} if isinstance(learned, (list, tuple, set, Mapping)) else set()
+    if name not in learned_names:
+        return 0
+    daily = doc.ext.get("prof_daily")
+    day = day_key(now)
+    if not isinstance(daily, dict):
+        source_daily = legacy.get("功法熟练度每日")
+        source_daily = source_daily if isinstance(source_daily, Mapping) else {}
+        daily = {"date": source_daily.get("日期", ""),
+                 "gains": dict(source_daily.get("收益") or {})}
+    if not isinstance(daily, dict) or daily.get("date") != day:
+        daily = {"date": day, "gains": {}}
+    gains = daily.setdefault("gains", {})
+    if not isinstance(gains, dict):
+        gains = daily["gains"] = {}
+    used = max(0, int(gains.get(name, 0) or 0))
+    prof_raw = doc.ext.get("prof", legacy.get("功法熟练度", {}))
+    prof = dict(prof_raw) if isinstance(prof_raw, Mapping) else {}
+    current = max(0, min(1000, int(prof.get(name, 0) or 0)))
+    actual = min(max(0, int(amount)), max(0, 20 - used), max(0, 1000 - current))
+    if actual:
+        prof[name] = current + actual
+        gains[name] = used + actual
+        doc.ext["prof"] = prof
+        doc.ext["prof_daily"] = daily
+    return actual
+
+
+def _award_fashan_dungeon_proficiency(doc: Any, now: float) -> list[str]:
+    notes = []
+    for name in ("鲲鹏宝术", "行字秘"):
+        gained = _prof_daily_add(doc, name, 2, now)
+        if gained:
+            notes.append(f"功法参悟：{name} 熟练度 +{gained}。")
+    return notes
+
+
+_SUIYUN_GIFT_POOL = ("旧神印章", "仙王残魂", "轮回印", "如梦道痕",
+                    "长相奇怪的小石头", "超越宝盒")
+
+
+def _item_loot_multiplier(doc: Any, item: Mapping[str, Any] | None = None) -> int:
+    """Source Suiyun/Memory multipliers apply to ordinary generated items only."""
+    if isinstance(item, Mapping) and shengxu_mod._permanently_nontradeable(item):
+        return 1
+    from . import memory, suiyun
+    return max(1, int(suiyun.loot_mult(doc))) * max(
+        1, int(memory.effects(doc).get("item_mult", 1) or 1))
+
+
+def _settle_fashan_suiyun_gift(doc: Any, token: str, won: bool,
+                               rng: random.Random, item_lookup=None,
+                               inventory: Mapping[str, int] | None = None
+                               ) -> tuple[dict[str, int], str]:
+    """Match the source per-token hidden-gift receipt and return staged loot."""
+    ext = doc.ext
+    receipts = ext.get("岁月馈赠记录")
+    receipts = receipts if isinstance(receipts, list) else []
+    prior = next((row for row in receipts if isinstance(row, Mapping)
+                  and str(row.get("token") or "") == str(token)), None)
+    if prior is not None:
+        # Player state and inventory deltas commit in one transaction; a
+        # receipt already stored therefore represents a fully paid reward.
+        return {}, ""
+    legacy = ext.get("legacy_source")
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    remaining = max(0, int(ext.get("岁月馈赠次数", ext.get("suiyun_gift_charges",
+                                  legacy.get("岁月馈赠次数", 0))) or 0))
+    if remaining <= 0:
+        return {}, ""
+    from . import memory
+    reward = None
+    if won and rng.random() < 0.5:
+        # Source pool is fixed ordinary loot; owning an item does not remove
+        # it from the draw or prevent another ordinary copy being awarded.
+        item_name = rng.choice(_SUIYUN_GIFT_POOL)
+        definition = item_lookup(item_name) if item_lookup else {"name": item_name}
+        quantity = _item_loot_multiplier(doc, definition)
+        if not shengxu_mod._permanently_nontradeable(definition):
+            quantity += max(0, int(memory.effects(doc).get("loot_bonus", 0) or 0))
+        reward = {"name": item_name,
+                  "class": str(definition.get("class") or "道具"),
+                  "amount": int(quantity)}
+    receipts.append({"token": str(token), "reward": reward,
+                     "remaining": remaining - 1})
+    ext["岁月馈赠记录"] = receipts[-512:]
+    ext["岁月馈赠次数"] = remaining - 1
+    if "suiyun_gift_charges" in ext:
+        ext["suiyun_gift_charges"] = remaining - 1
+    if reward is None:
+        return {}, ""
+    item_name, quantity = reward["name"], int(reward["amount"])
+    return {item_name: quantity}, (f"【岁月的馈赠·隐藏机缘】获得{item_name}×{quantity}，"
+                                   f"隐藏药效剩余{remaining - 1}次。")
+
+def settle_named_place(doc: Any, now: float, rng: random.Random, *,
+                       battle_runner=None, round_callback=None, item_lookup=None,
+                       inventory: Mapping[str, int] | None = None,
+                       loot_rates: tuple[float, float, float] | None = None,
+                       pupil_callback=None,
+                       location_event_callback=None,
+                       location_event_world: Mapping[str, Any] | None = None,
+                       innate_state: Mapping[str, Any] | None = None
+                       ) -> tuple[bool, str, dict[str, int]]:
+    """Settle due rounds on a private document copy, returning signed item deltas."""
+    from . import memory, secret, suiyun
+
+    staged = doc.model_copy(deep=True)
+    fashan_state = state_of(staged)
+    action = fashan_state.get("action")
+    if not isinstance(action, dict) or action.get("kind") != "原版地点":
+        return False, "", {}
+    if str(fashan_state.get("plane") or "") != str(action.get("plane") or ""):
+        fashan_state.update({"action": None, "state": "空闲"})
+        staged.ext.pop("fashan_pending_victory", None)
+        doc.exp, doc.ext = staged.exp, staged.ext
+        return True, "法身已离开副本所在位面，本次代行中止。", {}
+
+    automatic = bool(action.get("automatic"))
+    battle_required = bool(action.get("battle_required", not automatic))
+    if not callable(round_callback):
+        return False, "法身副本缺少原版结算回调，行动保留等待接线。", {}
+    if battle_required and not callable(battle_runner):
+        return False, "法身沉迷需要真实遭遇战回调，行动保留待结算。", {}
+    if battle_required and int(action.get("rounds", 1) or 1) == 1 \
+            and float(now) < float(action.get("end", now) or now):
+        return False, f"法身正在代行【{action.get('place')}】，尚未到归来时间。", {}
+
+    rounds = max(1, min(120, int(action.get("rounds", 1) or 1)))
+    done = max(0, min(rounds, int(action.get("rounds_done", 0) or 0)))
+    interval = max(0.0, float(action.get("interval", 0) or 0))
+    started = float(action.get("start", now) or now)
+    due = rounds if float(now) >= float(action.get("end", now) or now) else (
+        min(rounds, max(0, int((float(now) - started) // interval))) if interval else 0)
+    if due <= done:
+        return False, f"法身正在代行【{action.get('place')}】，已结算 {done}/{rounds} 轮。", {}
+
+    row = action.get("row") if isinstance(action.get("row"), Mapping) else {}
+    pool = [item for item in (row.get("items") or []) if isinstance(item, Mapping)]
+    if not pool:
+        pool = [item for tier in ("one", "two", "three")
+                for item in (row.get(tier) or []) if isinstance(item, Mapping)]
+    if not pool and automatic:
+        pool = [{"name": "秘境灵石", "class": "灵石"},
+                {"name": "秘境草药", "class": "草药"},
+                {"name": "秘境材料", "class": "材料"}]
+    if not pool:
+        return False, "法身副本没有可用奖励池，行动保留等待修复。", {}
+
+    inventory = inventory if isinstance(inventory, Mapping) else {}
+    available = dict(inventory)
+    receipts = [str(value) for value in (fashan_state.get("receipts") or [])]
+    reward_summary: dict[str, int] = {}
+    item_delta: dict[str, int] = {}
+    notes: list[str] = []
+
+    def protected(item: Mapping[str, Any]) -> bool:
+        name = str(item.get("name") or "")
+        definition = item_lookup(name) if item_lookup else None
+        if not definition:
+            definition = next((x for x in pool if str(x.get("name") or "") == name), None)
+        return shengxu_mod._permanently_nontradeable(definition or item)
+
+    def token_for(index: int) -> str:
+        key = str(action.get("settlement_id") or
+                  f"fashan:{staged.uid}:{action.get('place')}:{action.get('start', 0)}")
+        return f"{key}:{index}"
+
+    for round_no in range(done, due):
+        token = token_for(round_no)
+        if token in receipts:
+            continue
+        base_items: dict[str, int] = {}
+        malignant_items: dict[str, int] = {}
+        negative_items: dict[str, int] = {}
+        resources = {"exp": 0, "xueqi": 0}
+        won = True
+        battle_result: Mapping[str, Any] = {}
+        loot_multiplier_state: dict[str, Any] = {}
+        pet_food_state: Mapping[str, Any] | None = None
+        loot_tier = "none"
+        loot: Mapping[str, Any] | None = None
+        location_items: dict[str, int] = {}
+        wish_items: dict[str, int] = {}
+        wish_notes: list[str] = []
+        if battle_required:
+            if (int(fashan_state.get("hp", 0) or 0)
+                    < int(fashan_state.get("hp_max", 1) or 1) * 0.3
+                    and int(available.get("起死回生丹", 0) or 0) > 0):
+                fashan_state["hp"] = int(fashan_state.get("hp_max", 1) or 1)
+                negative_items["起死回生丹"] = -1
+            source_innate = (innate_state if isinstance(innate_state, Mapping)
+                             else action.get("_innate_state"))
+            actor = staged.model_copy(deep=True)
+            actor.ext["hp"] = int(fashan_state.get("hp", 1) or 1)
+            battle_action = {**dict(row), **dict(action),
+                             "_inventory_snapshot": dict(available)}
+            if isinstance(source_innate, Mapping):
+                battle_action["_innate_state"] = dict(source_innate)
+            if callable(pupil_callback):
+                battle_action["_pupil_callback"] = pupil_callback
+            result = battle_runner(actor, battle_action, rng)
+            if not isinstance(result, Mapping) or result.get("winner") not in (0, 1):
+                return False, "法身沉迷战斗未能判定胜负，行动保留待结算。", {}
+            battle_result = dict(result)
+            updates = result.get("state_updates")
+            hp_from_updates = False
+            if isinstance(updates, Mapping):
+                for key in ("story", "legacy_source"):
+                    value = updates.get(key)
+                    if isinstance(value, Mapping):
+                        staged.ext[key] = dict(value)
+                fashan_update = updates.get("fashan")
+                if isinstance(fashan_update, Mapping) and "hp" in fashan_update:
+                    fashan_state["hp"] = max(0, int(fashan_update.get("hp", 0) or 0))
+                    hp_from_updates = True
+            if not hp_from_updates and "a_hp" in result:
+                fashan_state["hp"] = max(0, min(
+                    int(fashan_state.get("hp_max", 1) or 1),
+                    int(result.get("a_hp", 0) or 0)))
+            won = int(result["winner"]) == 0
+            from . import dungeon as dungeon_mod
+            loot = secret.original_drop(
+                row, rng, loot_rates if loot_rates is not None else secret.DEFAULT_LOOT_RATES,
+                doc=staged, item_lookup=item_lookup)
+            loot_tier = str((loot or {}).get("tier") or "none")
+            tier_drop = loot_tier != "none"
+            victory_receipts = [str(value) for value in
+                                (staged.ext.get("original_dungeon_victory_receipts") or ())]
+            if won and token in victory_receipts:
+                receipts.append(token)
+                action["rounds_done"] = round_no + 1
+                continue
+            wish_items, wish_notes = dungeon_mod.original_dungeon_wish_items(
+                staged, row, rng)
+            body_hp_max = max(1, int(fashan_state.get("hp_max", 1) or 1))
+            notes.append(f"第 {round_no + 1} 轮：{'胜' if won else '败'}，法身气血 {fashan_state['hp']:,}。")
+            body_hp = staged.ext.get("hp")
+            has_body_hp = "hp" in staged.ext
+            staged.ext["hp"] = int(fashan_state.get("hp", 0) or 0)
+            if callable(location_event_callback):
+                from . import dungeon_location_events
+                def event_inventory_view() -> dict[str, int]:
+                    signed = dict(location_items)
+                    for item_name, item_amount in negative_items.items():
+                        signed[item_name] = signed.get(item_name, 0) + min(0, int(item_amount))
+                    return dungeon_location_events.malignant_location_inventory(
+                        available, signed)
+
+                event_args = (
+                    staged, str(action.get("place") or row.get("name") or ""),
+                    float(now), rng,
+                    event_inventory_view(), item_lookup,
+                )
+                event_kwargs = {
+                    "plane_name": str(fashan_state.get("plane") or action.get("plane") or ""),
+                    "loot": loot, "world": location_event_world, "raw_won": won,
+                    "phase": "before_malignant"}
+                event_result = location_event_callback(*event_args, **event_kwargs)
+                if isinstance(event_result, Mapping):
+                    location_items.update({str(name): int(amount or 0)
+                                           for name, amount in (event_result.get("items") or {}).items()})
+                    notes.extend(str(value) for value in (event_result.get("notes") or ()) if value)
+                fashan_state["hp"] = min(body_hp_max, max(0, int(staged.ext.get("hp", 0) or 0)))
+            from . import dungeon_malignant
+            malignant_inventory = (event_inventory_view() if callable(location_event_callback)
+                                   else available)
+            malignant_items, malignant_notes = dungeon_malignant.apply_dungeon_malignant(
+                staged, str(action.get("place") or ""), now, rng,
+                malignant_inventory, item_lookup)
+            fashan_state["hp"] = min(body_hp_max, max(0, int(staged.ext.get("hp", 0) or 0)))
+            notes.extend(malignant_notes)
+            if callable(location_event_callback):
+                event_kwargs["phase"] = "after_malignant"
+                event_result = location_event_callback(*event_args, **event_kwargs)
+                if isinstance(event_result, Mapping):
+                    for name, amount in (event_result.get("items") or {}).items():
+                        key = str(name)
+                        location_items[key] = location_items.get(key, 0) + int(amount or 0)
+                    notes.extend(str(value) for value in (event_result.get("notes") or ()) if value)
+                fashan_state["hp"] = min(body_hp_max, max(0, int(staged.ext.get("hp", 0) or 0)))
+            if has_body_hp:
+                staged.ext["hp"] = body_hp
+            else:
+                staged.ext.pop("hp", None)
+            loot = secret.apply_original_dungeon_post_location_modifiers(
+                staged, loot, row, rng, item_lookup=item_lookup) or loot
+            loot_multiplier_state = dungeon_mod.prepare_original_dungeon_rewards(
+                staged, now, source_innate if isinstance(source_innate, Mapping) else None,
+                has_item_drop=tier_drop,
+                tier_jyh_consumed=bool((loot or {}).get("tier_jyh_consumed")))
+            pet_food_state = dungeon_mod.prepare_original_dungeon_pet_food(staged)
+            supplied_food_state = action.get("_pet_food_state")
+            if isinstance(supplied_food_state, Mapping):
+                pet_food_state = dict(supplied_food_state)
+            battle_result["loot_multiplier_state"] = dict(loot_multiplier_state)
+            battle_result["pet_food_state"] = dict(pet_food_state or {})
+            source_base_items: dict[str, int] = {}
+            if won:
+                selected = secret.original_settlement(
+                    True, {"kind": action.get("category"), "loot": loot},
+                    int(staged.realm_index) + 1, int(staged.physique_index) + 1, rng)
+                source_base_items = {str(k): int(v) for k, v in
+                                     (selected.get("items") or {}).items()}
+                resources = {"exp": int(selected.get("exp", 0)),
+                             "xueqi": int(selected.get("xueqi", 0))}
+            else:
+                if loot and loot.get("name"):
+                    source_base_items = {str(loot["name"]): max(
+                        0, int(loot.get("quantity", 1) or 1))}
+                resources = secret.original_loss_rewards()
+            battle_result["_source_loot"] = dict(loot or {})
+            if won:
+                base_items.update(source_base_items)
+        else:
+            draw_count = max(1, int(row.get("level", 1) or 1) // 10) * 3
+            draw_count *= max(1, int(suiyun.loot_mult(staged))) * max(
+                1, int(memory.effects(staged).get("item_mult", 1) or 1))
+            for _ in range(draw_count):
+                eligible = [item for item in pool if not protected(item)
+                            or int(available.get(str(item.get("name") or ""), 0) or 0)
+                            + base_items.get(str(item.get("name") or ""), 0) < 1]
+                if not eligible:
+                    break
+                item = rng.choice(eligible)
+                name = str(item.get("name") or "").strip()
+                if name:
+                    base_items[name] = base_items.get(name, 0) + 1
+            extra_draws = max(0, int(memory.effects(staged).get("loot_bonus", 0) or 0))
+            ordinary = [item for item in pool if not protected(item)]
+            for _ in range(extra_draws):
+                if not ordinary:
+                    break
+                name = str(rng.choice(ordinary).get("name") or "").strip()
+                if name:
+                    base_items[name] = base_items.get(name, 0) + 1
+
+        gift, gift_note = _settle_fashan_suiyun_gift(
+            staged, token, won if not battle_required else won or bool(
+                battle_result.get("protected")), rng, item_lookup, available)
+        if gift_note:
+            notes.append(gift_note)
+        tier_drop = bool(battle_required and loot_tier != "none")
+        callback_result = round_callback(staged, action, token, rng, won,
+                                         dict(base_items), dict(resources), tier_drop,
+                                         dict(battle_result))
+        if not isinstance(callback_result, Mapping):
+            return False, "法身副本结算回调返回异常，行动保留。", {}
+        result = dict(callback_result)
+        updates = result.get("state_updates")
+        if isinstance(updates, Mapping):
+            for key in ("story", "legacy_source"):
+                value = updates.get(key)
+                if isinstance(value, Mapping):
+                    staged.ext[key] = dict(value)
+            fashan_update = updates.get("fashan")
+            if isinstance(fashan_update, Mapping) and "hp" in fashan_update:
+                fashan_state["hp"] = max(0, int(fashan_update.get("hp", 0) or 0))
+        resource_override = (result.get("resource_base_override")
+                             if battle_required and not won else None)
+        if battle_required and not won and isinstance(resource_override, Mapping):
+            resources = {"exp": max(0, int(resource_override.get("exp", 0) or 0)),
+                         "xueqi": max(0, int(resource_override.get("xueqi", 0) or 0))}
+        elif battle_required and not won and result.get("protected"):
+            resources = {"exp": 1600, "xueqi": 1200}
+        elif battle_required and not won:
+            from . import secret as secret_mod
+            resources = secret_mod.original_loss_rewards()
+        # The selected source tier is multiplied; wish/avatar and named-place
+        # side rewards are granted separately before the raw A/B branch.
+        tier_drops = dict(base_items)
+        side_drops: dict[str, int] = {}
+        for name, amount in wish_items.items():
+            side_drops[name] = side_drops.get(name, 0) + int(amount)
+        for name, amount in location_items.items():
+            side_drops[name] = side_drops.get(name, 0) + int(amount)
+        protected_saved = (battle_required and not won and bool(result.get("protected"))
+                           and isinstance(resource_override, Mapping)
+                           and (int(resource_override.get("exp", 0) or 0) > 800
+                                or int(resource_override.get("xueqi", 0) or 0) > 0))
+        if battle_required and not won:
+            tier_drops = ({name: (min(quantity, max(0, 1 - int(available.get(name, 0) or 0)))
+                                  if protected({"name": name}) else quantity)
+                           for name, quantity in source_base_items.items()}
+                          if protected_saved and tier_drop else
+                          ({str(loot["name"]): max(0, int(loot.get("quantity", 1) or 1))}
+                           if loot_tier == "none" and loot and loot.get("name") else {}))
+        if battle_required and won:
+            source_item_multiplier = (max(1, int(loot_multiplier_state.get(
+                "source_item_multiplier", result.get("source_item_multiplier",
+                    result.get("item_multiplier", 1))) or 1)) if tier_drop else 1)
+            memory_multiplier = (max(1, int(loot_multiplier_state.get(
+                "memory_multiplier", memory.effects(staged).get("item_mult", 1)) or 1))
+                if tier_drop else 1)
+            jyh_multiplier = (max(1, int(loot_multiplier_state.get(
+                "jyh_multiplier", result.get("jyh_multiplier", 1)) or 1))
+                if tier_drop else 1)
+            loot_bonus = (max(0, int(memory.effects(staged).get("loot_bonus", 0) or 0))
+                          if tier_drop else 0)
+            for name, quantity in list(tier_drops.items()):
+                if quantity <= 0:
+                    continue
+                if not tier_drop:
+                    tier_drops[name] = quantity
+                elif protected({"name": name}):
+                    tier_drops[name] = min(quantity, max(0, 1 - int(available.get(name, 0) or 0)))
+                else:
+                    tier_drops[name] = (quantity * source_item_multiplier
+                                        * memory_multiplier * jyh_multiplier + loot_bonus)
+        elif protected_saved and tier_drop:
+            source_item_multiplier = max(1, int(
+                loot_multiplier_state.get("source_item_multiplier", 1) or 1))
+            memory_multiplier = max(1, int(
+                loot_multiplier_state.get("memory_multiplier", 1) or 1))
+            jyh_multiplier = max(1, int(
+                loot_multiplier_state.get("jyh_multiplier", 1) or 1))
+            loot_bonus = max(0, int(memory.effects(staged).get("loot_bonus", 0) or 0))
+            for name, quantity in list(tier_drops.items()):
+                if quantity <= 0:
+                    continue
+                if protected({"name": name}):
+                    tier_drops[name] = min(quantity, max(0, 1 - int(available.get(name, 0) or 0)))
+                else:
+                    tier_drops[name] = (quantity * source_item_multiplier
+                                        * memory_multiplier * jyh_multiplier + loot_bonus)
+        if battle_required and won:
+            from . import dungeon as dungeon_mod
+            food = pet_food_state.get("ped") if isinstance(pet_food_state, Mapping) else None
+            ped_before = dict(food) if isinstance(food, Mapping) else None
+            buffs = staged.ext.get("buffs")
+            ped = buffs.get("ped") if isinstance(buffs, Mapping) else None
+            if not (isinstance(ped, Mapping) and dict(ped) != ped_before):
+                dungeon_mod.consume_original_dungeon_pet_food(staged)
+        for name, amount in malignant_items.items():
+            side_drops[str(name)] = side_drops.get(str(name), 0) + int(amount)
+        for name, quantity in negative_items.items():
+            side_drops[name] = side_drops.get(name, 0) + quantity
+        for name, quantity in (gift.items() if won or not battle_required else ()):
+            if protected({"name": name}) and int(available.get(name, 0) or 0) > 0:
+                continue
+            side_drops[name] = side_drops.get(name, 0) + quantity
+        extra = (result.get("items") if isinstance(result.get("items"), Mapping)
+                 else result.get("special_items")
+                 if isinstance(result.get("special_items"), Mapping) else {})
+        if not battle_required or won:
+            extra_items = {str(name): int(quantity or 0) for name, quantity in extra.items()}
+            for name, quantity in extra_items.items():
+                key, amount = str(name), int(quantity or 0)
+                if amount > 0 and protected({"name": key}):
+                    if int(available.get(key, 0) or 0) + tier_drops.get(key, 0) \
+                            + side_drops.get(key, 0) > 0:
+                        continue
+                    amount = min(1, amount)
+                side_drops[key] = side_drops.get(key, 0) + amount
+        notes.extend(str(value) for value in (result.get("notes") or ()) if value)
+
+        if won and battle_required and callable(pupil_callback):
+            awarded = dict(tier_drops)
+            for name, amount in side_drops.items():
+                awarded[name] = awarded.get(name, 0) + int(amount or 0)
+            awarded = {name: amount for name, amount in awarded.items() if amount > 0}
+            pupil = pupil_callback(staged, str(action.get("place") or ""),
+                                   dict(base_items), awarded, rng)
+            if isinstance(pupil, Mapping):
+                pupil_items = pupil.get("items") if isinstance(pupil.get("items"), Mapping) else {}
+                for name, amount in pupil_items.items():
+                    key = str(name)
+                    side_drops[key] = side_drops.get(key, 0) + int(amount or 0)
+                notes.extend(str(note) for note in (pupil.get("notes") or ()) if note)
+        drops = dict(tier_drops)
+        for name, amount in side_drops.items():
+            drops[name] = drops.get(name, 0) + amount
+        if battle_required:
+            resource_multiplier = max(1, int(loot_multiplier_state.get(
+                "resource_multiplier", result.get("resource_multiplier", 1)) or 1))
+            staged.exp += resources["exp"] * resource_multiplier
+            staged.ext["xueqi"] = int(staged.ext.get("xueqi", 0) or 0) + resources["xueqi"] * resource_multiplier
+        notes.extend(_award_fashan_dungeon_proficiency(staged, now))
+        sim_gain = memory.add_sim(staged) if not battle_required else 0
+        if sim_gain:
+            notes.append(f"【记忆命途】副本模拟值 +{sim_gain}%。")
+        for name, quantity in drops.items():
+            amount = int(quantity or 0)
+            if amount > 0:
+                reward_summary[name] = reward_summary.get(name, 0) + amount
+            item_delta[name] = item_delta.get(name, 0) + amount
+            available[name] = int(available.get(name, 0) or 0) + amount
+        receipts.append(token)
+        action["rounds_done"] = round_no + 1
+
+    action["rounds_done"] = due
+    fashan_state["receipts"] = receipts[-512:]
+    fashan_state["history"] = {"place": action.get("place"), "category": action.get("category"),
+                                "settlement_id": action.get("settlement_id"),
+                                "rounds_done": due, "rounds": rounds,
+                                "status": "completed" if due >= rounds else "in_progress"}
+    if due >= rounds:
+        fashan_state["state"], fashan_state["action"] = "空闲", None
+        staged.ext.pop("fashan_pending_victory", None)
+    listing = "、".join(f"{name}×{amount}" for name, amount in reward_summary.items()
+                        if amount > 0) or "本轮未获得额外道具"
+    label = "法身沉迷" if action.get("addiction") else "法身探索" if battle_required else "法身·永恒不败"
+    doc.exp, doc.ext = staged.exp, staged.ext
+    return True, (f"【{label}】{action.get('place')} {due}/{rounds} 轮完成。\n"
+                  f"法身带回：{listing}\n法身代行不消耗真身气血。"
+                  + ("\n" + "\n".join(notes) if notes else "")), item_delta
 
 def remaining(st: Mapping, now: float) -> float:
     act = st.get("action") or {}
@@ -414,7 +1159,8 @@ def begin_shengxu(doc: Any, dungeon_name: str, count: int, now: float, *,
             min(1.0, max(0.0, float(st.get("hp", 0) or 0)
                          / max(1, int(st.get("hp_max", 1) or 1))))
         )
-        fashan_snapshot["shengxu_actor_max_hp"] = 0
+        fashan_snapshot["shengxu_actor_hp_max"] = max(1, int(st.get("hp_max", 1) or 1))
+        fashan_snapshot["shengxu_actor_hp"] = max(0, int(st.get("hp", 0) or 0))
         snapshot_ext["fashan"] = fashan_snapshot
     st["action"] = {
         "kind": "圣墟", "plane": required_plane, "dungeon": dungeon["name"],
@@ -661,7 +1407,8 @@ def _settle_fashan_jiehai(doc: Any, st: dict, act: dict, now: float,
 
 def _settle_special(doc: Any, st: dict, act: dict, now: float, rng: random.Random,
                     *, battle_runner=None, river_battle_runner=None,
-                    jiehai_battle_runner=None, tier_rates=None, item_lookup=None
+                    jiehai_battle_runner=None, tier_rates=None, item_lookup=None,
+                    innate_mult: int = 1
                     ) -> tuple[bool, str, dict[str, int], list[str]]:
     """Settle Fashan-specific routes; Shengxu requires the shared real battle engine."""
     kind = act["kind"]
@@ -682,7 +1429,8 @@ def _settle_special(doc: Any, st: dict, act: dict, now: float, rng: random.Rando
                 lines.append(f"第 {i + 1} 轮：败。法身被上苍生灵击退，法身力竭（真身无伤）。")
                 break
             wins += 1
-            got = sc_mod.roll_rewards(row, rng)
+            # 原版 ShangcangTask：getInnateDungeonRewardMultiplier 参与上苍战利倍率
+            got = sc_mod.roll_rewards(row, rng, max(1, int(innate_mult or 1)))
             for name, qty in got.items():
                 gains[name] = gains.get(name, 0) + qty
             sc_state["wins"] = int(sc_state.get("wins") or 0) + 1
@@ -742,9 +1490,9 @@ def _settle_special(doc: Any, st: dict, act: dict, now: float, rng: random.Rando
         completed_rounds = won_rounds + (1 if "【探索失败】" in message else 0)
         if completed_rounds:
             memory.add_sim(doc, completed_rounds * memory.SIM_PER_RUN)
-        actor_fashan = actor.ext.get("fashan") if isinstance(actor.ext.get("fashan"), Mapping) else {}
-        actor_max_hp = max(0, int(actor_fashan.get("shengxu_actor_hp_max", 0) or 0))
-        actor_hp = max(0, int(actor.ext.get("hp", actor_fashan.get("shengxu_actor_hp", 0)) or 0))
+        actor_sx = actor.ext.get("shengxu") if isinstance(actor.ext.get("shengxu"), Mapping) else {}
+        actor_max_hp = max(0, int(actor_sx.get("actor_hp_max", 0) or 0))
+        actor_hp = max(0, int(actor_sx.get("actor_hp", 0) or 0))
         if actor_max_hp:
             ratio = min(1.0, max(0.0, actor_hp / actor_max_hp))
             st["hp"] = int(max(0, int(st.get("hp_max", 0) or 0)) * ratio)
@@ -768,7 +1516,7 @@ def _settle_special(doc: Any, st: dict, act: dict, now: float, rng: random.Rando
 
 def settle_detailed(doc: Any, now: float, rng: random.Random, *, battle_runner=None,
                     river_battle_runner=None, jiehai_battle_runner=None,
-                    tier_rates=None, item_lookup=None
+                    tier_rates=None, item_lookup=None, innate_mult: int = 1
                     ) -> tuple[bool, str, dict[str, int], list[str]]:
     """结算法身行动。
 
@@ -790,7 +1538,8 @@ def settle_detailed(doc: Any, now: float, rng: random.Random, *, battle_runner=N
         return _settle_special(doc, st, act, now, rng, battle_runner=battle_runner,
                                river_battle_runner=river_battle_runner,
                                jiehai_battle_runner=jiehai_battle_runner,
-                               tier_rates=tier_rates, item_lookup=item_lookup)
+                               tier_rates=tier_rates, item_lookup=item_lookup,
+                               innate_mult=innate_mult)
     factor = 1.0 + float(plane.LEVELS.get(act["plane"], 0)) * 0.5
     realm = authority_of(doc) + 1
     rounds = int(act["rounds"])
@@ -817,9 +1566,11 @@ def settle_detailed(doc: Any, now: float, rng: random.Random, *, battle_runner=N
     return True, "\n".join(lines), {}, []
 
 
-def settle(doc: Any, now: float, rng: random.Random) -> tuple[bool, str]:
+def settle(doc: Any, now: float, rng: random.Random, *,
+           innate_mult: int = 1) -> tuple[bool, str]:
     """向后兼容旧的双返回值调用；新圣墟入口应使用 settle_detailed。"""
-    ok, message, _items, _learned = settle_detailed(doc, now, rng)
+    ok, message, _items, _learned = settle_detailed(doc, now, rng,
+                                                    innate_mult=innate_mult)
     return ok, message
 
 

@@ -103,6 +103,55 @@ DARK_SUPREME_FACTORS = (
     (4.2, 4.3, 5.2),
     (4.0, 4.0, 4.9),
 )
+DARK_SUPREME_DETAILS = (
+    {"id": "changsheng", "名号": "长生天尊", "title": "仙陵之主",
+     "lawType": "帝道规则", "root": {"name": "长生仙体·不死药身", "type": "至尊体", "orb": 3.2},
+     "techniques": ["长生天功·万古不朽", "者字秘", "长生仙光·极尽升华"],
+     "quote": "「成仙路已败，唯有以万灵精血再续长生！」",
+     "battle": "长生天尊离开仙陵，与荒古禁地的大成圣体在另一处战场展开帝战，长生仙光与圣体血气同时照亮黑暗宇宙。",
+     "harvest": "仙陵裂开无尽生命禁区，长生天尊祭起长生剑，收割万灵精血补足衰败本源。"},
+    {"id": "shihuang", "名号": "石皇", "title": "不死山之主",
+     "lawType": "皇道法则", "root": {"name": "大圆满圣灵皇体", "type": "大成圣体", "orb": 3.4},
+     "techniques": ["石皇经·天荒镇世", "行字秘·极尽", "者字秘"],
+     "quote": "「这一世，谁敢阻我成仙！」",
+     "battle": "石皇踏出不死山，天荒戟横断星河，皇道法则与各路帝兵碰撞，打爆沿途生命古星。",
+     "harvest": "不死山黑雾覆盖星域，石皇以圣灵皇道锁住诸天，抽取万灵真血化作皇道本源。"},
+    {"id": "lunhuizhuzhu", "名号": "轮回之主", "title": "轮回海至尊",
+     "lawType": "帝道规则", "root": {"name": "九转轮回至尊体", "type": "至尊体", "orb": 3.1},
+     "techniques": ["轮回古经·九世葬天", "六道轮回拳", "者字秘"],
+     "quote": "「轮回不止，众生皆是我续命的薪柴。」",
+     "battle": "轮回之主打开六道轮回门，帝战映照九天十地，过去与未来的残影一同出手。",
+     "harvest": "轮回海化作血色漩涡，万灵精血被拖入六道，化为至尊不死物质。"},
+    {"id": "shenxuzhuzhu", "名号": "神墟之主", "title": "神墟至尊",
+     "lawType": "皇道法则", "root": {"name": "神墟万域古皇体", "type": "古皇体", "orb": 3.3},
+     "techniques": ["神墟古经·万域放逐", "永恒的放逐", "临字秘"],
+     "quote": "「神墟所至，万域皆空。」",
+     "battle": "神墟之主张开古老神域，破碎世界层层叠合，帝道神光将星海打成虚无。",
+     "harvest": "神墟吞没一方方位面，时空坐标被皇道法则抹除，万灵精血尽归神墟。"},
+    {"id": "qitian", "名号": "弃天至尊", "title": "禁区至尊",
+     "lawType": "帝道规则", "root": {"name": "弃天灭世至尊体", "type": "至尊体", "orb": 3.5},
+     "techniques": ["弃天古经·灭世劫", "皆字秘", "弃天九斩"],
+     "quote": "「天若不许我成仙，我便先弃了这片天！」",
+     "battle": "弃天至尊斩断天心印记，极尽升华后以灭世劫贯穿宇宙边荒，帝战余波令位面壁垒崩塌。",
+     "harvest": "弃天神矛钉穿星海，亿万生灵化为血雾，精血沿矛锋逆流回至尊道果。"},
+    {"id": "guangan", "名号": "光暗至尊", "title": "禁区至尊",
+     "lawType": "帝道规则", "root": {"name": "光暗双生至尊体", "type": "光暗皇体", "orb": 3.4},
+     "techniques": ["光暗古经·两仪葬界", "维宙星灭诀", "皆字秘"],
+     "quote": "「光明与黑暗，本就是同一条成仙路。」",
+     "battle": "光暗至尊双手合拢，极昼与永夜化为两仪磨盘，光暗帝战同时碾碎星域与万道。",
+     "harvest": "光暗两极扫过诸天，位面如纸张般被撕裂，万灵精血在永夜中汇聚。"},
+)
+DARK_DESTRUCTION_TARGETS = (
+    ("凡间", "凡间", 1), ("仙界", "仙境", 1),
+    ("下界八域", "下界八域", 1), ("太初星墟", "太初星墟", 1),
+    ("遮天位面", "遮天位面", 3),
+)
+DARK_DESTRUCTION_PLANES = tuple(name for name, _label, _hits in DARK_DESTRUCTION_TARGETS)
+DARK_REVOLT_RESCUE_EVENTS = {
+    "dachengShengti": "荒古圣体尸骸睁开双眸，金色血气重燃，纵然只剩残躯，也敢向至尊挥拳。",
+    "yellowEmperor": "黄帝自岁月尽头回首，轩辕帝剑横断黑暗，万古人道气运化作一线金光。",
+    "holyLandWeapons": "各大圣地帝兵同时复苏，恒宇炉、虚空镜、太皇剑与吞天魔罐齐鸣，共击至尊。",
+}
 DARK_CULTIVATION_FALLBACK = {
     "qi": (10_000_000_000, 10_000_000_000, 20_000_000_000),
     "body": (1_600_000_000, 16_500_000_000, 33_500_000_000),
@@ -228,18 +277,110 @@ def original_dark_stage_specs(levels: Mapping, player_count: int,
 
 def original_dark_status(levels: Mapping, player_count: int,
                          average_attack: int = 0, started_at: float = 0.0) -> dict[str, Any]:
-    """BOSS2 v2 六位至尊会话快照；名称/剧情从产品数据层按 phase 展示。"""
+    """BOSS2 v2 六位至尊会话快照，含运行时战斗与展示元数据。"""
     count = max(1, int(player_count))
     bosses = []
     for index in range(len(DARK_SUPREME_FACTORS)):
         spec = original_dark_stage_specs(levels, count, average_attack, index)
-        bosses.append({**spec, "alive": True, "defeated": False, "angry": 0,
+        detail = DARK_SUPREME_DETAILS[index]
+        bosses.append({**spec, **detail, "alive": True, "defeated": False, "angry": 0,
                        "weak": 0, "ascended": False})
     reward = DARK_REWARD_SMALL_POPULATION if count < 5 else DARK_REWARD_LARGE_POPULATION
     return {"version": 2, "bosses": bosses, "phase": 0,
             "reward": reward,
             "harvested_lives": count * 10_000_000,
             "started_at": float(started_at), "killed_at": -1}
+
+
+def original_dark_status_legacy_single(status: Mapping) -> dict[str, Any] | None:
+    """Migrate an existing v8 one-boss activity without losing its cooldown/health."""
+    old = status.get("dark_boss")
+    if not isinstance(old, Mapping) or int(old.get("round", 0) or 0) < 1:
+        return None
+    levels: dict[str, list[dict[str, int]]] = {
+        "Level_list": [{"level_id": 64, "基础攻击": 0, "基础防御": 0, "基础血量": 0}],
+        "LevelMax_list": [{"level_id": 63, "基础攻击": 0, "基础防御": 0, "基础血量": 0}],
+        "Levelmijing_list": [{"level_id": 16, "基础攻击": 0, "基础防御": 0, "基础血量": 0}],
+        "xiangujinshi_list": [{"level_id": 1, "基础攻击": 0, "基础防御": 0, "基础血量": 0}],
+    }
+    migrated = original_dark_status(levels, 1, 1, float(old.get("killed_at", 0) or 0))
+    migrated.update({
+        "round": int(old.get("round", 1) or 1),
+        "legacy_single_health": max(0, int(old.get("health", 0) or 0)),
+        "legacy_single_health_max": max(1, int(old.get("health_max", 1) or 1)),
+        "legacy_single_killed_at": float(old.get("killed_at", -1) or -1),
+        "reward": int(old.get("reward", migrated["reward"]) or migrated["reward"]),
+    })
+    migrated["alive"] = bool(old.get("alive"))
+    if not migrated["alive"]:
+        migrated["killed_at"] = float(old.get("killed_at", -1) or -1)
+    legacy_stage = original_dark_legacy_stage(migrated, old)
+    if legacy_stage is None or not legacy_stage.get("alive"):
+        migrated["alive"] = False
+        migrated["killed_at"] = float(old.get("killed_at", -1) or -1)
+    return migrated
+
+
+def original_dark_legacy_stage(state: dict, legacy: Mapping) -> dict[str, Any] | None:
+    """Map the retained v8 one-boss round to an active six-stage encounter."""
+    phase = max(0, min(len(DARK_SUPREME_DETAILS) - 1,
+                       int(legacy.get("round", 1) or 1) - 1))
+    target = original_dark_stage_details(state, phase)
+    if not target:
+        return None
+    if phase == 0:
+        current = max(0, int(legacy.get("health", 0) or 0))
+        old_max = max(1, int(legacy.get("health_max", 1) or 1))
+        ratio = min(1.0, current / old_max)
+        target["health"] = max(1, int(target["health_max"] * ratio)) if current else 0
+        target["alive"] = current > 0
+        target["defeated"] = current <= 0
+    target["atk"] = int(legacy.get("atk", target.get("atk", 1)) or 1)
+    target["defense"] = int(legacy.get("defense", target.get("defense", 1)) or 1)
+    state["phase"] = phase
+    return target
+
+
+def original_dark_stage_details(state: Mapping, phase: int) -> dict[str, Any] | None:
+    bosses = state.get("bosses") if isinstance(state.get("bosses"), list) else []
+    index = int(phase)
+    return bosses[index] if 0 <= index < len(bosses) and isinstance(bosses[index], dict) else None
+
+
+def original_dark_survives_plane_destruction(doc: Any) -> bool:
+    """Original shared realmAuthority threshold 20 across Mijing/Xiangu/flower."""
+    return original_dark_authority_level(doc) >= 20
+
+
+def original_dark_authority_level(doc: Any) -> int:
+    """The original shared authority level used by suppression and survival."""
+    from . import extra_cultivation, flower
+    levels = extra_cultivation.levels_of(doc)
+    xiangu_map = ((25, 24), (24, 23), (23, 22), (22, 21), (21, 20),
+                  (19, 19), (17, 18), (16, 17), (15, 16), (14, 15),
+                  (13, 14), (12, 13), (11, 12), (9, 11), (8, 10))
+    xiangu = next((rank for required, rank in xiangu_map if levels["xiangu"] >= required), levels["xiangu"])
+    flower_map = tuple(sorted(flower.AUTHORITY_MAP.items(), reverse=True))
+    pollen = next((rank for required, rank in flower_map if levels["huafen"] >= required), levels["huafen"])
+    return max(0, int(levels["mijing"]), int(xiangu), int(pollen))
+
+
+def dark_stage_for_legacy_player(player: Mapping, status: Mapping) -> int | None:
+    """Resolve a legacy v8 dark_boss record to one of the six-stage session slots."""
+    bosses = status.get("bosses") if isinstance(status.get("bosses"), list) else []
+    if not bosses:
+        return None
+    round_no = max(1, int(player.get("round", 1) or 1))
+    index = min(len(bosses) - 1, round_no - 1)
+    target = bosses[index]
+    if not isinstance(target, dict):
+        return None
+    if round_no == 1 and target.get("health") and int(player.get("health", 0) or 0) > 0:
+        target["health"] = min(int(target["health_max"]), max(1, int(player["health"])))
+    target["atk"] = int(player.get("atk", target.get("atk", 1)) or 1)
+    target["defense"] = int(player.get("defense", target.get("defense", 1)) or 1)
+    status["phase"] = index
+    return index
 
 
 def original_dark_suppression(player: Mapping, stage: int) -> dict[str, Any]:
@@ -306,12 +447,14 @@ def original_dark_combat_stats(boss_state: Mapping) -> dict[str, int]:
 
 def original_dark_turn(state: dict, stage: int, damage: int, won: bool,
                         player_hp: int, player_hp_max: int, realm_id: int,
-                        rng: random.Random) -> dict[str, Any]:
+                        rng: random.Random, corpse_rescue: bool = False) -> dict[str, Any]:
     """同一乱数串行驱动 BOSS2 单场升华、回复、救援及强敌回合递减。"""
     roll = rng.random()
     progress = original_dark_aftermath(state, damage, stage, rng, roll=roll)
     recovery = original_dark_death_events(state, stage, won, player_hp,
                                           player_hp_max, realm_id, rng, roll=roll)
+    if corpse_rescue and not won and int(player_hp) <= 0:
+        recovery["hp"] = max(1, int(max(1, int(player_hp_max)) * 0.18))
     bosses = state.get("bosses") if isinstance(state.get("bosses"), list) else []
     active_index = max(0, min(len(bosses) - 1, int(stage))) if bosses else -1
     if active_index >= 0 and int(recovery.get("boss_damage", 0) or 0) > 0:
@@ -327,6 +470,40 @@ def original_dark_turn(state: dict, stage: int, damage: int, won: bool,
         state["alive"] = False
         state["killed_at"] = time.time()
     return {"roll": roll, "progress": progress, **recovery}
+
+
+def dark_destruction_due(state: Mapping, world_year: int, now: float) -> bool:
+    """BOSS2 first wave after 10 seconds, then one wave per 2,000 world years."""
+    if not state.get("alive"):
+        return False
+    destruction = state.get("destruction") if isinstance(state.get("destruction"), Mapping) else {}
+    if now < float(destruction.get("next_check_at", 0) or 0):
+        return False
+    return int(world_year) >= int(destruction.get("next_world_year", 0) or 0)
+
+
+def dark_destruction_targets(state: dict, destroyed: Mapping, world_year: int,
+                             now: float, rng: random.Random) -> list[str]:
+    """Apply one original BOSS2 destruction strike after 5,000 idle world years."""
+    destruction = state.setdefault("destruction", {})
+    protected = destruction.get("protected_planes") if isinstance(destruction.get("protected_planes"), Mapping) else {}
+    counts = destruction.setdefault("damage_counts", {})
+    strike = None
+    for data_name, display_name, required in DARK_DESTRUCTION_TARGETS:
+        if data_name in destroyed or display_name in protected or data_name in protected:
+            continue
+        hit = min(required, max(0, int(counts.get(display_name, 0) or 0)) + 1)
+        counts[display_name] = hit
+        strike = {"name": display_name, "data_name": data_name,
+                  "hit": hit, "hits_to_destroy": required,
+                  "fully_destroyed": hit >= required}
+        break
+    destruction["last_event_world_year"] = int(world_year)
+    destruction["rounds"] = int(destruction.get("rounds", 0) or 0) + 1
+    destruction["next_check_at"] = float(now) + 30
+    destruction["next_world_year"] = int(world_year) + 5000
+    state["destruction"] = destruction
+    return [strike] if strike else []
 
 
 def original_dark_death_events(state: dict, stage: int, won: bool, player_hp: int,
@@ -356,13 +533,23 @@ def original_dark_death_events(state: dict, stage: int, won: bool, player_hp: in
     return {"exp": exp, "xueqi": exp, "hp": hp, "boss_damage": assist}
 
 
-# The pinned original's black-revolt item JSON is absent from the snapshot. Keep its
-# source-defined rank counts, and use a deliberately narrow port-designed pool from
-# existing ordinary inventory data until the original table is available.
 DARK_RANK_ITEM_COUNTS = (5, 4, 3, 2, 1)  # top 1, 2, 3, 4-5, 6-10
 DARK_KILLER_ITEM_COUNT = 2
-PORT_DESIGNED_DARK_ITEM_RARITIES = frozenset((5, 6))
-PORT_DESIGNED_DARK_ITEM_CLASSES = frozenset(("丹药", "道具", "材料", "草药"))
+
+
+def original_item_is_permanently_nontradeable(item: Mapping[str, Any]) -> bool:
+    """原版 multiplySuiyunLoot 对绑定/唯一产物不增加额外掉落倍率。"""
+    name = str(item.get("name") or "")
+    try:
+        nontradeable = float(item.get("不可交易") or 0) > 0
+        unique = float(item.get("全服唯一") or 0) > 0
+    except (TypeError, ValueError, OverflowError):
+        nontradeable = unique = False
+    return (name in {"无上天阙枝", "岁云的残念", "岁云残念"}
+            or bool(item.get("全时间线唯一")) or item.get("不可交易") is True
+            or nontradeable or item.get("全服唯一") is True or unique
+            or bool(item.get("大道至宝本体")) or item.get("品阶") == "先天至宝"
+            or (item.get("type") == "帝兵" and bool(item.get("author_name"))))
 
 
 def dark_rank_item_count(rank: int) -> int:
@@ -374,40 +561,22 @@ def dark_rank_item_count(rank: int) -> int:
     return DARK_RANK_ITEM_COUNTS[3] if rank <= 5 else DARK_RANK_ITEM_COUNTS[4]
 
 
-def port_dark_item_pool(items) -> list[dict[str, Any]]:
-    """Use existing rarity 5-6 consumables/materials; do not invent item names."""
-    pool = []
-    seen = set()
-    for item in items or ():
-        if not isinstance(item, Mapping) or item.get("class") not in PORT_DESIGNED_DARK_ITEM_CLASSES:
-            continue
-        name = str(item.get("name") or "").strip()
-        if not name or name in seen or item.get("不可交易") is True:
-            continue
-        try:
-            rarity = int(float(item.get("稀有度") or 1))
-        except (TypeError, ValueError):
-            continue
-        if rarity not in PORT_DESIGNED_DARK_ITEM_RARITIES:
-            continue
-        seen.add(name)
-        pool.append({"name": name, "class": str(item.get("class") or "道具"), "amount": 1})
-    return pool
+def draw_original_dark_items(items, count: int, rng) -> list[dict[str, Any]]:
+    """原版 BOSS2 从专属表无放回抽行，行内「数量」是实际发放数量。"""
+    pool = [item for item in (items or ())
+            if isinstance(item, Mapping) and item.get("name") and item.get("class")
+            and int(item.get("数量", 0) or 0) > 0]
+    return [dict(item) for item in rng.sample(pool, min(len(pool), max(0, int(count))))]
 
 
-def draw_port_dark_items(pool, count: int, rng) -> dict[str, int]:
-    """One existing item per slot; the original pool's content/quantities are unavailable."""
-    candidates = list(pool or ())
-    if not candidates:
-        return {}
-    rewards: dict[str, int] = {}
-    for _ in range(max(0, int(count))):
-        item = rng.choice(candidates)
-        name = str(item.get("name") or "").strip()
-        amount = max(1, int(item.get("amount", 1) or 1))
-        if name:
-            rewards[name] = rewards.get(name, 0) + amount
-    return rewards
+def touch_dark_battle(state: dict, world_year: int, now: float) -> None:
+    """每次帝战刷新无人迎战计时，之后需再闲置 5,000 世界年才触发毁灭。"""
+    destruction = state.setdefault("destruction", {})
+    year = max(0, int(world_year))
+    destruction["last_battle_world_year"] = year
+    destruction["next_world_year"] = year + 5_000
+    destruction["next_check_at"] = min(
+        float(destruction.get("next_check_at", now) or now), float(now))
 
 
 def original_dark_rewards(reward: int, ledger: Mapping[str, tuple[str, int]],

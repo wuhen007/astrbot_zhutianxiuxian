@@ -113,6 +113,54 @@ class BreakthroughParityTests(unittest.TestCase):
         self.assertEqual(settled.exp, 600)
         self.assertNotIn("cultivate_minutes", settled.ext)
 
+    def test_original_sect_seal_decree_and_lian_shen_modifiers_apply_in_order_once(self):
+        from core import items
+
+        doc = PlayerDoc(uid="seal-decree", state="闭关中", state_start=100,
+                        exp=100, stones=88, ext={"xueqi": 10})
+        ok, _, pill_doc, _ = items.use_item(
+            doc, {"name": "仙品炼神丹", "class": "丹药", "type": "炼神", "lianshen": 0.3},
+            1, 1000)
+        self.assertTrue(ok)
+        ok, message, settled, deltas = cultivate.end_cultivate_with_treasures(
+            pill_doc, 100 + 60 * 60, 20, 7200, {},
+            extra_cultivation_multiplier=2, decree_active=True)
+
+        self.assertTrue(ok)
+        self.assertEqual(settled.exp, 100)
+        # 60m × 20 × sect seal × decree 1.5 = 3600; pill turns 30% into blood,
+        # and the decree adds 35% of the same final yield once.
+        self.assertEqual(settled.ext["xueqi"], 10 + 1080 + 1260)
+        self.assertIn("血气增进 1080", message)
+        self.assertEqual(deltas, {})
+
+    def test_bodhi_tree_current_local_yield_does_not_change_the_original_modifier_wiring(self):
+        doc = PlayerDoc(uid="bodhi", state="闭关中", state_start=100,
+                        ext={"xtzb": {"current": "菩提祖树", "owned": ["菩提祖树"]}})
+        doc.ext["cultivate_time_multiplier"] = 1.0
+        ok, _, result = cultivate.end_cultivate(doc, 100 + 60 * 60, 10, 7200)
+        self.assertTrue(ok)
+        # Explicit local ×3 balance conversion is preserved, not silently reset to upstream ×126.
+        self.assertEqual(result.exp, 60 * 10 * 3)
+
+    def test_seclusion_heals_two_percent_max_hp_per_settled_minute(self):
+        # 原版 biguan_jiesuan：上限×2%×60 分钟 = 1200，按上限封顶只回 900。
+        doc = PlayerDoc(uid="biguan-heal", state="闭关中", state_start=100,
+                        ext={"hp": 100, "hp_max": 1000})
+        ok, message, settled = cultivate.end_cultivate(doc, 100 + 60 * 60, 10, 7200)
+        self.assertTrue(ok)
+        self.assertEqual(settled.ext["hp"], 1000)
+        self.assertIn("气血回复 900", message)
+        self.assertEqual(doc.ext["hp"], 100)
+
+    def test_seclusion_does_not_heal_when_already_full(self):
+        doc = PlayerDoc(uid="biguan-full", state="闭关中", state_start=100,
+                        ext={"hp": 1000, "hp_max": 1000})
+        ok, message, settled = cultivate.end_cultivate(doc, 100 + 60 * 60, 10, 7200)
+        self.assertTrue(ok)
+        self.assertEqual(settled.ext["hp"], 1000)
+        self.assertNotIn("气血回复", message)
+
     def test_east_emperor_bell_shortens_work_and_credits_elapsed_work_minutes(self):
         doc = PlayerDoc(uid="clock-work", ext={
             "xtzb": {"current": "东皇钟", "owned": ["东皇钟"]}})

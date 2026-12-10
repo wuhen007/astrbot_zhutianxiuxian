@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
+from datetime import date
 import time
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 DEFAULT_REALM_TABLE = "Level/练气境界"
 
@@ -24,6 +27,87 @@ class PlayerDoc(BaseModel):
     state_start: float = 0.0
     created_at: float = Field(default_factory=time.time)
     ext: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def migrate_legacy_proficiency(self) -> "PlayerDoc":
+        merge_legacy_proficiency(self.ext)
+        return self
+
+
+def _proficiency_values(raw: Any, *, cap: int | None = None) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        return {}
+    values: dict[str, int] = {}
+    for raw_name, raw_value in raw.items():
+        name = str(raw_name).strip()
+        if not name:
+            continue
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(value):
+            continue
+        amount = max(0, math.floor(value))
+        values[name] = min(amount, cap) if cap is not None else amount
+    return values
+
+
+def _daily_state(raw: Any, *, legacy: bool) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    day = str(raw.get("日期" if legacy else "date") or "").strip()
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return None
+    gains = raw.get("收益" if legacy else "gains")
+    if not isinstance(gains, Mapping):
+        return None
+    return {"date": day, "gains": _proficiency_values(gains, cap=20)}
+
+
+def merge_legacy_proficiency(ext: dict[str, Any]) -> None:
+    """Merge original proficiency into missing Python keys without replacing Python progress."""
+    legacy = ext.get("legacy_source")
+    if not isinstance(legacy, Mapping):
+        return
+
+    old_prof = _proficiency_values(legacy.get("功法熟练度"), cap=1000)
+    current_prof = ext.get("prof")
+    if old_prof:
+        current_prof = dict(current_prof) if isinstance(current_prof, Mapping) else {}
+        for name, value in old_prof.items():
+            current_prof.setdefault(name, value)
+        ext["prof"] = current_prof
+
+    old_daily = _daily_state(legacy.get("功法熟练度每日"), legacy=True)
+    if old_daily is None:
+        return
+    raw_current_daily = ext.get("prof_daily")
+    if raw_current_daily is None:
+        ext["prof_daily"] = old_daily
+        return
+    current_daily = _daily_state(raw_current_daily, legacy=False)
+    if current_daily is None:
+        return
+    if current_daily["date"] == old_daily["date"]:
+        raw_gains = raw_current_daily.get("gains")
+        merged = dict(raw_gains)
+        for name, value in old_daily["gains"].items():
+            existing = merged.get(name)
+            try:
+                existing_number = float(existing) if existing is not None else None
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if existing_number is None or not math.isfinite(existing_number):
+                merged[name] = value
+            else:
+                merged[name] = max(existing_number, value)
+        ext["prof_daily"] = {**raw_current_daily, "gains": merged}
+    elif old_daily["date"] > current_daily["date"]:
+        # ISO date keys sort chronologically; the newer day's allowance is authoritative.
+        ext["prof_daily"] = old_daily
 
 
 def create_player(uid: str, name: str, level_table: list[dict]) -> PlayerDoc:

@@ -143,6 +143,8 @@ def state_of(doc: Any) -> dict[str, Any]:
         "active": False, "q": 0, "r": 0, "era_acc": 0, "sources": 0,
         "victories": 0, "quasi_defeated": 0,
         "sectors": {}, "enemy": None, "pending": [],
+        # 原版 session 字段（星图横渡/探索在本移植写入真世界会话态）
+        "mind_remainder": 0, "mind_tier": "", "pressure": 0,
     }
     if isinstance(raw, Mapping):
         st.update({k: v for k, v in raw.items() if k in st})

@@ -206,16 +206,13 @@ def _basic_fishing_rewards(doc: Any, rng: random.Random,
     root = ext.get("linggen") if isinstance(ext.get("linggen"), Mapping) else {}
     legacy_root = legacy.get("灵根") if isinstance(legacy.get("灵根"), Mapping) else {}
     root_type = str(root.get("type") or legacy_root.get("type") or "")
-    try:
-        luck = min(1.0, max(0.0, float(ext.get("luck", 0) or 0)
-                              + float(legacy.get("幸运", 0) or 0)))
-    except (TypeError, ValueError, OverflowError):
-        luck = 0.0
+    from . import pet
     suiyun_effects = suiyun.effects(doc)
     suiyun_madoka = bool(suiyun_effects.get("madoka"))
     branch_roll = rng.random()  # Original draws the basic sea-pool roll first.
     luck_roll = rng.random()
-    lucky = root_type == "圆环之理" or bool(suiyun_effects.get("luck")) or luck_roll < luck
+    lucky = (root_type == "圆环之理" or bool(suiyun_effects.get("luck"))
+             or luck_roll < pet.luck_chance(doc))
     if root_type == "圆环之理" or suiyun_madoka:
         base = 1 if suiyun_madoka else 5
     elif lucky:

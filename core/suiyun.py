@@ -71,6 +71,7 @@ HOUR = 3600
 DAY = 24 * HOUR
 SEEK_CD = HOUR
 SEEK_CHANCE = 0.03
+DUNGEON_REMNANT_CHANCE = 0.00001
 CULTIVATE_CD = DAY
 REFINE_CD = DAY
 POWER_HOUR = 0.5           # 第 4 阶起每现实小时基础岁云之力（× 小世界流速档）
@@ -163,6 +164,21 @@ def set_state(doc: Any, st: Mapping[str, Any]) -> None:
 def stage_of(doc: Any) -> int:
     st = state_of(doc)
     return max(0, min(5, int(st.get("stage", 1) or 1))) if st else 0
+
+
+def has_moon_palace_authority(doc: Any) -> bool:
+    """Whether the equipped Suiyun branch has all nine source seals unlocked."""
+    ext = getattr(doc, "ext", {}) or {}
+    equipment = ext.get("equipment") if isinstance(ext, Mapping) else None
+    slot = equipment.get("至宝") if isinstance(equipment, Mapping) else None
+    equipped_name = str(slot.get("name") or "") if isinstance(slot, Mapping) else str(slot or "")
+    st = state_of(doc)
+    return bool(
+        equipped_name == TREASURE
+        and st
+        and stage_of(doc) >= 5
+        and all(name in (st.get("seals") or {}) for name, *_ in SEALS)
+    )
 
 
 def stage_name(doc: Any) -> str:
@@ -305,7 +321,8 @@ def combat(doc: Any, now: float | None = None) -> dict[str, float]:
         "dealt": dealt,
         "taken": max(0.15, taken),
         "shield": 0.05 * max(1, stage),
-        "revives": 3 if stage >= 3 else 0,
+        "revives": 3 if stage > 0 or blessing else 0,
+        "revive_eligible": bool(stage > 0 or blessing),
         "speed": 200.0,
         "stage": float(stage),
     }
@@ -351,6 +368,18 @@ def seek(doc: Any, inv: Mapping[str, int], now: float, rng: random.Random,
         return _no("你于往世星海打捞一整刻，只见碎月浮沉，未遇那道残念（3% 几率，1 小时后可再试）。")
     return _ok(f"星海翻涌，一缕不肯散去的意志落入纳戒——【{REMNANT}】×1。\n"
                f"发「#消耗{REMNANT}」承接月华之体。", {REMNANT: 1})
+
+
+def roll_dungeon_remnant(doc: Any, place: str, inventory: Mapping[str, int],
+                         registry: dict[str, Any], rng: random.Random
+                         ) -> tuple[dict[str, int], str]:
+    """Roll the unique remnant encounter on a Star-Sea clear."""
+    if place != "往世星海" or stage_of(doc) > 0 or inventory.get(REMNANT, 0) > 0:
+        return {}, ""
+    if registry.get("remnant") or rng.random() >= DUNGEON_REMNANT_CHANCE:
+        return {}, ""
+    registry["remnant"] = str(doc.uid)
+    return {REMNANT: 1}, f"往世星海深处，一缕【{REMNANT}】落入纳戒。使用后可开启月华之体。"
 
 
 def activate(doc: Any, inv: Mapping[str, int], now: float,

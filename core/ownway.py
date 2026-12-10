@@ -33,7 +33,8 @@ from __future__ import annotations
 
 import random
 import time
-from typing import Any, Mapping
+from collections.abc import Mapping, MutableMapping
+from typing import Any
 
 from .wallet import authority as _authority, pay_exp_xq as _pay_exp_xq, pay_potential as _pay_potential, set_xueqi as _set_xueqi, xueqi as _xueqi
 from .player import PlayerDoc
@@ -57,11 +58,274 @@ STAGES: tuple[tuple[str, int, int, int], ...] = (
     ("仙帝·道源唯一", 431, 499, 128),
 )
 JIDAO_STAGE = ("祭道·祭尽诸我", 500, 500, 256)
+DYNAMIC_BATTLE_SKILL_KEY = "battle_skill_registry"
 
 
 def _defaults() -> dict[str, Any]:
     return {"type": "", "name": "", "seg": 0, "sutra": "", "jidao": False,
             "unique": False, "created_at": 0.0}
+
+
+def skill_list_type(way_type: str) -> int:
+    """Match model/ownWaySkill.js: defense=2, revival ways=3, other=1."""
+    if way_type == "护体":
+        return 2
+    if way_type in {"涅槃", "轮回"}:
+        return 3
+    return 1
+
+
+def create_own_way_skill(way_type: str, name: str, creator: str,
+                         uid: str = "", now: float | None = None) -> dict[str, Any] | None:
+    """Original base skill records from apps/User/daofa.js create*Skill."""
+    now = time.time() if now is None else float(now)
+    created = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    common = {"name": name, "class": "功法", "pr": 0.05, "cnt": -1,
+              "稀有度": 2, "创造者": creator, "创造者ID": str(uid), "创造时间": created}
+    if way_type == "攻伐":
+        return {**common, "beilv": 1, "other": 0,
+                "msg1": f"{creator}施展自身开创的【{name}】，",
+                "msg2": f"被{name}的无上威能重创！", "效果类型": "攻伐"}
+    if way_type == "护体":
+        return {**common, "beilv": -0.1, "other": 0,
+                "msg1": f"{creator}施展【{name}】，周身浮现大道符文！",
+                "msg2": f"的攻击被{name}的无上护体真法化解！",
+                "效果类型": "护体", "反弹伤害": 0.1, "优先级": 3}
+    if way_type == "涅槃":
+        return {**common, "msg1": f"{creator}施展【{name}】，大道本源护体！",
+                "msg2": "从死亡边缘涅槃归来，恢复部分状态！", "效果类型": "涅槃",
+                "复活技能": 1, "恢复比例": 0.5, "免控": 1,
+                "攻击加成": 0, "防御加成": 0, "生命加成": 0}
+    if way_type == "时空":
+        return {**common, "beilv": 1, "other": 0,
+                "msg1": f"展开【{name}】，时空长河在脚下倒卷！",
+                "msg2": "被时空乱流拖慢，攻势出现断层！", "效果类型": "时空",
+                "拉条": 100, "推条": 80, "速度加成": 0.05}
+    if way_type == "轮回":
+        return {**common, "msg1": f"催动【{name}】，轮回门在身后缓缓开启！",
+                "msg2": "真灵坠入轮回又归来，重燃生机！", "效果类型": "轮回",
+                "复活技能": 1, "恢复比例": 0.2, "免控": 1,
+                "免控类型": ["轮回隔世"], "攻击加成": 0.15,
+                "防御加成": 0.15, "生命加成": 0, "轮回印": 1}
+    if way_type == "因果":
+        return {**common, "beilv": 1.1, "other": 0,
+                "msg1": f"拨动【{name}】，因果丝线缠上对手命数！",
+                "msg2": "承受因果反噬，伤势将在未来回响！", "效果类型": "因果",
+                "负面效果": True, "负面回合": 2, "负面类型": "因果反噬", "因果印记": 1}
+    if way_type == "封禁":
+        return {**common, "beilv": 0.8, "other": 0,
+                "msg1": f"结出【{name}】，万道锁链封住虚空！",
+                "msg2": "周身法则被封，暂时无法行动！", "效果类型": "封禁",
+                "控制": 1, "推条": 120}
+    return None
+
+
+def dynamic_battle_skill_rows(world: Mapping[str, Any] | None,
+                              list_type: int | None = None) -> list[dict[str, Any]]:
+    rows = world.get(DYNAMIC_BATTLE_SKILL_KEY) if isinstance(world, Mapping) else None
+    if not isinstance(rows, list):
+        return []
+    result = []
+    for entry in rows:
+        if not isinstance(entry, Mapping):
+            continue
+        skill = entry.get("skill")
+        try:
+            kind = int(entry.get("list_type", 0))
+        except (TypeError, ValueError):
+            continue
+        if (kind not in (1, 2, 3) or (list_type is not None and kind != list_type)
+                or not isinstance(skill, Mapping) or not str(skill.get("name") or "").strip()):
+            continue
+        result.append({"list_type": kind, "skill": dict(skill)})
+    return result
+
+
+def dynamic_battle_skill_index(world: Mapping[str, Any] | None,
+                               list_type: int | None = None) -> dict[str, dict[str, Any]]:
+    result: dict[str, dict[str, Any]] = {}
+    for entry in dynamic_battle_skill_rows(world, list_type):
+        skill = entry["skill"]
+        result[str(skill["name"])] = skill
+    return result
+
+
+def merge_dynamic_battle_skills(world: dict[str, Any], imported: Any) -> int:
+    current = dynamic_battle_skill_rows(world)
+    keys = {(row["list_type"], str(row["skill"].get("name") or "")) for row in current}
+    added = 0
+    for entry in imported if isinstance(imported, list) else []:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("skill"), Mapping):
+            continue
+        try:
+            kind = int(entry.get("list_type", 0))
+        except (TypeError, ValueError):
+            continue
+        skill = dict(entry["skill"])
+        name = str(skill.get("name") or "").strip()
+        key = (kind, name)
+        if kind not in (1, 2, 3) or not name or key in keys:
+            continue
+        current.append({"list_type": kind, "skill": skill})
+        keys.add(key)
+        added += 1
+    world[DYNAMIC_BATTLE_SKILL_KEY] = current
+    return added
+
+
+def register_dynamic_battle_skill(world: dict[str, Any], skill: Mapping[str, Any],
+                                  list_type: int, *, replace_owner: str = "") -> bool:
+    name = str(skill.get("name") or "").strip()
+    if list_type not in (1, 2, 3) or not name or skill.get("class") != "功法":
+        return False
+    rows = dynamic_battle_skill_rows(world)
+    for index, row in enumerate(rows):
+        current = row["skill"]
+        if row["list_type"] != list_type or str(current.get("name")) != name:
+            continue
+        owner = str(current.get("创造者ID") or "")
+        if not replace_owner or owner != replace_owner:
+            return False
+        if dict(current) == dict(skill):
+            return False
+        rows[index] = {"list_type": list_type, "skill": dict(skill)}
+        world[DYNAMIC_BATTLE_SKILL_KEY] = rows
+        return True
+    rows.append({"list_type": list_type, "skill": dict(skill)})
+    world[DYNAMIC_BATTLE_SKILL_KEY] = rows
+    return True
+
+
+def add_authored_battle_skill(doc: Any, world: dict[str, Any],
+                              now: float | None = None) -> bool:
+    skill = skill_definition(doc, now, world)
+    if not skill:
+        return False
+    st = state_of(doc)
+    changed = st.get("skill") != skill
+    st["skill"] = dict(skill)
+    save(doc, st)
+    return register_dynamic_battle_skill(
+        world, skill, skill_list_type(str(state_of(doc).get("type") or "")),
+        replace_owner=str(getattr(doc, "uid", ""))) or changed
+
+
+def authored_own_way_definition(doc: Any, now: float | None = None,
+                                world: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    st = state_of(doc)
+    name = str(st.get("name") or "").strip()
+    if not name:
+        return None
+    skill = skill_definition(doc, now, world)
+    if not skill:
+        return None
+    created = float(st.get("created_at", 0) or 0)
+    created_ms = int(created * 1000) if created < 1_000_000_000_000 else int(created)
+    if not created_ms:
+        created_ms = int((time.time() if now is None else float(now)) * 1000)
+    return {
+        "id": created_ms, "name": name, "class": "功法", "type": "道与法",
+        "修炼加成": 5, "出售价": 180_000_000,
+        "创造者": str(getattr(doc, "name", "") or getattr(doc, "uid", "")),
+        "创造者ID": str(getattr(doc, "uid", "")),
+        "创造时间": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created_ms / 1000)),
+        "关联技能": name,
+    }
+
+
+def skill_definition(doc: Any, now: float | None = None,
+                     world: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    st = state_of(doc)
+    name = str(st.get("name") or "").strip()
+    way_type = str(st.get("type") or "").strip()
+    if not name or way_type not in TYPES:
+        return None
+    skill = st.get("skill")
+    if isinstance(skill, Mapping) and str(skill.get("name") or "") == name:
+        return dict(skill)
+    existing = dynamic_battle_skill_index(world, skill_list_type(way_type)).get(name)
+    if isinstance(existing, Mapping) and str(existing.get("创造者ID") or "") == str(doc.uid):
+        return dict(existing)
+    legacy = getattr(doc, "ext", {}).get("legacy_source")
+    player = legacy.get("player") if isinstance(legacy, Mapping) else None
+    if not isinstance(player, Mapping):
+        player = legacy
+    if isinstance(player, Mapping):
+        legacy_skill = player.get("自身之道技能")
+        if isinstance(legacy_skill, Mapping) and str(legacy_skill.get("name") or "") == name:
+            return dict(legacy_skill)
+    return create_own_way_skill(way_type, name, str(getattr(doc, "name", "") or doc.uid),
+                                str(doc.uid), now)
+
+
+def _advance_skill(skill: dict[str, Any], way_type: str, cultivation_count: int,
+                   rng: Any) -> None:
+    """Apply original createOwnWaySkill training deltas to one successful step."""
+    pr = float(skill.get("pr", 0.05) or 0.05)
+    beilv = float(skill.get("beilv", 1) if skill.get("beilv") is not None else 1)
+    if way_type == "攻伐":
+        skill["pr"] = min(0.85, pr + 0.005)
+        skill["beilv"] = beilv + 0.1
+        if rng.random() < 0.05:
+            key = rng.choice(("不可防御", "不可复活", "控制"))
+            skill[key] = 1 if not skill.get(key) else float(skill[key]) + 0.1
+    elif way_type == "护体":
+        skill["pr"] = min(0.85, pr + 0.005)
+        skill["beilv"] = max(-0.95, beilv - 0.01)
+        if rng.random() < 0.05:
+            skill["反弹伤害"] = min(0.5, float(skill.get("反弹伤害") or 0.1) + 0.005)
+    elif way_type == "涅槃":
+        skill["pr"] = min(1.0, pr + 0.01)
+        skill["恢复比例"] = min(0.95, float(skill.get("恢复比例") or 0.5) + 0.01)
+        skill["免控"] = min(5, float(skill.get("免控") or 1) + 0.1)
+        for key in ("攻击加成", "防御加成", "生命加成"):
+            skill[key] = min(0.5, float(skill.get(key) or 0) + 0.005)
+    elif way_type == "时空":
+        skill["pr"] = min(0.75, pr + 0.005)
+        skill["beilv"] = beilv + 0.03
+        skill["拉条"] = min(300, int(skill.get("拉条") or 100) + 5)
+        skill["推条"] = min(250, int(skill.get("推条") or 80) + 5)
+        skill["速度加成"] = min(0.3, float(skill.get("速度加成") or 0.05) + 0.002)
+    elif way_type == "轮回":
+        skill["pr"] = min(0.85, pr + 0.005)
+        skill["恢复比例"] = min(0.65, float(skill.get("恢复比例") or 0.2) + 0.005)
+        skill["免控"] = min(5, float(skill.get("免控") or 1) + 0.1)
+        skill["攻击加成"] = min(1, float(skill.get("攻击加成") or 0.15) + 0.01)
+        skill["防御加成"] = min(1, float(skill.get("防御加成") or 0.15) + 0.01)
+    elif way_type == "因果":
+        skill["pr"] = min(0.85, pr + 0.005)
+        skill["beilv"] = beilv + 0.05
+        skill["负面回合"] = min(5, max(1, int(skill.get("负面回合") or 2)))
+        if cultivation_count % 20 == 0:
+            skill["负面回合"] = min(5, skill["负面回合"] + 1)
+    elif way_type == "封禁":
+        skill["pr"] = min(0.7, pr + 0.004)
+        skill["beilv"] = beilv + 0.02
+        skill["推条"] = min(300, int(skill.get("推条") or 120) + 4)
+        skill["控制"] = 1
+
+
+def sync_created_skill(doc: Any, world: dict[str, Any], now: float | None = None,
+                       *, train_count: int = 0, rng: Any = None) -> bool:
+    st = state_of(doc)
+    skill = skill_definition(doc, now, world)
+    if not skill:
+        return False
+    count = int(st.get("cultivation_count", train_count) or 0)
+    rng = rng or random
+    for offset in range(max(0, int(train_count))):
+        _advance_skill(skill, st["type"], count - int(train_count) + offset + 1, rng)
+    realm, _mult = stage_of(st["seg"])
+    skill["自身之道阶段"] = next((index for index, (_stage, low, high, _m) in enumerate(STAGES)
+                                  if low <= st["seg"] <= high), len(STAGES))
+    skill["自身之道境界"] = realm
+    if skill["自身之道阶段"] >= 4:
+        skill["道源根基"] = "无缺帝道"
+    st["skill"] = dict(skill)
+    save(doc, st)
+    register_dynamic_battle_skill(world, skill, skill_list_type(st["type"]),
+                                  replace_owner=str(getattr(doc, "uid", "")))
+    return True
 
 
 def save(doc: Any, st: Mapping[str, Any]) -> None:
@@ -76,6 +340,18 @@ def state_of(doc: Any) -> dict[str, Any]:
     st = _defaults()
     if isinstance(raw, dict):
         st.update(raw)
+    elif isinstance(ext, dict):
+        legacy = ext.get("legacy_source")
+        player = legacy.get("player") if isinstance(legacy, Mapping) else None
+        if not isinstance(player, Mapping):
+            player = legacy
+        if (isinstance(player, Mapping) and player.get("已创自身之道")
+                and player.get("自身之道名称")):
+            count = max(0, int(player.get("修炼次数", 0) or 0))
+            st.update({"type": str(player.get("自身之道类型") or ""),
+                       "name": str(player.get("自身之道名称") or ""),
+                       "seg": count, "cultivation_count": count,
+                       "created_at": float(getattr(doc, "created_at", 0) or 0)})
     st["seg"] = int(st.get("seg", 0) or 0)
     for k in ("jidao", "unique"):
         st[k] = bool(st.get(k))
@@ -134,7 +410,13 @@ def create(doc: PlayerDoc, typ: str, name: str, now: float | None = None,
         ext["potential"] = float(ext.get("potential", 0) or 0) + 200
         return False, err
     st["type"], st["name"], st["created_at"] = typ, name, now
+    st["skill"] = create_own_way_skill(typ, name, str(getattr(doc, "name", "") or doc.uid),
+                                        str(doc.uid), now)
     save(doc, st)
+    learned = list(doc.ext.get("gongfa") or [])
+    if name not in learned:
+        learned.append(name)
+        doc.ext["gongfa"] = learned
     return True, (f"≡≡≡ 大道初开 ≡≡≡\n"
                   f"你以【{typ}】为基，开创自身之道——「{name}」！\n"
                   f"段位 0（道基虚道）｜消耗潜力 200、修为血气各 {CREATE_COST:,}。\n"
@@ -142,6 +424,7 @@ def create(doc: PlayerDoc, typ: str, name: str, now: float | None = None,
 
 
 def cultivate(doc: PlayerDoc, times: int, now: float | None = None,
+              rng: Any = None,
               ) -> tuple[bool, str]:
     now = time.time() if now is None else float(now)
     st = state_of(doc)
@@ -151,6 +434,8 @@ def cultivate(doc: PlayerDoc, times: int, now: float | None = None,
     total = 0
     pot_total = 0
     seg = st["seg"]
+    skill = skill_definition(doc, now)
+    rng = rng or random
     bounds = (10, 50, 120, 200, 280, 350, 430, 499)
     for _ in range(times):
         if seg >= SEG_MAX:
@@ -172,7 +457,16 @@ def cultivate(doc: PlayerDoc, times: int, now: float | None = None,
         seg += 1
         total += 1
         pot_total += c_pot
+        _advance_skill(skill, st["type"], int(st.get("cultivation_count", 0) or 0) + total, rng)
     st["seg"] = seg
+    st["cultivation_count"] = int(st.get("cultivation_count", 0) or 0) + total
+    if skill:
+        skill["自身之道阶段"] = next((index for index, (stage, low, high, _mult) in enumerate(STAGES)
+                                      if low <= seg <= high), len(STAGES))
+        skill["自身之道境界"] = stage_of(seg)[0]
+        if skill["自身之道阶段"] >= 4:
+            skill["道源根基"] = "无缺帝道"
+        st["skill"] = skill
     save(doc, st)
     if total == 0:
         if seg in bounds:
@@ -209,6 +503,15 @@ def breakthrough(doc: PlayerDoc, now: float | None = None) -> tuple[bool, str]:
         ext["potential"] = float(ext.get("potential", 0) or 0) + 50 * nxt_mult
         return False, err
     st["seg"] = nxt_seg
+    skill = skill_definition(doc, now)
+    if skill:
+        skill["pr"] = min(1, float(skill.get("pr", 0.05) or 0.05) + 0.01)
+        skill["自身之道阶段"] = next((index for index, (stage, low, high, _mult) in enumerate(STAGES)
+                                      if low <= nxt_seg <= high), len(STAGES))
+        skill["自身之道境界"] = stage_of(nxt_seg)[0]
+        if skill["自身之道阶段"] >= 4:
+            skill["道源根基"] = "无缺帝道"
+        st["skill"] = skill
     save(doc, st)
     if nxt_seg == SEG_MAX:
         return True, (f"≡≡≡ 己道大圆满 ≡≡≡\n「{st['name']}」第 500 段——"
@@ -224,16 +527,20 @@ def emperor_sutra(doc: PlayerDoc, name: str, now: float | None = None,
                   ) -> tuple[bool, str, dict[str, int]]:
     now = time.time() if now is None else float(now)
     st = state_of(doc)
-    if st.get("sutra"):
-        return False, f"你已著就帝经《{st['sutra']}》——一人一部，万古不刊。", {}
+    existing_sutra = authored_sutra_name(doc) or str(st.get("sutra") or "")
+    if existing_sutra:
+        return False, f"你已著就帝经《{existing_sutra}》——一人一部，万古不刊。", {}
     if _authority(doc) < SUTRA_GATE:
         return False, f"著帝经需权柄 ≥{SUTRA_GATE}（大帝折算），当前 {_authority(doc)}。", {}
     name = (name or "").strip().strip("《》")
-    if not (2 <= len(name) <= 10):
-        return False, "帝经名 2~10 字，例：#创造帝经 岁月剑经。", {}
+    if not (1 <= len(name) <= 10):
+        return False, "帝经名需为 1~10 字，例：#创造帝经 岁月剑经。", {}
+    if name in set((getattr(doc, "ext", {}) or {}).get("gongfa") or []):
+        return False, f"你已掌握【{name}】，无需再创。", {}
     if _pay_exp_xq(doc, SUTRA_COST):
         return False, f"著经需修为 {SUTRA_COST:,}（原 10 亿 ÷1000）。", {}
     st["sutra"] = name
+    st["sutra_created_at"] = int(now * 1000)
     save(doc, st)
     learned = list((getattr(doc, "ext", {}) or {}).get("gongfa") or [])
     if name not in learned:
@@ -243,6 +550,66 @@ def emperor_sutra(doc: PlayerDoc, name: str, now: float | None = None,
             ext["gongfa"] = learned
     return True, (f"【创造帝经】以己道为骨、万古为墨——《{name}》成！\n"
                   f"已录入你的功法谱（帝经 · 修炼加成 5）｜消耗修为 {SUTRA_COST:,}。"), {}
+
+
+def emperor_sutra_definition(doc: PlayerDoc, now: float | None = None) -> dict[str, Any] | None:
+    """Source-compatible global row for a sutra already committed to the player."""
+    st = state_of(doc)
+    legacy = doc.ext.get("legacy_source") if isinstance(doc.ext, Mapping) else {}
+    legacy_player = legacy.get("player") if isinstance(legacy, Mapping) else None
+    if not isinstance(legacy_player, Mapping):
+        legacy_player = legacy
+    name = authored_sutra_name(doc)
+    if not name:
+        return None
+    if isinstance(legacy_player, Mapping):
+        rows = legacy.get("玩家自创帝经") if isinstance(legacy, Mapping) else None
+        if not isinstance(rows, list):
+            rows = legacy_player.get("玩家自创帝经")
+        if not isinstance(rows, list):
+            rows = legacy_player.get("自创帝经列表")
+        if isinstance(rows, list):
+            matching = next((row for row in rows if isinstance(row, Mapping)
+                             and str(row.get("name") or row.get("名称") or "").strip() == name
+                             and row.get("class") == "功法"), None)
+            if matching:
+                return dict(matching)
+    author = (legacy_player.get("name") or legacy_player.get("名号") or doc.name) \
+        if isinstance(legacy_player, Mapping) else doc.name
+    created = st.get("sutra_created_at") or int(float(getattr(doc, "created_at", 0) or 0) * 1000)
+    if not created and now is not None:
+        created = int(float(now) * 1000)
+    return {
+        "id": created, "name": name, "class": "功法", "type": "帝经",
+        "修炼加成": 5, "出售价": 180_000_000,
+        "创造者": str(author or doc.uid), "创造者ID": str(doc.uid),
+        "创造时间": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created / 1000)),
+    }
+
+
+def authored_sutra_name(doc: Any) -> str:
+    """Return the current or preserved source authored sutra name, if any."""
+    st = state_of(doc)
+    if st.get("sutra"):
+        return str(st["sutra"])
+    ext = getattr(doc, "ext", {}) or {}
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    player = legacy.get("player") if isinstance(legacy, Mapping) else None
+    if not isinstance(player, Mapping):
+        player = legacy
+    if isinstance(player, Mapping):
+        name = str(player.get("帝经名称") or player.get("自创帝经") or "").strip()
+        if name:
+            return name
+    rows = legacy.get("玩家自创帝经") if isinstance(legacy, Mapping) else None
+    if not isinstance(rows, list) and isinstance(player, Mapping):
+        rows = player.get("玩家自创帝经")
+    if isinstance(rows, list):
+        row = next((item for item in rows if isinstance(item, Mapping)
+                    and item.get("class") == "功法" and item.get("name")), None)
+        if row:
+            return str(row["name"])
+    return ""
 
 
 # ---------------------------------------------------------------- 祭道

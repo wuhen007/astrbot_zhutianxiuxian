@@ -1,9 +1,9 @@
-"""侠客赏金线 / 江湖传闻（W24-F2）——原版 Occupation.js 悬赏系 +
-UserHome.js 江湖传闻的纯函数移植。
+"""NPC 与玩家托管悬赏 / 江湖传闻（W24-F2）——纯规则接口。
 
 - #悬赏目标：确定性生成 3 名悬赏对象（赏金随权柄），24h 刷新。
 - #刺杀目标 名：需侠客 + 侠客令 ×1；成功获赏金，失败气血归一。
 - #江湖传闻：每日随机 3 条（文案 flavor，无实际效果）。
+- 玩家悬赏：发布者先托管，侠客讨伐后领取；失败时退回发布者。
 - shortcut：赏金榜（全服排行）未搬；刺杀与讨恶共享冷却。
 """
 
@@ -28,6 +28,61 @@ RUMORS = (
     "有人在无尽劫境里遇见了上一世的自己。",
     "某宗门的护山神兽半夜偷偷去隔壁宗门偷菜。",
 )
+
+PLAYER_BOUNTY_MIN = 10_000_000
+
+
+def player_bounty_rows(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    rows = state.get("player_bounties") if isinstance(state.get("player_bounties"), list) else []
+    return [dict(row) for row in rows if isinstance(row, Mapping)
+            and row.get("status", "open") == "open"]
+
+
+def post_player_bounty(doc: PlayerDoc, state: dict[str, Any], target_uid: str,
+                       reward: int, now: float) -> tuple[bool, str]:
+    """托管玩家悬赏；发布者不能悬赏自己，且需满足最低金额。"""
+    target_uid, reward = str(target_uid or ""), int(reward or 0)
+    if not target_uid or target_uid == str(doc.uid):
+        return False, "不能悬赏自己。"
+    if reward < PLAYER_BOUNTY_MIN:
+        return False, f"玩家悬赏至少 {PLAYER_BOUNTY_MIN:,} 灵石。"
+    if reward > int(doc.stones):
+        return False, f"灵石不足：悬赏需 {reward:,}，当前 {int(doc.stones):,}。"
+    rows = state.setdefault("player_bounties", [])
+    if not isinstance(rows, list):
+        rows = state["player_bounties"] = []
+    doc.stones = int(doc.stones) - reward
+    rows.append({"id": f"{int(now * 1000)}-{len(rows) + 1}", "issuer_uid": str(doc.uid),
+                 "issuer_name": str(doc.name or doc.uid[:8]), "target_uid": target_uid,
+                 "target_name": "", "reward": reward, "created_at": float(now), "status": "open"})
+    return True, ""
+
+
+def resolve_player_bounty(state: dict[str, Any], bounty_id: str, hunter_uid: str,
+                          hunter_won: bool) -> tuple[bool, dict[str, Any] | None, str]:
+    """移除已认领悬赏；由 handler 在同一事务中完成发奖或退款。"""
+    rows = state.get("player_bounties") if isinstance(state.get("player_bounties"), list) else []
+    index = next((i for i, row in enumerate(rows)
+                  if isinstance(row, Mapping) and str(row.get("id")) == str(bounty_id)
+                  and row.get("status", "open") == "open"), -1)
+    if index < 0:
+        return False, None, "这份悬赏已被处理或撤下。"
+    row = dict(rows[index])
+    if str(row.get("target_uid")) == str(hunter_uid):
+        return False, None, "不能讨伐自己。"
+    rows.pop(index)
+    return True, row, ("hunter_won" if hunter_won else "refund")
+
+
+def cancel_player_bounty(state: dict[str, Any], bounty_id: str) -> dict[str, Any] | None:
+    """移除参与者档案失联的悬赏，供 handler 原子退款。"""
+    rows = state.get("player_bounties") if isinstance(state.get("player_bounties"), list) else []
+    index = next((i for i, row in enumerate(rows)
+                  if isinstance(row, Mapping) and str(row.get("id")) == str(bounty_id)
+                  and row.get("status", "open") == "open"), -1)
+    if index < 0:
+        return None
+    return dict(rows.pop(index))
 
 
 def bounty_pool(uid: str, day_key: str, auth: int) -> list[dict[str, Any]]:

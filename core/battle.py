@@ -107,7 +107,11 @@ def initial_action_bar(doc: Any) -> int:
     learned = {str(name) for name in (ext.get("gongfa") or legacy.get("学习的功法") or [])}
     if not learned.intersection(("行字秘", "鲲鹏宝术")):
         return 0
-    prof = ext.get("prof") or legacy.get("功法熟练度") or {}
+    prof = ext.get("prof")
+    if not isinstance(prof, dict):
+        prof = legacy.get("功法熟练度")
+    if not isinstance(prof, dict):
+        prof = {}
     if not isinstance(prof, dict):
         return 0
     bar = ACTION_BAR_MAX if any(float(prof.get(name, 0) or 0) >= 1000

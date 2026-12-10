@@ -61,3 +61,28 @@ class ContentStore:
 
     def by_name(self, table: str, name: str) -> dict | None:
         return self.name_index.get(table, {}).get(name)
+
+    def battle_skill_tables(self, dynamic_rows: list[dict] | None = None) -> dict[str, list[dict]]:
+        """Merge source custom skill rows over the bundled base skill tables by name."""
+        sources = {1: "攻击技能", 2: "防御技能", 3: "复活技能"}
+        merged: dict[str, list[dict]] = {}
+        for kind, source in sources.items():
+            base_name = "复活技能" if kind == 3 else source
+            base = self.table(f"item/技能组/{base_name}") or []
+            rows = [dict(row) for row in base if isinstance(row, dict) and row.get("name")]
+            by_name = {row["name"]: index for index, row in enumerate(rows)}
+            for entry in dynamic_rows or []:
+                if not isinstance(entry, dict) or entry.get("list_type") != kind:
+                    continue
+                skill = entry.get("skill")
+                if not isinstance(skill, dict) or not skill.get("name"):
+                    continue
+                if skill["name"] in by_name:
+                    rows[by_name[skill["name"]]] = dict(skill)
+                else:
+                    by_name[skill["name"]] = len(rows)
+                    rows.append(dict(skill))
+            merged[{1: "atk", 2: "def", 3: "revive"}[kind]] = rows
+        merged["heal"] = self.table("item/技能组/治疗技能") or []
+        merged["boost"] = self.table("item/技能组/灵根增幅技能") or []
+        return merged

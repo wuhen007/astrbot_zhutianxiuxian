@@ -203,7 +203,8 @@ def roll_rewards(row: Mapping[str, Any], rng: Any, mult: int = 1) -> dict[str, i
     return out
 
 
-def settle(doc: Any, st: dict, now: float, rng: Any, content: Any = None) -> tuple[bool, str, dict[str, int]]:
+def settle(doc: Any, st: dict, now: float, rng: Any, content: Any = None,
+           *, innate_mult: int = 1) -> tuple[bool, str, dict[str, int]]:
     """结算到期历练：逐次判胜负 → 掉落 → 胜场 / 纪元进度 → 写回执。"""
     act = st.get("action")
     if not isinstance(act, dict):
@@ -213,13 +214,16 @@ def settle(doc: Any, st: dict, now: float, rng: Any, content: Any = None) -> tup
         return False, f"仍在【{act.get('place')}】中，还需 {left // 60} 分 {left % 60} 秒。", {}
     place = str(act.get("place"))
     row = find_place(content, place) or {"name": place}
-    return settle_now(doc, st, place, int(act.get("count") or 1), now, rng, row)
+    return settle_now(doc, st, place, int(act.get("count") or 1), now, rng, row,
+                      innate_mult=innate_mult)
 
 
 def settle_now(doc: Any, st: dict, place: str, count: int, now: float, rng: Any,
-               content_row: Mapping[str, Any] | None = None) -> tuple[bool, str, dict[str, int]]:
+               content_row: Mapping[str, Any] | None = None,
+               *, innate_mult: int = 1) -> tuple[bool, str, dict[str, int]]:
     st["action"] = None
     row = content_row if isinstance(content_row, Mapping) else {"name": place}
+    mult = max(1, int(innate_mult or 1))
     items: dict[str, int] = {}
     lines = [f"--- 上苍之上 · {place} ---"]
     wins = 0
@@ -229,7 +233,7 @@ def settle_now(doc: Any, st: dict, place: str, count: int, now: float, rng: Any,
             lines.append(f"第 {i + 1} 次：败。你在{place}被上苍生灵击退，血量降至 1。")
             break
         wins += 1
-        got = roll_rewards(row, rng)
+        got = roll_rewards(row, rng, mult)
         for name, qty in got.items():
             items[name] = items.get(name, 0) + qty
         st["wins"] = int(st.get("wins") or 0) + 1

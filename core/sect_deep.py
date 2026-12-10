@@ -155,15 +155,19 @@ def holder_of(cal: dict, place: str, me: str) -> str | None:
     return None
 
 
+def grotto_member_power(atk: int, defense: int, hp: int, *, attacking: bool) -> int:
+    """Original grotto contribution, truncated independently for each member."""
+    return int((int(atk) if attacking else int(defense)) + int(hp) * 0.5)
+
+
 # ---- 洞天入驻 / 抢夺（原版 Settled_Blessed_Place） ----
 
-def settle(cal: dict, row: dict, name: str, my_power: int,
-           my_s: dict, holder_power: int, now: float, rng: Any) -> tuple[bool, str]:
+def settle(cal: dict, row: dict, name: str, my_attack_power: int,
+           my_s: dict, holder_defense_power: int, now: float, rng: Any) -> tuple[bool, str]:
     """入驻洞天。无主直接占；有主则按原版战力公式抢夺。
 
-    原版：攻方 = Σ(攻击+血量×0.5) + 建设×100 + 己方大阵/2，
-          守方 = Σ(防御+血量×0.5) + 建设×100 + 对方大阵，双方各 ±10% 随机。
-    本移植 `_sect_power` 聚合的是 atk+defense+hp（不分攻防），故用随机系数代两侧属性拆分。
+    原版：攻守成员战力分别使用攻击/防御 + 血量×0.5，每人先截断；
+    两侧各独立按 25% 几率随机 ±10%，再加建设与护阵。
     返回 (是否易主/入驻成功, 文案)。cal 内的宗门档会被就地修改。
     """
     s = ensure(my_s)
@@ -177,8 +181,8 @@ def settle(cal: dict, row: dict, name: str, my_power: int,
         s["place"], s["build"] = place, 0
         return True, f"入驻成功，「{name}」当前驻地为：{place}。"
     hs = state_of(cal, holder)
-    atk = int(my_power * (0.9 + 0.2 * rng.random()) + s["build"] * 100 + s["array_hp"] / 2)
-    dfn = int(holder_power * (0.9 + 0.2 * rng.random()) + hs["build"] * 100 + hs["array_hp"])
+    atk = _original_grotto_roll(my_attack_power, s["build"], s["array_hp"], True, rng)
+    dfn = _original_grotto_roll(holder_defense_power, hs["build"], hs["array_hp"], False, rng)
     if atk <= dfn:
         return False, (f"「{name}」攻伐「{holder}」驻地 {place}，造成 {atk:,} 攻势，"
                        f"却被 {dfn:,} 的护宗大阵尽数挡回。")
@@ -191,6 +195,16 @@ def settle(cal: dict, row: dict, name: str, my_power: int,
     commit(cal, holder, hs)
     return True, (f"「{name}」以 {atk:,} 攻势破去「{holder}」{dfn:,} 防御，一举夺下 {place}！"
                   f"建设度继承 {old_build}，对方建设度降为 {hs['build']}、大阵尽碎。")
+
+
+def _original_grotto_roll(base: int, build: int, array_hp: int,
+                          attacking: bool, rng: Any) -> float:
+    """Original independent 25% ±10% roll, followed by flat sect structure power."""
+    roll = float(rng.random())
+    adjusted = (int(int(base) * 1.1) if roll > 0.75 else
+                int(int(base) * 0.9) if roll < 0.25 else int(base))
+    return (adjusted + int(build) * 100
+            + (int(array_hp) / 2 if attacking else int(array_hp)))
 
 
 # ---- 灵脉 / 建设 / 大阵 / 维护 / 门槛 ----

@@ -217,6 +217,28 @@ def realm_authority_level(doc: Any) -> int:
     return max(authority_level(doc, track) for track in TRACKS) + 1
 
 
+def realm_authority_path(doc: Any) -> str:
+    """Choose the maintained source's active route for authority loss."""
+    selected = selected_track(doc)
+    if selected:
+        return selected
+    mijing = authority_level(doc, "mijing")
+    xiangu = authority_level(doc, "xiangu")
+    huafen = authority_level(doc, "huafen")
+    if huafen >= max(mijing, xiangu) and level_of(doc, "huafen") > 1:
+        return "huafen"
+    return "xiangu" if xiangu > mijing else "mijing"
+
+
+def lower_authority_route(doc: Any) -> tuple[str, int, int]:
+    """Lower one level on the maintained source's active authority route."""
+    route = realm_authority_path(doc)
+    old = level_of(doc, route)
+    new = max(1, old - 1)
+    set_level(doc, route, new)
+    return route, old, new
+
+
 def level_of(doc: Any, track: str) -> int:
     if track not in SOURCE_KEYS:
         raise ValueError(f"unknown extra cultivation track: {track}")

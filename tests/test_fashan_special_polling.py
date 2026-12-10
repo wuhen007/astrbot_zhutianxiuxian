@@ -1,0 +1,211 @@
+"""法身圣墟/界海/时间长河到期由定时轮询自动结算（shijianchangheTask.js / ShengxuExploreTask / SecretPlaceplusTask）。"""
+
+import ast
+import asyncio
+import random
+import time
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+from core import dungeon, fashan
+from core.player import PlayerDoc
+
+
+class _FakeDB:
+    def __init__(self, docs):
+        self.docs = {str(doc.uid): doc.model_dump() for doc in docs}
+
+    async def all_player_uids(self):
+        return list(self.docs)
+
+    async def get_player(self, uid):
+        return dict(self.docs[str(uid)]) if str(uid) in self.docs else None
+
+
+def _load_settle_due():
+    plugin_main = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(plugin_main.read_text(encoding="utf-8"))
+    wanted = {"_settle_due_dungeon_actions", "_settle_ordinary_addiction",
+              "_settle_dark_suppression"}
+    methods = [node for node in ast.walk(tree)
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and node.name in wanted]
+    module = ast.Module(body=[
+        ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+        *methods,
+    ], type_ignores=[])
+    env = {"PlayerDoc": PlayerDoc, "dungeon": dungeon, "fashan": fashan,
+           "random": random, "time": time,
+           "AsyncExitStack": __import__("contextlib").AsyncExitStack,
+           "logger": __import__("logging").getLogger("test-fashan-poll")}
+    exec(compile(ast.fix_missing_locations(module), "main.py:fashan-poll", "exec"), env)
+    return env["_settle_due_dungeon_actions"]
+
+
+def _doc(uid, action):
+    return PlayerDoc(uid=uid, ext={"fashan": {"owned": True, "state": "行动中",
+                                              "hp": 1000, "hp_max": 1000,
+                                              "action": action}})
+
+
+def _host(docs):
+    specials: list[tuple[str, dict]] = []
+    legacy: list[str] = []
+    pushed: list[tuple[str, str]] = []
+    pushed_groups: list[tuple[str, str, str, str]] = []
+    pushed_users: list[tuple[str, str, str]] = []
+
+    @asynccontextmanager
+    async def _lock(_uid):
+        yield
+
+    async def _settle_special(doc, now, rng, state, action):
+        specials.append((str(doc.uid), dict(action)))
+        return True, "法身特殊行动结算完成"
+
+    async def _settle_legacy(doc, now, rng):
+        legacy.append(str(doc.uid))
+        return True, "legacy", ""
+
+    async def _settle_ordinary(_uid, _now):
+        return False, ""
+
+    async def _settle_dark(_uid, _now):
+        return False
+
+    async def _push(category, text):
+        pushed.append((category, text))
+
+    async def _push_group(platform_id, group_id, category, text):
+        pushed_groups.append((platform_id, group_id, category, text))
+
+    async def _push_user(platform_id, user_id, text):
+        pushed_users.append((platform_id, user_id, text))
+
+    host = SimpleNamespace(
+        db=_FakeDB(docs),
+        _pl_lock=_lock,
+        _settle_fashan_special=_settle_special,
+        _settle_ordinary_addiction=_settle_ordinary,
+        _settle_dark_suppression=_settle_dark,
+        _settle_player_dungeon_action=_settle_legacy,
+        _push_to_subscribers=_push,
+        _push_to_group=_push_group,
+        _push_to_user=_push_user,
+    )
+    host._settle_due_dungeon_actions = _load_settle_due().__get__(host, type(host))
+    return host, specials, legacy, pushed, pushed_groups, pushed_users
+
+
+class FashanSpecialPollingTests(unittest.TestCase):
+    def test_due_shengxu_action_settles_without_manual_claim(self):
+        now = time.time()
+        action = {"kind": "圣墟", "plane": "下界八域", "dungeon": "天皇坟",
+                  "count": 10, "end": now - 5}
+        host, specials, legacy, pushed, _groups, _users = _host([_doc("u1", action)])
+
+        asyncio.run(host._settle_due_dungeon_actions())
+
+        self.assertEqual(specials, [("u1", action)])
+        self.assertEqual(legacy, [])
+        self.assertEqual(pushed, [("game", "法身特殊行动结算完成")])
+
+    def test_due_jiehai_and_river_actions_are_polled(self):
+        now = time.time()
+        for kind in ("界海", "时间长河"):
+            with self.subTest(kind=kind):
+                host, specials, _legacy, _pushed, _groups, _users = _host(
+                    [_doc("u1", {"kind": kind, "plane": "界海", "end": now - 1})])
+                asyncio.run(host._settle_due_dungeon_actions())
+                self.assertEqual(len(specials), 1)
+                self.assertEqual(specials[0][1]["kind"], kind)
+
+    def test_pending_special_action_is_left_alone(self):
+        action = {"kind": "界海", "plane": "界海", "end": time.time() + 600}
+        host, specials, legacy, pushed, _groups, _users = _host([_doc("u1", action)])
+
+        asyncio.run(host._settle_due_dungeon_actions())
+
+        self.assertEqual(specials, [])
+        self.assertEqual(legacy, [])
+        self.assertEqual(pushed, [])
+
+    def test_shangcang_action_is_included_in_due_action_polling(self):
+        action = {"kind": "上苍之上", "plane": "上苍之上", "end": time.time() - 1}
+        host, specials, legacy, _pushed, _groups, _users = _host([_doc("u1", action)])
+
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        poll = source[source.index("    async def _settle_due_dungeon_actions("):
+                      source.index("    async def _settle_ordinary_addiction(")]
+        self.assertIn('("圣墟", "界海", "时间长河", "上苍之上")', poll)
+        self.assertIn("await self._settle_fashan_special(", poll)
+
+    def test_due_special_action_routes_to_originating_group_or_private_user(self):
+        now = time.time()
+        group_action = {"kind": "界海", "plane": "界海", "end": now - 1,
+                        "platform_id": "qq", "group_id": "group-1", "user_id": "u1"}
+        host, _specials, _legacy, pushed, groups, users = _host([_doc("u1", group_action)])
+        asyncio.run(host._settle_due_dungeon_actions())
+        self.assertEqual(groups, [("qq", "group-1", "game", "法身特殊行动结算完成")])
+        self.assertEqual(pushed, [])
+        self.assertEqual(users, [])
+
+        private_action = {"kind": "圣墟", "plane": "下界八域", "end": now - 1,
+                          "platform_id": "qq", "group_id": "", "user_id": "u2"}
+        host, _specials, _legacy, pushed, groups, users = _host([_doc("u2", private_action)])
+        asyncio.run(host._settle_due_dungeon_actions())
+        self.assertEqual(users, [("qq", "u2", "法身特殊行动结算完成")])
+        self.assertEqual(groups, [])
+        self.assertEqual(pushed, [])
+
+    def test_due_legacy_special_action_without_route_keeps_legacy_fallback(self):
+        action = {"kind": "时间长河", "plane": "时间长河", "end": time.time() - 1}
+        host, _specials, _legacy, pushed, groups, users = _host([_doc("u1", action)])
+        asyncio.run(host._settle_due_dungeon_actions())
+        self.assertEqual(pushed, [("game", "法身特殊行动结算完成")])
+        self.assertEqual(groups, [])
+        self.assertEqual(users, [])
+
+    def test_new_special_action_entries_persist_originating_route(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        fashan_run = source[source.index("    async def _fashan_run("):
+                            source.index("    @filter.command(CMD_FASHAN_CREATE)")]
+        self.assertIn('"platform_id": str(event.get_platform_id() or "")', fashan_run)
+        self.assertIn('"group_id": str(event.get_group_id() or "")', fashan_run)
+        self.assertIn('"user_id": str(event.get_sender_id() or "")', fashan_run)
+        jiehai = source[source.index("    async def handle_fashan_jiehai("):
+                        source.index("    @filter.command(CMD_FASHAN_JIEHAI_ADDICT)")]
+        self.assertIn("route_action=True", jiehai)
+        helper = source[source.index("    async def _fashan_run("):
+                         source.index("    async def _innate_dungeon_mult(")]
+        self.assertIn('"platform_id": str(event.get_platform_id() or "")', helper)
+        self.assertIn('"group_id": str(event.get_group_id() or "")', helper)
+        self.assertIn('"user_id": str(event.get_sender_id() or "")', helper)
+
+    def test_due_special_fashan_paths_share_player_transaction_owner_draft(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        poll = source[source.index("    async def _settle_due_dungeon_actions("):
+                      source.index("    async def _settle_ordinary_addiction(")]
+        self.assertIn("async with self._pl_lock(uid):", poll)
+        self.assertIn("await self._settle_fashan_special(", poll)
+
+    def test_time_river_fashan_uses_engine_fighters_and_full_player_loadout(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        marker = "    async def _settle_fashan_special(self,"
+        start = source.index(marker)
+        end = source.index("\n    async def ", start + len(marker))
+        block = source[start:end]
+        block = block[block.index('        from .core.combat import run_team_battle'):]
+        self.assertIn("from .core.combat.engine import Fighter as CombatFighter", block)
+        self.assertIn("return CombatFighter(", block)
+        self.assertIn('"atk": self.content.table("item/技能组/攻击技能")', block)
+        self.assertIn('"def": self.content.table("item/技能组/防御技能")', block)
+        self.assertIn('"heal": self.content.table("item/技能组/治疗技能")', block)
+        self.assertIn('"boost": self.content.table("item/技能组/灵根增幅技能")', block)
+        self.assertIn("river_combat_mod.attack_rows(learned)", block)
+
+
+if __name__ == "__main__":
+    unittest.main()

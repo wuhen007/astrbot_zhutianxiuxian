@@ -31,7 +31,7 @@ class RemainingConsistencyTests(unittest.TestCase):
         buckets, exp = alchemy.craft_pills(
             recipe, 0, random.Random(4), 2, success_bonus=0.5)
         self.assertEqual(sum(buckets.values()), 2)
-        self.assertEqual(exp, 200)
+        self.assertEqual(exp, 20)
 
     def test_luck_bonus_changes_secret_grade_chances(self):
         self.assertEqual(secret.loot_grade((0.5, 0.5, 0.25), SequenceRandom(0.6)), "none")

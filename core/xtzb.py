@@ -9,7 +9,7 @@
 - 全服状态 `resources/data/innate_treasure_state.json`：
   `{owners, equipped, decree, landscapeRealms, eternalMap}`。
 
-移植口径（重要偏离，全部记录在 `Z:/dsh/缺失玩法规划-W8.md`）：
+移植口径（重要偏离，全部记录在对齐路线图）：
 1. **没有「每纪元 N 次」计数器，也没有全服公告代码**（取证范围内）。限量靠毫秒 CD 时间戳
    + 一次性「待用」flag + 记录数组；本移植 CD 改成秒，直接落 `ext["xtzb"]["cd"]`。
 2. **「待用」flag 原版无清理/消费点**，只在战斗钩子里被读。本移植将其实现为
@@ -17,8 +17,8 @@
    是纯读函数，在多处 PvE/PvP 入口被调用，回写会造成整档竞态。
 3. **原版本体靠 24h 全服「择主之争」发放**（冠军本体 / 2、3 名七日投影），
    本移植将竞赛挂到 `realm_event.active[*].contest`；`#至宝择主 <名>` 单人守护灵挑战仍作为直接夺宝入口。
-4. **原版至宝本体固定三维 1 亿 / 全属性 100**，本移植境界基础 8e5~1e10，
-   统一 **÷1000 折算**（`SCALE`），避免前期一件至宝碾压全境。
+4. **普通先天至宝本体固定三维 1 亿 / 全属性 100 / bao +1**；本体固定三维和暴击值采用原版，
+   最终汇总仍受本地统一 `bao ≤ 1.0` cap 约束。
 5. 原版被动散落在 17 个战斗钩子（PVE 无视防御、速度、治疗、修炼倍率…），本移植
    统一收敛成 `combat()` / `yield_mult()` / `guard_mult()` / `time_mult()` 四个出口。
 6. `#图中巡游` 是**目录孤儿**（有 CD key、无 rule 注册、无 handler），本移植不建指令。
@@ -34,24 +34,29 @@ shortcut：
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from collections.abc import Mapping
 from typing import Any, Callable
 
+from . import plane, plane_travel_rules
+
 EXT_KEY = "xtzb"
 WORLD_KEY = "xtzb"
 
-SCALE = 1 / 1000                # 原版 1 亿三维 → 本移植 10 万
-FLAT_ALL = 100_000             # 1e8 × SCALE
-BAO_FLAT = 0.10                # 原版「全属性 100」折算为暴击率
+SCALE = 1.0                    # 普通先天至宝本体属性按原版完整数值
+FLAT_ALL = 100_000_000         # 原版 createInnateTreasure: atk/def/HP = 1 亿
+BAO_FLAT = 1.0                 # 原版先天至宝本体 bao +1；装备层按槽位逐件累计
 PROJECTION_SECONDS = 7 * 86400
 GUARD_WINDOW = 6 * 3600        # 蓄势窗口（原版「待用」无过期，本移植限 6h）
 DECREE_SECONDS = 24 * 3600
 CLAIM_COST = 30                # 择主消耗「先天道痕」
 CLAIM_REALM = 12               # 择主最低境界（realm_index 0-based）
 ETERNAL_COST = {"界核": 9, "宇宙核心": 1, "鸿蒙道火": 90}
-ETERNAL_GESTATION = 9000       # 原版 9000 世界年 → 本移植 9000 点「界痕」
+ETERNAL_GESTATION = 9000       # 原版孕育 9000 世界年
+ETERNAL_MAP_FIXED = 1_000_000_000_000  # 原版大道至宝：最终固定三维 +1 万亿
+ETERNAL_MAP_RATIO = 300.0              # 原版大道至宝：套装层加法 +300
 
 # ── 至宝目录（23 件，原版 INNATE_TREASURE_CATALOG :91-316） ─────────────────
 # combat：加法增量（dealt/taken 为乘区增量，shield/reflect/lifesteal 为比例）
@@ -85,7 +90,7 @@ CATALOG: dict[str, dict[str, Any]] = {
              "yield": {"cultivate": 1.0, "innerworld": 0.30}},
     "虚天舟": {"title": "诸界无碍", "passive": "穿梭缩时 / 免疫截杀",
              "auth": ("邀请登舟", "同意登舟", "虚天舟乘员", "离开虚天舟"),
-             "time": 0.60},
+             "time": 0.60, "flight": True},
     "太初仙刃": {"title": "太初裁道", "passive": "PVE 无视 15% 防御",
              "auth": ("太初一斩",), "combat": {"dealt": 0.15}},
     "无量天尺": {"title": "无量护世", "passive": "每战首次受击 ≤45% 最大生命",
@@ -108,9 +113,9 @@ CATALOG: dict[str, dict[str, Any]] = {
             "auth": ("演化诸天",), "combat": {"shield": 0.20}},
 }
 CATALOG["永恒仙图"] = {
-    "title": "大道至宝", "passive": "三维固定 +1 万亿（折算）｜九宝权能全保留",
+    "title": "大道至宝", "passive": "三维固定各 +1 万亿（最终加算）、套装层加法 +300｜九宝权能全保留",
     "auth": ("永恒古史", "永恒改命"),
-    "combat": {"dealt": 0.50, "shield": 0.10}, "flat_mult": 10,
+    "combat": {},
 }
 NAMES: tuple[str, ...] = tuple(CATALOG)
 CONTESTABLE: tuple[str, ...] = tuple(n for n in NAMES if n not in ("虚天舟", "永恒仙图"))
@@ -139,11 +144,11 @@ FLAGS: dict[str, dict[str, Any]] = {
     "玄黄护道待用": {"treasure": "天地玄黄玲珑塔", "cd": "玄黄护道",
                "guard": 0.70, "note": "渡劫伤害 / 内景地失败率 -30%"},
     "盘古开天待用": {"treasure": "盘古幡", "cd": "开天",
-               "combat": {"dealt": 0.60}, "note": "敌防御归零 + 削血 + 洗劫翻倍"},
+               "opening": "pangu", "note": "敌防御归零 + 削血 + 洗劫翻倍"},
     "诛仙剑阵待用": {"treasure": "诛仙四剑", "cd": "诛仙剑阵",
-               "combat": {"dealt": 0.50, "reflect": 0.20}, "note": "四剑齐鸣，增伤 50% + 反噬 20%"},
+               "opening": "zhuxian", "note": "四剑齐鸣，随机降下专属剑势"},
     "东皇镇世待用": {"treasure": "东皇钟", "cd": "东皇镇世",
-               "combat": {"taken": 0.30}, "note": "镇世三回合，受伤 -30%"},
+               "opening": "donghuang", "note": "普通敌人封禁三回合；首领与道友封禁一回合"},
     "阴阳逆转待用": {"treasure": "太极图", "cd": "阴阳逆转",
                "combat": {"revive": 0.60}, "note": "首次致命伤害转治疗并等量返还"},
     "太初仙刃首击待用": {"treasure": "太初仙刃", "cd": "太初一斩",
@@ -151,7 +156,7 @@ FLAGS: dict[str, dict[str, Any]] = {
     "无量护身待用": {"treasure": "无量天尺", "cd": "无量护身",
                "combat": {"taken": 0.20}, "note": "前三次受击 -20%"},
     "星辰护界待用": {"treasure": "周天星辰旗", "cd": "星辰护界",
-               "combat": {"shield": 0.25}, "note": "己方 25% 最大生命护盾"},
+               "combat": {"team_shield": 0.25, "team_speed_aura": 0.08}, "note": "己方 25% 最大生命护盾 / 队伍速度 +8%"},
     "定海珠演化待用": {"treasure": "定海珠", "cd": "演化诸天",
                 "combat": {"shield": 0.50, "reflect": 0.30}, "note": "50% 护盾 + 30% 反噬"},
     "万道开炉待用": {"treasure": "万道神炉", "cd": "万道开炉",
@@ -195,7 +200,7 @@ def _no(msg: str) -> tuple[bool, str, dict[str, int]]:
 
 # ── 状态读写 ────────────────────────────────────────────────────────────────
 def _defaults() -> dict[str, Any]:
-    return {
+    card = {
         "owned": [],             # 纳戒中的至宝（本体或投影）
         "current": "",           # 执掌中的至宝
         "projection": {},        # 名 -> 投影到期秒
@@ -205,11 +210,18 @@ def _defaults() -> dict[str, Any]:
         "temper": 0,            # 万劫淬神累计次数
         "history": [],          # 永恒改命记录（≤10）
         "ship": [],             # 虚天舟乘员 uid
+        "ship_legacy_migrated": False,
+        "equipment_legacy_migrated": False,
+        "ship_owner": "",        # 当前承载自己的虚天舟船主 uid
+        "ship_invitation": None, # 待确认的 60 秒登舟邀请
+        "ship_passenger": 0,      # 历史乘客临时通行状态兼容
+        "furnace_pending": None,  # 万道开炉丹药倍数 / 下一次炼器加成
         "landscape_invite": [],  # 山河投影受邀 uid
         "decree_borrow": [],     # 已领敕令的 owner stamp
         "potential": 0,         # 造化回春累计仙道潜力
         "inherit": 0,           # 炼妖融合次数
     }
+    return card
 
 
 def ensure(doc: Any) -> dict[str, Any]:
@@ -226,7 +238,51 @@ def ensure(doc: Any) -> dict[str, Any]:
         st["projection"] = {}
     if not isinstance(st.get("owned"), list):
         st["owned"] = []
+    _migrate_legacy_treasure_projection(doc, st)
     return st
+
+
+def _migrate_legacy_treasure_projection(doc: Any, st: dict[str, Any]) -> None:
+    if st.get("equipment_legacy_migrated"):
+        return
+    legacy = doc.ext.get("legacy_source") if isinstance(doc.ext, Mapping) else None
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    name = str(legacy.get("当前先天至宝") or legacy.get("至宝") or "")
+    legacy_expiry = legacy.get("先天至宝失效时间")
+    if legacy_expiry and float(legacy_expiry or 0) <= time.time() * 1000:
+        st["equipment_legacy_migrated"] = True
+        return
+    if name not in CATALOG:
+        st["equipment_legacy_migrated"] = True
+        return
+    equipment = doc.ext.get("equipment")
+    equipment = equipment if isinstance(equipment, dict) else {}
+    slot = equipment.get("至宝")
+    current = _equipment_name(slot)
+    if current == name:
+        st["equipment_legacy_migrated"] = True
+        return
+    if current and not is_innate_item_name(current) and current != f"{name}·七日投影":
+        st["equipment_legacy_migrated"] = True
+        return
+    if name in st.get("projection", {}):
+        equipment["至宝"] = {"name": f"{name}·七日投影", "class": "装备",
+                              "type": "至宝", "品阶": "先天投影",
+                              "先天至宝本体": name, "先天投影截止": st["projection"][name],
+                              "author_name": str(doc.uid), "绑定者": str(doc.uid),
+                              "atk": 0, "def": 0, "HP": 0, "全属性": 0, "bao": 1,
+                              "出售价": 0, "数量": 1, "islockd": 1}
+        st["owned"] = list(dict.fromkeys([*st.get("owned", []), name]))
+        if not st.get("current"):
+            st["current"] = name
+    else:
+        equipment["至宝"] = name
+        if name not in st.get("owned", []):
+            st.setdefault("owned", []).append(name)
+        if not st.get("current"):
+            st["current"] = name
+    doc.ext["equipment"] = equipment
+    st["equipment_legacy_migrated"] = True
 
 
 def save(doc: Any, st: Mapping[str, Any]) -> None:
@@ -241,6 +297,11 @@ def _equipment_name(value: Any) -> str:
 
 def is_innate_item_name(name: Any) -> bool:
     return str(name or "").strip() in CATALOG
+
+
+def equipment_bao_bonus(doc: Any, name: str) -> float:
+    """Retain the legacy helper spelling; slot aggregation belongs to equipment.py."""
+    return float(BAO_FLAT) if current(doc) == str(name) else 0.0
 
 
 def is_innate_item(item: Any) -> bool:
@@ -279,6 +340,19 @@ def clear_equipped_slot(doc: Any, name: str = "") -> str:
             st["current"] = ""
         save(doc, st)
     return old
+
+
+def sync_equipped_world(doc: Any, world: dict[str, Any]) -> None:
+    """Keep the original global owner/sect passive index aligned with this doc's slot."""
+    equipment = doc.ext.get("equipment") if isinstance(doc.ext, Mapping) else {}
+    treasure = _equipment_name((equipment or {}).get("至宝")) if isinstance(equipment, Mapping) else ""
+    equipped = world.setdefault("equipped", {})
+    for key, record in list(equipped.items()):
+        if isinstance(record, Mapping) and str(record.get("uid") or "") == str(doc.uid):
+            equipped.pop(key, None)
+    if treasure in CATALOG:
+        equipped[treasure] = {"uid": str(doc.uid),
+                              "sect": str((getattr(doc, "ext", {}) or {}).get("sect") or "")}
 
 
 def _reconcile_equipment(doc: Any, st: dict[str, Any], now: float,
@@ -350,16 +424,22 @@ def world_of(calamity: Mapping[str, Any] | None) -> dict[str, Any]:
     raw = (calamity or {}).get(WORLD_KEY) if isinstance(calamity, Mapping) else None
     st = dict(raw) if isinstance(raw, Mapping) else {}
     st.setdefault("owners", {})
+    st.setdefault("equipped", {})
     st.setdefault("decree", None)
     st.setdefault("landscapes", [])
     st.setdefault("eternal", None)
     st.setdefault("board", [])
+    st.setdefault("reincarnation_protect", {})
     if not isinstance(st["owners"], dict):
         st["owners"] = {}
+    if not isinstance(st["equipped"], dict):
+        st["equipped"] = {}
     if not isinstance(st["landscapes"], list):
         st["landscapes"] = []
     if not isinstance(st["board"], list):
         st["board"] = []
+    if not isinstance(st["reincarnation_protect"], dict):
+        st["reincarnation_protect"] = {}
     return st
 
 
@@ -400,6 +480,43 @@ def current(doc: Any, now: float | None = None) -> str:
     return str(state_of(doc, now).get("current") or "")
 
 
+def eternal_item_card(doc: Any, name: str) -> dict[str, Any] | None:
+    """Materialize the equipped eternal map from its unique owner record."""
+    if name != "永恒仙图" or name not in state_of(doc).get("owned", []):
+        return None
+    return {
+        "id": 39_000_009, "name": name, "class": "装备", "type": "至宝",
+        "品阶": "大道至宝", "大道至宝本体": True, "永恒仙图本体": True,
+        "author_name": str(doc.uid), "绑定者": str(doc.uid),
+        "固定全属性": ETERNAL_MAP_FIXED, "全属性倍率加成": ETERNAL_MAP_RATIO,
+        "atk": 0, "def": 0, "HP": 0, "bao": 0, "全属性": 0,
+        "pinji": 6, "稀有度": 10, "数量": 1, "islockd": 1,
+        "不可交易": True, "不可出售": True,
+    }
+
+
+def has_equipped(doc: Any, name: str, world: Mapping[str, Any] | None = None,
+                 now: float | None = None) -> bool:
+    st = state_of(doc, now)
+    if st.get("current") == name:
+        return True
+    if name == "永恒仙图":
+        return st.get("current") == name
+    eternal = world.get("eternal") if isinstance(world, Mapping) else None
+    return bool(isinstance(eternal, Mapping) and eternal.get("status") == "formed"
+                and eternal.get("owner") == doc.uid and name in ETERNAL_COMPONENTS)
+
+
+def owner_or_sect_equipped(doc: Any, name: str, world: Mapping[str, Any]) -> bool:
+    record = (world.get("equipped") or {}).get(name)
+    if not isinstance(record, Mapping):
+        return False
+    if str(record.get("uid") or "") == str(doc.uid):
+        return True
+    sect = str(getattr(doc, "ext", {}).get("sect") or "")
+    return bool(sect and sect == str(record.get("sect") or ""))
+
+
 def _eternal_formed(world: Mapping[str, Any]) -> bool:
     e = world.get("eternal")
     return isinstance(e, dict) and e.get("status") == "formed"
@@ -433,10 +550,26 @@ def fmt_cd(seconds: float) -> str:
     return f"{(s + 59) // 60}分"
 
 
+def cleansing_seal_until(doc: Any) -> float:
+    """违禁品清算封禁截止（原版 player.先天权柄.违禁品清算封禁截止，epoch 秒）。"""
+    ext = getattr(doc, "ext", None)
+    authority = ext.get("先天权柄") if isinstance(ext, Mapping) else None
+    if not isinstance(authority, Mapping):
+        return 0.0
+    try:
+        return max(0.0, float(authority.get("违禁品清算封禁截止") or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 def _gate(doc: Any, name: str, world: Mapping[str, Any], now: float,
           cd_key: str = "") -> tuple[bool, str, dict[str, Any]]:
-    """原版 context() 统一网关：玩家 → 持有 → CD。"""
+    """原版 context() 统一网关：清算封禁 → 玩家 → 持有 → CD。"""
     st = state_of(doc, now)
+    sealed_until = cleansing_seal_until(doc)
+    if sealed_until > now:
+        return False, (f"【{name}】的先天权柄正被道天清算封禁，"
+                       f"还需{fmt_cd(sealed_until - now)}才能再次显化。"), st
     if not st.get("current"):
         return False, "尚未执掌任何先天至宝，先 #至宝择主 与 #执掌先天至宝。", st
     if not has(doc, name, now, world):
@@ -515,7 +648,7 @@ def panel(doc: Any, world: Mapping[str, Any], now: float | None = None) -> str:
 def rules_text() -> str:
     return "\n".join([
         "【先天至宝规则】",
-        f"· 共 {len(CATALOG)} 件；本体三维各 +{FLAT_ALL:,}（原版 1 亿 ÷1000 折算），暴击 +{BAO_FLAT:.0%}。",
+        f"· 共 {len(CATALOG)} 件；本体三维各 +{FLAT_ALL:,}、暴击 +{BAO_FLAT:.0%}（逐装备槽累计）。",
         "· 一人同时只执掌 1 件；全服本体唯一（owners 单键），重复择主只能得 7 日投影（属性为 0）。",
         "· 获取：参与「#观摩灵宝」或「#至宝择主」加入位面坐标上的 24 小时公开争夺；冠军得本体、次席与第三名得七日投影。",
         "· 权柄统一网关：执掌校验 → CD（原版毫秒，本移植秒）→ 落库。",
@@ -541,7 +674,7 @@ def help_text() -> str:
         "【玲珑塔/混沌钟】#玄黄护道｜#截断岁月",
         "【六道轮回盘/炼妖壶/崆峒印】#执掌轮回 @人｜#炼妖融合 副宠｜"
         "#人皇敕令 修炼|历练｜#借人皇气运修炼",
-        "【虚天舟】#邀请登舟 @人｜#同意登舟｜#虚天舟乘员｜#离开虚天舟",
+        "【虚天舟】船主 #邀请登舟 @人（60秒确认）｜乘客 #同意登舟 / #离开虚天舟｜#虚天舟乘员",
         "【九宝】#太初一斩(太初斩道)｜#无量护身(无量封界)｜#星辰护界(周天列阵)｜"
         "#造化回春｜#万道开炉｜#菩提悟道(菩提顿悟)｜#因果净照(燃灯解因)｜"
         "#万劫淬神｜#演化诸天",
@@ -552,15 +685,36 @@ def help_text() -> str:
 
 # ── 战斗 / 收益出口（供 equipment.aggregate / loadout / 秘境结算调用） ───────
 def bonus(doc: Any, now: float | None = None) -> tuple[float, float, float, float]:
-    """执掌至宝的固定三维 + 暴击（原版 1 亿 / 全属性 100，÷1000 折算）。"""
+    """先天目录本体固定三维 + 暴击；永恒仙图属性由共用大道至宝出口处理。"""
     st = state_of(doc, now)
     name = st.get("current") or ""
+    if name == "永恒仙图":
+        return 0.0, 0.0, 0.0, 0.0
     if not name or name not in CATALOG:
         return 0.0, 0.0, 0.0, 0.0
     if name in st.get("projection", {}):
-        return 0.0, 0.0, 0.0, 0.0       # 投影属性为 0（原版 createInnateTreasureProjection）
+        return 0.0, 0.0, 0.0, BAO_FLAT
     mult = float(CATALOG[name].get("flat_mult", 1))
     return FLAT_ALL * mult, FLAT_ALL * mult, FLAT_ALL * mult, BAO_FLAT * mult
+
+
+def contributes_bao(doc: Any, item: Any = None) -> bool:
+    """A currently valid native treasure or its live projection contributes BAO."""
+    slot = item
+    if slot is None:
+        equipment = (getattr(doc, "ext", {}) or {}).get("equipment", {})
+        slot = equipment.get("至宝") if isinstance(equipment, Mapping) else None
+    name = _equipment_name(slot)
+    innate_name = ((slot.get("先天至宝本体") if isinstance(slot, Mapping) else None)
+                   or name)
+    if innate_name not in CATALOG:
+        return False
+    state = state_of(doc)
+    if isinstance(slot, Mapping) and slot.get("先天投影截止") is not None:
+        projection = state.get("projection") if isinstance(state.get("projection"), Mapping) else {}
+        return (innate_name in projection
+                and float(projection.get(innate_name, 0) or 0) > time.time())
+    return name == str(state.get("current") or "")
 
 
 def _merge(dst: dict[str, float], src: Mapping[str, Any] | None,
@@ -584,28 +738,81 @@ def combat(doc: Any, now: float | None = None) -> dict[str, Any]:
                              "reflect": 0.0, "lifesteal": 0.0}
     revive = 0.0
     name = st.get("current") or ""
-    if name in CATALOG:
-        _merge(out, CATALOG[name].get("combat"))
-        if CATALOG[name].get("combat", {}).get("taiji"):
+    active_names = ([str(component) for component in st.get("eternal_components", [])
+                     if str(component) in CATALOG] if name == "永恒仙图"
+                    else [name] if name in CATALOG else [])
+    for active_name in active_names:
+        spec = CATALOG.get(active_name) or {}
+        _merge(out, spec.get("combat"))
+        if (spec.get("combat") or {}).get("taiji"):
             if st.get("taiji") == "阴":
                 out["reflect"] += 0.30
             else:
                 out["lifesteal"] += 0.25
+    if "诛仙四剑" in active_names:
+        out["healing_disabled"] = True
+        out["execute_below_hp"] = 0.25
+    if "无量天尺" in active_names:
+        out["first_hit_cap"] = 0.45
+    if "逐日仙辇" in active_names:
+        out["speed_boost"] = 1.10
+    if "六道轮回盘" in active_names:
+        out["enemy_speed_down"] = 0.20
+    if "定海珠" in active_names:
+        out["shield"] = max(out["shield"], 0.20)
+        out["first_control_immunity"] = True
+    if "太极图" in active_names:
+        if st.get("taiji") == "阳":
+            out["lifesteal"] = max(float(out.get("lifesteal", 0) or 0), 0.50)
+        else:
+            out["reflect_chance"] = max(float(out.get("reflect_chance", 0) or 0), 0.30)
+            out["reflect_pct"] = 1.0
+    if "混沌钟" in active_names:
+        out["timed_action_time_mult"] = 0.70
+    elif "东皇钟" in active_names:
+        out["timed_action_time_mult"] = 0.80
+    if "万道神炉" in active_names:
+        out["crafting_time_mult"] = 0.80
+    consumed = False
     for flag, exp in st.get("flags", {}).items():
         if float(exp or 0) <= now or flag not in FLAGS:
             continue
         spec = FLAGS[flag]
         _merge(out, spec.get("combat"))
+        if spec.get("opening"):
+            out["openings"] = list(out.get("openings") or []) + [str(spec["opening"])]
+            consumed = True
+        if flag == "定海珠演化待用":
+            out["openings"] = list(out.get("openings") or []) + ["dinghai"]
+            out["dinghai_active"] = True
+            out["shield"] = max(float(out.get("shield", 0) or 0), 0.50)
+            out["reflect_absorbed"] = 0.80
+            out["dinghai_turns"] = 3
+            consumed = True
+        if flag == "阴阳逆转待用":
+            out["openings"] = list(out.get("openings") or []) + ["taiji_reversal"]
+            revive = max(revive, 0.60)
+            consumed = True
+        if spec.get("combat") and flag != "玄黄护道待用":
+            consumed = True
         rv = (spec.get("combat") or {}).get("revive")
         if rv:
             try:
                 revive = max(revive, float(rv))
             except (TypeError, ValueError):
                 pass
-    # 炼妖融合：仙宠继承能力折算成小幅汲取
-    if int(st.get("inherit", 0) or 0) > 0:
-        out["lifesteal"] += min(0.15, 0.05 * int(st["inherit"]))
-    res: dict[str, Any] = {k: max(0.0, v) for k, v in out.items()}
+    if consumed:
+        for flag, exp in list(st.get("flags", {}).items()):
+            spec = FLAGS.get(flag) or {}
+            if (float(exp or 0) > now and
+                    (spec.get("opening") or flag in {"定海珠演化待用", "阴阳逆转待用"}
+                     or (spec.get("combat") and flag != "玄黄护道待用"))):
+                st["flags"].pop(flag, None)
+        save(doc, st)
+    res: dict[str, Any] = {
+        k: (max(0.0, v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v)
+        for k, v in out.items()
+    }
     if revive > 0:
         res["revive"] = {"name": "阴阳逆转", "ratio": revive, "pr": 1.0,
                          "msg": "阴阳倒转，死生互换", "used": False}
@@ -620,10 +827,49 @@ def yield_mult(doc: Any, kind: str, now: float | None = None) -> float:
     total = 0.0
     if name in CATALOG:
         total += float((CATALOG[name].get("yield") or {}).get(kind, 0) or 0)
+    if name == "永恒仙图":
+        total += sum(float(((CATALOG.get(str(component)) or {}).get("yield") or {}).get(kind, 0) or 0)
+                     for component in st.get("eternal_components") or ())
     for flag, exp in st.get("flags", {}).items():
         if float(exp or 0) > now and flag in FLAGS:
             total += float((FLAGS[flag].get("yield") or {}).get(kind, 0) or 0)
     return max(0.1, 1.0 + total)
+
+
+def wudao_mult(doc: Any, world: Mapping[str, Any] | None = None,
+                now: float | None = None) -> float:
+    now = time.time() if now is None else float(now)
+    multiplier = yield_mult(doc, "wudao", now)
+    decree = world.get("decree") if isinstance(world, Mapping) else None
+    if (isinstance(decree, Mapping) and decree.get("type") == "修炼"
+            and str(decree.get("plane") or "") == plane.current(plane.state_of(doc))
+            and float(decree.get("expires", 0) or 0) > now):
+        multiplier *= 1.5
+    return multiplier
+
+
+def consume_dungeon_multiplier(doc: Any, world: Mapping[str, Any] | None,
+                              now: float | None = None, *,
+                              consume: bool = True) -> float:
+    """原版 getInnateDungeonRewardMultiplier：人皇敕令·历练 ×2、盘古开天待用 ×2。
+
+    consume=False 只预览不消耗（调用方先结算，确认有收益后再真消费）。
+    """
+    now = time.time() if now is None else float(now)
+    st = state_of(doc, now)
+    multiplier = 1.0
+    if isinstance(world, Mapping) and decree_active(world, now):
+        decree = world.get("decree") or {}
+        if (decree.get("type") == "历练"
+                and str(decree.get("plane") or "") == plane.current(plane.state_of(doc))):
+            multiplier *= 2.0
+    exp = (st.get("flags") or {}).get("盘古开天待用")
+    if float(exp or 0) > now:
+        if consume:
+            st["flags"].pop("盘古开天待用", None)
+            save(doc, st)
+        multiplier *= 2.0
+    return multiplier
 
 
 def guard_mult(doc: Any, now: float | None = None) -> float:
@@ -641,10 +887,58 @@ def guard_mult(doc: Any, now: float | None = None) -> float:
 
 
 def time_mult(doc: Any, now: float | None = None) -> float:
-    """计时行动耗时倍率（闭关 / 穿梭 / 寻宝）。"""
+    """Original shared timed-action speed: Chaos Bell -30%, Donghuang Bell -20%."""
     st = state_of(doc, now)
     name = st.get("current") or ""
-    return max(0.3, float(CATALOG.get(name, {}).get("time", 1.0)))
+    if name == "永恒仙图":
+        components = set(st.get("eternal_components") or ())
+        if "混沌钟" in components:
+            return 0.70
+        if "东皇钟" in components:
+            return 0.80
+    return 0.70 if name == "混沌钟" else 0.80 if name == "东皇钟" else 1.0
+
+
+def cultivation_time_mult(doc: Any, now: float | None = None) -> float:
+    """Seclusion and work speed; travel-only treasure reductions do not apply."""
+    return time_mult(doc, now)
+
+
+def prepare_myriad_furnace(doc: Any, world: Mapping[str, Any], now: float,
+                            rng: random.Random) -> tuple[bool, str, dict[str, int]]:
+    ok, err, st = _gate(doc, "万道神炉", world, now, "万道开炉")
+    if not ok:
+        return _no(err)
+    multiplier = 2 if rng.random() < 0.70 else 3
+    st["furnace_pending"] = {
+        "multiplier": multiplier, "furnace_bonus": 0.5, "expires_at": now + 24 * 3600,
+    }
+    _mark_cd(st, "万道开炉", now)
+    save(doc, st)
+    return _ok(f"【万道开炉】已锁定下一炉丹药 ×{multiplier}，或下一次炼器开炉系数 +0.5；24 小时内有效。")
+
+
+def consume_furnace_pending(doc: Any, kind: str, now: float | None = None) -> dict[str, Any] | None:
+    now = time.time() if now is None else float(now)
+    st = state_of(doc, now)
+    pending = st.get("furnace_pending")
+    if not isinstance(pending, Mapping):
+        return None
+    if float(pending.get("expires_at", 0) or 0) <= now:
+        st["furnace_pending"] = None
+        save(doc, st)
+        return None
+    if kind == "alchemy":
+        if st.get("current") != "万道神炉":
+            return None
+        value = {"multiplier": 3 if int(pending.get("multiplier", 2) or 2) == 3 else 2}
+    elif kind == "forge":
+        value = {"furnace_bonus": max(0.0, float(pending.get("furnace_bonus", 0.5) or 0))}
+    else:
+        return None
+    st["furnace_pending"] = None
+    save(doc, st)
+    return value
 
 
 def roll_drop(rng: random.Random) -> dict[str, int] | None:
@@ -659,7 +953,7 @@ def claim(doc: Any, name: str, inv: Mapping[str, int], world: dict[str, Any],
     key = ALIASES.get(name, name)
     if key not in CONTESTABLE:
         if key == "虚天舟":
-            return _no("虚天舟不由择主之争产生（原版需虚天宝库传承），本移植暂不开放该通道。")
+            return _no("虚天舟须开启虚天宝库并参悟虚天之主传承获得。")
         if key == "永恒仙图":
             return _no("永恒仙图由九宝合成：#合成永恒仙图。")
         return _no(f"未知至宝【{name}】，发送 #至宝图鉴 查看名录。")
@@ -696,6 +990,11 @@ def claim(doc: Any, name: str, inv: Mapping[str, int], world: dict[str, Any],
         st["owned"].append(key)
     if not st.get("current"):
         st["current"] = key
+    if st.get("current") == key:
+        world.setdefault("equipped", {})[key] = {
+            "uid": str(doc.uid), "sect": str(doc.ext.get("sect") or "")}
+    else:
+        world.setdefault("equipped", {}).pop(key, None)
     save(doc, st)
     board = world.setdefault("board", [])
     board.append({"uid": doc.uid, "name": doc.name or doc.uid,
@@ -703,6 +1002,55 @@ def claim(doc: Any, name: str, inv: Mapping[str, int], world: dict[str, Any],
     world["board"] = board[-20:]
     return _ok(f"【择主之争】胜率 {pr:.0%}，一击破阵！\n{note}\n"
                f"（#执掌先天至宝 {key} 可切换执掌）", delta)
+
+
+def grant_xutian_boat(doc: Any, world: dict[str, Any], now: float) -> tuple[bool, str]:
+    """Record the original inheritance marker and add the unique hull without equipping it."""
+    ext = doc.ext if isinstance(getattr(doc, "ext", None), dict) else {}
+    doc.ext = ext
+    legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+    has_inheritance = bool(ext.get("虚天之主传承") or legacy.get("虚天之主传承"))
+    owner = (world.get("owners") or {}).get("虚天舟")
+    owner_uid = str((owner or {}).get("uid") or (owner or {}).get("ownerId") or "")
+    if owner and owner_uid != str(doc.uid):
+        doc.ext["虚天之主传承"] = True
+        st = state_of(doc, now)
+        if "虚天舟" in st["owned"]:
+            st["owned"].remove("虚天舟")
+        if st.get("current") == "虚天舟":
+            st["current"] = ""
+        equipment = doc.ext.get("equipment")
+        if isinstance(equipment, dict) and _equipment_name(equipment.get("至宝")) == "虚天舟":
+            equipment.pop("至宝", None)
+        save(doc, st)
+        sync_equipped_world(doc, world)
+        message = (f"虚天舟本体已归「{owner.get('name') or owner.get('ownerName') or '他人'}」，"
+                   "你的传承与配方仍已生效。")
+        return False, message
+    if owner:
+        doc.ext["虚天之主传承"] = True
+        save(doc, state_of(doc, now))
+        return False, "虚天舟已认你为主，可发送 #执掌先天至宝 虚天舟，令其归入独立至宝位。"
+    doc.ext["虚天之主传承"] = True
+    st = state_of(doc, now)
+    world.setdefault("owners", {})["虚天舟"] = {
+        "uid": str(doc.uid), "name": str(doc.name or doc.uid), "at": float(now)}
+    first_claim = "虚天舟" not in st["owned"]
+    if first_claim:
+        st["owned"].append("虚天舟")
+    save(doc, st)
+    if not first_claim:
+        return False, "你已经承接虚天之主传承，虚天舟仍由你认主；可发送 #执掌先天至宝 虚天舟 开始执掌。"
+    if has_inheritance:
+        return True, "旧传承档案已同步虚天舟唯一归属，可发送 #执掌先天至宝 虚天舟 开始执掌。"
+    return True, "唯一先天至宝【虚天舟】横渡虚空而来，正式认你为主。\n发送 #执掌先天至宝 虚天舟 可开始执掌。"
+
+
+def has_xutian_inheritance(doc: Any, now: float | None = None) -> bool:
+    ext = getattr(doc, "ext", {})
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    return bool((ext or {}).get("虚天之主传承")
+                or (isinstance(legacy, Mapping) and legacy.get("虚天之主传承")))
 
 
 def equip(doc: Any, name: str, world: Mapping[str, Any],
@@ -713,10 +1061,20 @@ def equip(doc: Any, name: str, world: Mapping[str, Any],
     st = state_of(doc, now)
     if key not in st["owned"]:
         return _no(f"纳戒中没有【{key}】；先 #至宝择主 {key}（或由他人 #移交至宝归属）。")
+    if key == "虚天舟" and not has_xutian_inheritance(doc):
+        return _no("虚天舟须先取得并参悟虚天之主传承。")
     owner = (world.get("owners") or {}).get(key)
     if owner and owner.get("uid") != doc.uid and key not in st.get("projection", {}):
         return _no(f"【{key}】本体已归属【{owner.get('name') or '他人'}】，无法执掌。")
+    if key in ETERNAL_COMPONENTS:
+        eternal = world.get("eternal")
+        if isinstance(eternal, Mapping) and eternal.get("status") in ("gestating", "formed"):
+            return _no("九宝已参与永恒仙图孕育 / 成形，不可再次单独执掌。")
     old = set_equipped_slot(doc, key, st)
+    if old and old != key:
+        world.setdefault("equipped", {}).pop(old, None)
+    world.setdefault("equipped", {})[key] = {
+        "uid": str(doc.uid), "sect": str(doc.ext.get("sect") or "")}
     if old == key:
         return _ok(f"【{key}】已在执掌中。\n{CATALOG[key]['passive']}")
     returned = {old: 1} if old and not is_innate_item_name(old) else {}
@@ -782,6 +1140,11 @@ def transfer(doc: Any, target_uid: str, name: str, world: dict[str, Any],
         "uid": target_uid, "name": getattr(target_doc, "name", "") or target_uid,
         "at": now, "previous": doc.uid,
     }
+    equipped = world.setdefault("equipped", {})
+    equipped.pop(key, None)
+    if t_st.get("current") == key:
+        equipped[key] = {"uid": str(target_uid),
+                         "sect": str(target_doc.ext.get("sect") or "")}
     tail = f"；对方原执掌【{old}】已退回纳戒" if old else ""
     return _ok(f"【{key}】烙印散去，认主于【{getattr(target_doc, 'name', '') or target_uid}】{tail}。\n"
                f"CD 与蓄势状态一并迁移。")
@@ -798,11 +1161,12 @@ def prepare(doc: Any, world: Mapping[str, Any], auth: str,
     ok, err, st = _gate(doc, treasure, world, now, FLAGS[flag]["cd"])
     if not ok:
         return _no(err)
-    st["flags"][flag] = now + GUARD_WINDOW
+    st["flags"][flag] = now + (24 * 3600 if key == "万道开炉" else GUARD_WINDOW)
     _mark_cd(st, FLAGS[flag]["cd"], now)
     save(doc, st)
+    duration = 24 * 3600 if key == "万道开炉" else GUARD_WINDOW
     return _ok(f"【{key}】{FLAGS[flag]['note']}\n"
-               f"蓄势 {GUARD_WINDOW // 3600} 小时｜CD {fmt_cd(CD[FLAGS[flag]['cd']])}")
+               f"{duration // 3600} 小时内生效｜CD {fmt_cd(CD[FLAGS[flag]['cd']])}")
 
 
 # ── 权柄：物品类（混沌珠） ─────────────────────────────────────────────────
@@ -891,7 +1255,9 @@ def chaos_transform(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
 
 
 def fuse_pet(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
-             arg: str, now: float) -> tuple[bool, str, dict[str, int]]:
+             arg: str, now: float,
+             item_lookup: Callable[[str], Mapping[str, Any] | None] | None = None
+             ) -> tuple[bool, str, dict[str, int]]:
     ok, err, st = _gate(doc, "炼妖壶", world, now, "炼妖融合")
     if not ok:
         return _no(err)
@@ -901,15 +1267,30 @@ def fuse_pet(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
         return _no("尚未育有主宠，无法炼妖融合。")
     if not name:
         return _no("格式：#炼妖融合 副宠名（消耗副宠，继承其 50% 能力）")
+    if name == str(pet.get("name") or ""):
+        return _no("主宠与副宠不能是同一只仙宠。")
     if int(inv.get(name, 0) or 0) <= 0:
         return _no(f"纳戒中没有副宠【{name}】。")
-    if int(st.get("inherit", 0) or 0) >= 5:
-        return _no("主宠已融合 5 次（本移植上限，原版每主宠限 1 次）。")
-    st["inherit"] = int(st.get("inherit", 0) or 0) + 1
+    if isinstance(pet.get("炼妖继承能力"), Mapping):
+        return _no(f"主宠【{pet.get('name')}】已经进行过炼妖融合。")
+    secondary = item_lookup(name) if item_lookup is not None else None
+    if not isinstance(secondary, Mapping) or secondary.get("class") != "仙宠":
+        return _no(f"【{name}】不是有效仙宠，不能作为炼妖副宠。")
+    try:
+        level = max(1, int(secondary.get("等级", secondary.get("level", 1)) or 1))
+        stored = float(secondary.get("加成", secondary.get("bonus", 0)) or 0)
+        base_bonus = stored if stored > 0 else (
+            float(secondary.get("初始加成", 0) or 0)
+            + float(secondary.get("每级增加", secondary.get("per_level", 0)) or 0) * (level - 1))
+        inherited_bonus = math.floor(max(0.0, base_bonus) * 0.5 * 1_000_000) / 1_000_000
+    except (TypeError, ValueError, OverflowError):
+        return _no(f"副宠【{name}】的能力数据无效。")
+    pet["炼妖继承能力"] = {"来源": name, "type": str(secondary.get("type") or ""),
+                            "加成": inherited_bonus}
     _mark_cd(st, "炼妖融合", now)
     save(doc, st)
-    return _ok(f"【炼妖融合】{pet.get('name')} 继承【{name}】五成能力，"
-               f"汲取 +{min(15, 5 * st['inherit'])}%。", {name: -1})
+    return _ok(f"【炼妖融合】主宠【{pet.get('name')}】继承副宠【{name}】50% 的"
+               f"{pet['炼妖继承能力']['type']}能力（继承值 {inherited_bonus:g}）。", {name: -1})
 
 
 # ── 权柄：世界级 ───────────────────────────────────────────────────────────
@@ -980,12 +1361,13 @@ def landscape_harvest(doc: Any, world: dict[str, Any],
 
 
 def decree(doc: Any, world: dict[str, Any], arg: str,
-           now: float) -> tuple[bool, str, dict[str, int]]:
+           now: float, plane_name: str = "") -> tuple[bool, str, dict[str, int]]:
     ok, err, st = _gate(doc, "崆峒印", world, now, "人皇敕令")
     if not ok:
         return _no(err)
     kind = "历练" if "历练" in (arg or "") else "修炼"
     world["decree"] = {"owner": doc.uid, "name": doc.name or doc.uid, "type": kind,
+                       "plane": str(plane_name or ""),
                        "started": now, "expires": now + DECREE_SECONDS, "borrowed": []}
     _mark_cd(st, "人皇敕令", now)
     save(doc, st)
@@ -999,26 +1381,37 @@ def decree_active(world: Mapping[str, Any], now: float) -> bool:
     return isinstance(d, dict) and float(d.get("expires", 0) or 0) > now
 
 
-def borrow_decree(doc: Any, world: dict[str, Any],
-                  now: float) -> tuple[bool, str, dict[str, int]]:
-    ok, err, st = _gate(doc, "崆峒印", world, now)
-    if not ok:
-        # 原版「借」不要求自己执掌崆峒印，只要有生效敕令；这里放宽网关
-        st = state_of(doc, now)
+def borrow_decree(doc: Any, world: dict[str, Any], now: float,
+                  exp_per_minute: int | None = None,
+                  extra_cultivation_multiplier: float = 1.0,
+                  plane_name: str = "") -> tuple[bool, str, dict[str, int]]:
     d = world.get("decree")
     if not decree_active(world, now):
         return _no("当前没有生效的人皇敕令。")
     if d.get("type") != "修炼":
         return _no("当前是【历练】敕令，只有【修炼】敕令可借气运。")
-    if doc.uid in (d.get("borrowed") or []):
+    if not plane_name:
+        from . import plane as _plane
+        plane_name = _plane.current(_plane.state_of(doc))
+    if str(plane_name) != str(d.get("plane") or ""):
+        return _no(f"需身处【{d.get('plane') or '敕封位面'}】才能借用人皇气运。")
+    if exp_per_minute is None:
+        exp_per_minute = 10 * (max(0, int(getattr(doc, "realm_index", 0) or 0)) + 1)
+    if int(exp_per_minute) < 1:
+        return _no("当前修炼效率异常，无法借用人皇气运。")
+    borrowed = d.get("borrowed")
+    borrowed = borrowed if isinstance(borrowed, list) else []
+    if doc.uid in borrowed:
         return _no("本次敕令的气运你已领过（每人每敕令 1 次）。")
-    d.setdefault("borrowed", []).append(doc.uid)
-    auth = max(1, _authority_of(doc))
-    gain = 1200 * 60 * auth * 1.5
-    exp = int(gain)
+    innate_yield = yield_mult(doc, "cultivate", now)
+    exp = int(int(exp_per_minute) * 1200 * max(0.1, float(innate_yield or 1.0))
+              * max(0.1, float(extra_cultivation_multiplier or 1.0)) * 1.5)
+    blood = int(exp * 0.35)
+    d["borrowed"] = [*borrowed, doc.uid]
+    world["decree"] = d
     doc.exp = int(getattr(doc, "exp", 0) or 0) + exp
-    doc.stones = int(getattr(doc, "stones", 0) or 0) + int(exp * 0.35)
-    return _ok(f"【借人皇气运修炼】1200 分钟闭关收益：修为 +{exp:,}｜灵石 +{int(exp * 0.35):,}。")
+    doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + blood
+    return _ok(f"【借人皇气运修炼】同位面领取 1200 分钟闭关收益：修为 +{exp:,}｜血气 +{blood:,}。")
 
 
 def protect_reincarnation(doc: Any, world: Mapping[str, Any], target: str,
@@ -1028,14 +1421,25 @@ def protect_reincarnation(doc: Any, world: Mapping[str, Any], target: str,
         return _no(err)
     who = target or doc.uid
     st.setdefault("reincarnation_protect", {})[who] = now + 24 * 3600
+    # 原版轮回庇护截止记在被护者身上；本移植同时写全服登记，供寿元流逝侧查询
+    if isinstance(world, dict):
+        world.setdefault("reincarnation_protect", {})[who] = now + 24 * 3600
     _mark_cd(st, "执掌轮回", now)
     save(doc, st)
     return _ok(f"【执掌轮回】已为 {who} 加护 24 小时，期间免疫强制寿元轮回。")
 
 
-def reincarnation_protected(doc: Any, uid: str, now: float) -> bool:
+def reincarnation_protected(doc: Any, uid: str, now: float,
+                            world: Mapping[str, Any] | None = None) -> bool:
+    """原版 hasReincarnationProtection：装备六道轮回盘或被「执掌轮回」加护即免疫。"""
+    if has_equipped(doc, "六道轮回盘", world, now):
+        return True
     st = ensure(doc)
-    return float((st.get("reincarnation_protect") or {}).get(uid, 0) or 0) > now
+    if float((st.get("reincarnation_protect") or {}).get(uid, 0) or 0) > now:
+        return True
+    if isinstance(world, Mapping):
+        return float((world.get("reincarnation_protect") or {}).get(uid, 0) or 0) > now
+    return False
 
 
 def cut_time(doc: Any, world: Mapping[str, Any],
@@ -1043,53 +1447,282 @@ def cut_time(doc: Any, world: Mapping[str, Any],
     ok, err, st = _gate(doc, "混沌钟", world, now, "截断岁月")
     if not ok:
         return _no(err)
-    if str(getattr(doc, "state", "")) != "闭关中":
-        return _no("当前没有可截断的计时行动（需正在 #闭关）。")
+    action = str(getattr(doc, "state", "") or "")
+    if action not in {"闭关中", "降妖中"}:
+        return _no("当前没有可截断的闭关或降妖行动。")
     _mark_cd(st, "截断岁月", now)
     save(doc, st)
     # 把闭关起点前推 120 分钟：结算时按实际 elapsed 计算，等价于「立即拉到结算时刻」
     doc.state_start = min(float(getattr(doc, "state_start", now) or now), now - 120 * 60)
-    return _ok("【截断岁月】岁月长河被一刀截断，闭关行动即刻抵达结算时刻。\n"
-               "发送 #出关 领取 120 分钟收益。")
+    return _ok(f"【截断岁月】岁月长河被一刀截断，{('闭关' if action == '闭关中' else '降妖')}行动即刻抵达结算时刻。\n"
+               f"发送「{'#出关' if action == '闭关中' else '#降妖归来'}」领取收益。")
 
 
-# ── 权柄：虚天舟（轻量社交，原版 60 秒 redis 邀请改为直接入列） ─────────────
-def ship_invite(doc: Any, world: Mapping[str, Any], target: str,
-                now: float) -> tuple[bool, str, dict[str, int]]:
+# ── 权柄：虚天舟 ───────────────────────────────────────────────────────────
+def _ship_busy(doc: Any) -> bool:
+    if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
+        return True
+    ext = getattr(doc, "ext", {})
+    fashan = ext.get("fashan") if isinstance(ext, Mapping) else None
+    return (isinstance(fashan, Mapping)
+            and (fashan.get("state") == "行动中" or bool(fashan.get("action"))))
+
+
+def ship_members(doc: Any, now: float | None = None) -> list[str]:
+    st = state_of(doc, now)
+    if not st.get("ship_legacy_migrated"):
+        source = doc.ext.get("legacy_source") if isinstance(doc.ext, Mapping) else None
+        source = source if isinstance(source, Mapping) else {}
+        old = source.get("虚天舟乘员")
+        members = list(dict.fromkeys(str(uid) for uid in (st.get("ship") or []) if str(uid)))
+        if isinstance(old, list):
+            members.extend(str(uid) for uid in old if str(uid) and str(uid) not in members)
+        st["ship"] = members[:3]
+        st["ship_legacy_migrated"] = True
+        save(doc, st)
+    return [str(uid) for uid in (st.get("ship") or []) if str(uid)]
+
+
+def mark_ship_legacy_migrated(doc: Any, now: float | None = None) -> None:
+    st = state_of(doc, now)
+    st["ship_legacy_migrated"] = True
+    save(doc, st)
+
+
+def migrate_ship_relation(owner: Any, passenger: Any, now: float | None = None) -> bool:
+    """Hydrate the reciprocal state from the maintained source's durable player fields."""
+    if str(getattr(owner, "uid", "")) == str(getattr(passenger, "uid", "")):
+        return False
+    source = getattr(passenger, "ext", {}).get("legacy_source")
+    source = source if isinstance(source, Mapping) else {}
+    legacy_owner = str(source.get("虚天舟船主") or "")
+    owner_st = state_of(owner, now)
+    passenger_st = state_of(passenger, now)
+    current_owner = str(passenger_st.get("ship_owner") or "")
+    if current_owner and current_owner != str(owner.uid):
+        return False
+    members = ship_members(owner, now)
+    legacy_members = owner.ext.get("legacy_source", {}).get("虚天舟乘员", []) \
+        if isinstance(owner.ext.get("legacy_source"), Mapping) else []
+    listed_by_owner = (isinstance(legacy_members, list)
+                       and str(passenger.uid) in {str(uid) for uid in legacy_members})
+    if legacy_owner != str(owner.uid) and not listed_by_owner and str(passenger.uid) not in members:
+        return False
+    if (legacy_owner == str(owner.uid) or listed_by_owner) and str(passenger.uid) not in members:
+        if len(members) >= 3:
+            return False
+        members.append(str(passenger.uid))
+        owner_st["ship"] = members
+    passenger_st["ship_owner"] = str(owner.uid)
+    save(owner, owner_st)
+    save(passenger, passenger_st)
+    return True
+
+
+def ship_invite(doc: Any, target_doc: Any, now: float,
+                world: Mapping[str, Any] | None = None) -> tuple[bool, str, dict[str, int]]:
+    ok, err, st = _gate(doc, "虚天舟", world or {}, now)
+    if not ok:
+        return _no(err)
+    target_uid = str(getattr(target_doc, "uid", "") or "")
+    if not target_uid:
+        return _no("请 @ 一位已经踏入仙途的道友登舟。")
+    if target_uid == str(doc.uid):
+        return _no("你已经在掌舵虚天舟。")
+    if plane.current(plane.state_of(doc)) in {"彼岸世界", "复活地球", "试炼宇宙", "剑与魔法"}:
+        return _no("当前世界不支持虚天舟登舟邀请。")
+    if _ship_busy(doc):
+        return _no("船主正在行动中，暂不能邀请乘员。")
+    if plane.current(plane.state_of(target_doc)) != plane.current(plane.state_of(doc)):
+        return _no("虚天舟只能接引当前位面的道友登舟。")
+    if _ship_busy(target_doc):
+        return _no(f"{target_doc.name or target_uid}当前正在行动，无法登舟。")
+    target_st = state_of(target_doc, now)
+    if target_st.get("ship_owner"):
+        return _no("对方已经登上另一艘虚天舟。")
+    members = ship_members(doc, now)
+    st = state_of(doc, now)
+    if len(members) >= 3:
+        return _no("虚天舟乘员已满 3 人（#虚天舟乘员 查看）。")
+    if target_uid in set(members):
+        return _no("对方已在舟上。")
+    target_st["ship_invitation"] = {
+        "owner_uid": str(doc.uid), "owner_name": str(doc.name or doc.uid),
+        "expires_at": float(now) + 60,
+    }
+    save(target_doc, target_st)
+    save(doc, st)
+    return _ok(f"【{doc.name or doc.uid}】邀请【{target_doc.name or target_uid}】登上虚天舟，"
+               "请对方在 60 秒内发送 #同意登舟。")
+
+
+def ship_accept(doc: Any, owner: Any | None, now: float,
+                world: Mapping[str, Any] | None = None) -> tuple[bool, str, dict[str, int]]:
+    st = state_of(doc, now)
+    invitation = st.get("ship_invitation")
+    if not isinstance(invitation, Mapping):
+        return _no("当前没有等待确认的虚天舟邀请。")
+    if float(invitation.get("expires_at", 0) or 0) <= float(now):
+        st.pop("ship_invitation", None)
+        save(doc, st)
+        return _no("这次登舟邀请已经失效。")
+    owner_uid = str(invitation.get("owner_uid") or "")
+    if owner is None or not owner_uid or owner_uid != str(getattr(owner, "uid", "")):
+        st.pop("ship_invitation", None)
+        save(doc, st)
+        return _no("这次登舟邀请的船主已不在此界。")
+    ok, err, owner_st = _gate(owner, "虚天舟", world or {}, now)
+    if not ok:
+        st.pop("ship_invitation", None)
+        save(doc, st)
+        return _no("船主已经不再执掌虚天舟，邀请已失效。")
+    if plane.current(plane.state_of(owner)) != plane.current(plane.state_of(doc)):
+        st.pop("ship_invitation", None)
+        save(doc, st)
+        return _no("你与虚天舟已不在同一位面。")
+    if _ship_busy(doc):
+        return _no("你当前正在行动，无法登舟。")
+    ship = ship_members(owner, now)
+    owner_st = state_of(owner, now)
+    if str(doc.uid) in set(ship):
+        st.pop("ship_invitation", None)
+        st["ship_owner"] = owner_uid
+        save(owner, owner_st)
+        save(doc, st)
+        return _ok("你已登上此舟。")
+    if str(doc.uid) not in ship and len(ship) >= 3:
+        return _no("虚天舟已经满载。")
+    if str(doc.uid) not in ship:
+        ship.append(str(doc.uid))
+    owner_st["ship"] = ship
+    st.pop("ship_invitation", None)
+    st["ship_owner"] = owner_uid
+    save(owner, owner_st)
+    save(doc, st)
+    return _ok(f"你已登上【{owner.name or owner_uid}】的虚天舟。船主下次穿梭位面时，你将一同启程。")
+
+
+def ship_panel(doc: Any, world: Mapping[str, Any] | None, now: float) -> tuple[bool, str, dict[str, int]]:
     ok, err, st = _gate(doc, "虚天舟", world, now)
     if not ok:
         return _no(err)
-    if not target:
-        return _no("请 @ 一位道友登舟。")
-    if len(st.get("ship") or []) >= 3:
-        return _no("虚天舟乘员已满 3 人（#虚天舟乘员 查看）。")
-    if target in st["ship"]:
-        return _no("对方已在舟上。")
-    st["ship"].append(target)
-    save(doc, st)
-    return _ok(f"【邀请登舟】{target} 已登舟（{len(st['ship'])}/3）；乘员共享穿梭缩时。")
-
-
-def ship_accept(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
-    st = state_of(doc, now)
-    st["ship_passenger"] = now + 6 * 3600
-    save(doc, st)
-    return _ok("【同意登舟】你已就座，6 小时内穿梭耗时 -40%（原版虚天舟被动）。")
-
-
-def ship_panel(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
-    st = state_of(doc, now)
-    members = st.get("ship") or []
+    members = ship_members(doc, now)
     return _ok("【虚天舟乘员】" + ("、".join(members) if members else "空舟")
-               + f"（{len(members)}/3）\n#离开虚天舟 可离舟。")
+               + f"（{len(members)}/3）\n#离开虚天舟 可自行离舟。")
 
 
-def ship_leave(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
+def ship_leave(doc: Any, owner: Any | None = None,
+               now: float | None = None) -> tuple[bool, str, dict[str, int]]:
     st = state_of(doc, now)
-    st["ship"] = []
-    st["ship_passenger"] = 0
+    owner_uid = str(st.get("ship_owner") or "")
+    if not owner_uid:
+        return _no("你当前不在任何虚天舟上。")
+    if str(doc.uid) == owner_uid:
+        return _no("你执掌着虚天舟，无法自行离开自己的乘员名单。")
+    if owner is not None and str(getattr(owner, "uid", "")) == owner_uid:
+        owner_st = state_of(owner, now)
+        owner_st["ship"] = [str(uid) for uid in (owner_st.get("ship") or [])
+                             if str(uid) != str(doc.uid)]
+        save(owner, owner_st)
+    st["ship_owner"] = ""
+    st.pop("ship_invitation", None)
     save(doc, st)
-    return _ok("【离开虚天舟】舟上空无一人，虚天之主独行诸界。")
+    return _ok("你在启航前离开了虚天舟。")
+
+
+def prepare_ship_passengers(owner: Any, passengers: list[Any], target: str,
+                            arrival: float, now: float, *,
+                            ship_protected: bool,
+                            source_plane: str | None = None,
+                            member_uids: set[str] | None = None,
+                            destroyed: Mapping[str, Any] | None = None
+                            ) -> tuple[list[Any], list[str]]:
+    """Create source-equivalent passenger travel snapshots; caller commits all docs atomically."""
+    st = state_of(owner, now)
+    ship = ship_members(owner, now)[:3]
+    st["ship"] = ship
+    rows = {str(doc.uid): doc for doc in passengers if getattr(doc, "uid", None)}
+    boarded = []
+    rejected = []
+    source_plane = str(source_plane or plane.current(plane.state_of(owner)))
+    member_uids = ({str(uid) for uid in ship} if member_uids is None
+                   else {str(uid) for uid in member_uids})
+    handled = [uid for uid in ship if uid in member_uids]
+    st["ship"] = [uid for uid in ship if uid not in member_uids]
+    for uid in handled:
+        passenger = rows.get(uid)
+        if passenger is None:
+            rejected.append(uid)
+            continue
+        migrate_ship_relation(owner, passenger, now)
+        passenger_st = state_of(passenger, now)
+        in_transit = plane.travel_state(plane.state_of(passenger), now)
+        quote = plane.quote(passenger, str(target))
+        enough_target = bool(quote.get("enough_target", quote.get("enough_realm", False)))
+        if str(target) != source_plane:
+            from . import extra_cultivation
+            target_level_ok = enough_target or (
+                extra_cultivation.realm_authority_level(passenger) >=
+                plane_travel_rules.EMPEROR_FREE_TRAVEL_GATE
+                and str(target) in plane_travel_rules.EMPEROR_FREE_LOCATIONS)
+        else:
+            target_level_ok = True
+        eligible = (
+            str(passenger_st.get("ship_owner") or "") == str(owner.uid)
+            and not _ship_busy(passenger)
+            and in_transit is None
+            and plane.current(plane.state_of(passenger)) == source_plane
+            and target_level_ok
+            and (not ship_protected or
+                 _ship_travel_allowed(passenger, source_plane, str(target), destroyed))
+        )
+        if not eligible:
+            passenger_st["ship_owner"] = ""
+            save(passenger, passenger_st)
+            rejected.append(uid)
+            continue
+        passenger_plane = plane.state_of(passenger)
+        if float(arrival) <= float(now):
+            passenger_plane["current"] = str(target)
+            passenger_plane["travel"] = None
+            plane.record_unfettered_journey(passenger)
+            passenger.state, passenger.state_start = "空闲", 0.0
+        else:
+            passenger_plane["travel"] = {
+                "from": source_plane, "to": str(target), "arrive": float(arrival),
+                "minutes": max(1, math.ceil((float(arrival) - float(now)) / 60)),
+                "time_multiplier": 1.0, "used_token": False, "accident": False,
+                "tianwai_wind": False, "travel_protected": True,
+                "passenger_of": str(owner.uid),
+            }
+            passenger.state = "穿梭中"
+            passenger.state_start = float(now)
+        passenger_st["ship_owner"] = ""
+        save(passenger, passenger_st)
+        boarded.append(passenger)
+    for uid in rejected:
+        st["ship"] = [member for member in st["ship"] if member != uid]
+    save(owner, st)
+    return boarded, rejected
+
+
+def _ship_travel_allowed(doc: Any, source: str, target: str,
+                         destroyed: Mapping[str, Any] | None) -> bool:
+    if target in {"彼岸世界", "复活地球", "试炼宇宙", "剑与魔法"}:
+        return False
+    quote = plane.quote(doc, target)
+    if not quote.get("ok"):
+        return False
+    if not quote.get("enough_target", quote.get("enough_realm", False)):
+        return False
+    quote = plane.quote(doc, target)
+    if not quote.get("enough_target", quote.get("enough_realm", False)):
+        from . import extra_cultivation
+        if not (extra_cultivation.realm_authority_level(doc) >=
+                plane_travel_rules.EMPEROR_FREE_TRAVEL_GATE
+                and target in plane_travel_rules.EMPEROR_FREE_LOCATIONS):
+            return False
+    return plane.barrier_check(doc, source, target, destroyed)[0]
 
 
 # ── 权柄：太极 / 立即结算类 ────────────────────────────────────────────────
@@ -1132,16 +1765,21 @@ def creation_spring(doc: Any, world: Mapping[str, Any],
 
 
 def bodhi(doc: Any, world: Mapping[str, Any],
-          now: float) -> tuple[bool, str, dict[str, int]]:
+          now: float, rng: random.Random | None = None) -> tuple[bool, str, dict[str, int]]:
     ok, err, st = _gate(doc, "菩提祖树", world, now, "菩提悟道")
     if not ok:
         return _no(err)
     auth = max(1, _authority_of(doc))
-    exp = 72 * 60 * auth * 2
+    cultivation_multiplier = yield_mult(doc, "cultivate", now)
+    exp = int(72 * 60 * auth * 2 * cultivation_multiplier)
     doc.exp = int(getattr(doc, "exp", 0) or 0) + exp
+    doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + exp
+    from . import wudao as wudao_mod
+    enlightenment = wudao_mod.free_enlightenment(doc, world, now, rng)
     _mark_cd(st, "菩提悟道", now)
     save(doc, st)
-    return _ok(f"【菩提悟道】72 时辰闭关顿悟（收益 ×2）：修为 +{exp:,}。")
+    return _ok(f"【菩提悟道】72 时辰闭关收益（修炼倍率 ×{cultivation_multiplier:g}）："
+               f"修为与血气各 +{exp:,}。\n{enlightenment}")
 
 
 def cleanse_causality(doc: Any, world: Mapping[str, Any],
@@ -1179,41 +1817,78 @@ def temper_spirit(doc: Any, world: Mapping[str, Any],
 
 # ── 永恒仙图 ───────────────────────────────────────────────────────────────
 def synthesize_eternal(doc: Any, inv: Mapping[str, int], world: dict[str, Any],
-                       now: float) -> tuple[bool, str, dict[str, int]]:
+                       now: float, *, world_year: int = 0) -> tuple[bool, str, dict[str, int]]:
     st = state_of(doc, now)
     e = world.get("eternal")
     if isinstance(e, dict) and e.get("status") == "gestating":
         if e.get("owner") != doc.uid:
             return _no("永恒仙图正在他人手中孕育。")
-        if now - float(e.get("started", 0)) < ETERNAL_GESTATION:
-            return _ok("【永恒仙图】仍在孕育（原版 9000 世界年，本移植折算为孕育进度）。")
+        elapsed = max(0, int(world_year) - int(e.get("started_world_year", 0) or 0))
+        if elapsed < ETERNAL_GESTATION:
+            return _ok(f"【永恒仙图】仍在孕育（诸天纪年 {elapsed:,}/{ETERNAL_GESTATION:,} 年）。")
         e["status"] = "formed"
-        e["formed"] = now
+        e["formed_at"] = now
+        e["formed_world_year"] = int(world_year)
         world["eternal"] = e
+        for name in ETERNAL_COMPONENTS:
+            record = world.get("owners", {}).get(name)
+            if isinstance(record, dict):
+                record["fusedInto"] = "永恒仙图"
+                record["fusedAtWorldYear"] = int(world_year)
+                record.pop("gestatingInto", None)
+                record.pop("gestationStartedAtWorldYear", None)
+        st["eternal_components"] = list(ETERNAL_COMPONENTS)
+        world.setdefault("owners", {})["永恒仙图"] = {
+            "uid": str(doc.uid), "name": str(doc.name or doc.uid), "at": float(now)}
         if "永恒仙图" not in st["owned"]:
             st["owned"].append("永恒仙图")
-        st["current"] = "永恒仙图"
+        old = set_equipped_slot(doc, "永恒仙图", st)
+        if old and old != "永恒仙图":
+            world.setdefault("equipped", {}).pop(old, None)
+        sync_equipped_world(doc, world)
         save(doc, st)
+        returned = {old: 1} if old and old != "永恒仙图" and not is_innate_item_name(old) else {}
         return _ok("【永恒仙图 · 成形】九宝权能归一，全服唯一大道至宝归于你。\n"
-                   "九宝原有 CD 与权柄全部保留，三维固定加成 ×10。")
+                   "九宝原有 CD 与权柄全部保留，三维固定各 +1 万亿。", returned)
     if isinstance(e, dict) and e.get("status") == "formed":
         return _no("永恒仙图已成形（全服唯一），不可重复合成。")
-    missing = [n for n in ETERNAL_COMPONENTS if n not in st["owned"]]
+    eternal_owner = (world.get("owners") or {}).get("永恒仙图")
+    if eternal_owner and str(eternal_owner.get("uid") or eternal_owner.get("ownerId") or "") != str(doc.uid):
+        return _no(f"永恒仙图已归属【{eternal_owner.get('name') or eternal_owner.get('ownerName') or '他人'}】，不可重复合成。")
+    owners = world.get("owners") if isinstance(world.get("owners"), Mapping) else {}
+    missing = [n for n in ETERNAL_COMPONENTS
+               if n not in st["owned"]
+               or str((owners.get(n) or {}).get("uid") or
+                      (owners.get(n) or {}).get("ownerId") or "") != str(doc.uid)]
     if missing:
-        return _no("九宝未齐，尚缺：" + "、".join(missing))
-    shards = int(inv.get("灵宝残片", 0) or 0)
+        return _no("九宝永久归属未齐，尚缺：" + "、".join(missing))
     need = dict(ETERNAL_COST)
-    need["鸿蒙道火"] = max(0, need["鸿蒙道火"] - shards // 2)
     lack = [f"{k}×{v - int(inv.get(k, 0) or 0)}" for k, v in need.items()
             if int(inv.get(k, 0) or 0) < v]
     if lack:
-        return _no("合成材料不足：" + "、".join(lack) + "（灵宝残片可 2:1 抵扣鸿蒙道火）")
+        return _no("合成材料不足：" + "、".join(lack))
     delta = {k: -v for k, v in need.items() if v > 0}
+    for name in ETERNAL_COMPONENTS:
+        record = world["owners"][name]
+        record["gestatingInto"] = "永恒仙图"
+        record["gestationStartedAtWorldYear"] = int(world_year)
+        if name in st["owned"]:
+            st["owned"].remove(name)
+        st.get("projection", {}).pop(name, None)
+    st["eternal_components"] = list(ETERNAL_COMPONENTS)
+    old = clear_equipped_slot(doc)
+    if old and old not in ETERNAL_COMPONENTS:
+        delta[old] = delta.get(old, 0) + 1
+    equipped = world.setdefault("equipped", {})
+    for name in ETERNAL_COMPONENTS:
+        equipped.pop(name, None)
     world["eternal"] = {"owner": doc.uid, "name": doc.name or doc.uid,
-                        "status": "gestating", "started": now}
+                        "status": "gestating", "started_at": now,
+                        "started_world_year": int(world_year),
+                        "ready_world_year": int(world_year) + ETERNAL_GESTATION}
     save(doc, st)
     return _ok("【合成永恒仙图】九宝归位、界核×9 / 宇宙核心×1 / 鸿蒙道火入炉，\n"
-               "仙图开始孕育；再次发送 #合成永恒仙图 令其成形。", delta)
+               f"仙图开始孕育 {ETERNAL_GESTATION:,} 个世界年，到期后再次发送 #合成永恒仙图 令其成形。", delta)
 
 
 def eternal_history(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:

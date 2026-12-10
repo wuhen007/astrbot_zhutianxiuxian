@@ -274,6 +274,19 @@ class ReportedIssueFixTests(unittest.TestCase):
                          for page in source_pages for group in page for item in group["list"]]
         self.assertEqual(paged_entries, source_entries)
 
+    def test_help_catalog_pages_can_be_called_from_plugin_instance(self):
+        method = next(node for node in PLUGIN_CLASS.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "_help_catalog_pages")
+        module = ast.Module(body=[
+            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+            ast.ClassDef(name="Plugin", bases=[], keywords=[], body=[method], decorator_list=[]),
+        ], type_ignores=[])
+        namespace = {}
+        exec(compile(ast.fix_missing_locations(module), "main.py:Plugin", "exec"), namespace)
+        groups = [{"group": "基础", "list": [{"title": "#踏入仙途", "desc": "创建角色"}]}]
+
+        self.assertEqual(namespace["Plugin"]()._help_catalog_pages(groups), [groups])
+
     def test_help_catalog_and_forge_keep_full_commands_and_materials_visible(self):
         templates = PLUGIN / "templates"
         for name in ("catalog.html", "help.html", "forge.html"):

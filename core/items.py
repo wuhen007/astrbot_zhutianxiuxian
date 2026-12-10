@@ -309,7 +309,7 @@ def use_item(
         parts.append(f"丹韵入体，体内丹药药效延长 {hit} 次" if hit else "体内并无丹药药效，丹韵散逸了")
     elif t == "炼神" and float(item.get("lianshen") or 0) > 0:
         buffs["lianti"] = {"times": int(qty), "ratio": float(item["lianshen"])}
-        parts.append(f"炼神之力 {float(item['lianshen']) * 100:.0f}%：接下来 {qty} 次闭关修为尽数化为血气")
+        parts.append(f"炼神之力：接下来 {qty} 次闭关停止增加修为，按修炼收益的 {float(item['lianshen']) * 100:.0f}% 增加血气")
     elif t == "仙缘" and float(item.get("gailv") or 0) > 0:
         buffs["ped"] = {"times": 5 * qty, "bonus": float(item["gailv"])}
         parts.append(f"仙兽祝福 {float(item['gailv']) * 100:.0f}%：{5 * qty} 次机缘加成（秘境扩展后生效）")

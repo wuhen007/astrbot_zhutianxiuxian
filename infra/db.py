@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import functools
 import json
 import time
@@ -12,7 +13,9 @@ from typing import Any, AsyncIterator, Optional
 
 import aiosqlite
 
-LATEST_DB_VERSION = 23
+LATEST_DB_VERSION = 30
+
+_SAVEPOINT_IDS = itertools.count()
 
 
 def _shanghai_date_key(ts: float) -> str:
@@ -217,23 +220,59 @@ class DataBase:
         await self.save_combat_session(self._spar_session_record(duel))
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+    async def transaction(self, immediate: bool = False) -> AsyncIterator[aiosqlite.Connection]:
         """多语句事务；异常自动回滚。持写锁执行，期间其它写命令排队。"""
         assert self.conn is not None
+        task = asyncio.current_task()
+        if self._db_owner is task and self.conn.in_transaction:
+            savepoint = f"nested_{next(_SAVEPOINT_IDS)}"
+            await self.conn.execute(f"SAVEPOINT {savepoint}")
+            try:
+                yield self.conn
+            except BaseException:
+                await self.conn.execute(f"ROLLBACK TO {savepoint}")
+                await self.conn.execute(f"RELEASE {savepoint}")
+                raise
+            else:
+                await self.conn.execute(f"RELEASE {savepoint}")
+            return
         async with self.wlock:
             if self.conn.in_transaction:   # 上次异常遗留的孤儿事务，清掉再开
                 await self.conn.rollback()
-            await self.conn.execute("BEGIN")
-            self._db_owner = asyncio.current_task()
+            await self.conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            self._db_owner = task
             try:
                 yield self.conn
-            except Exception:
+            except BaseException:
                 await self.conn.rollback()
                 raise
             else:
-                await self.conn.commit()
+                try:
+                    await self.conn.commit()
+                except BaseException:
+                    if self.conn.in_transaction:
+                        await self.conn.rollback()
+                    raise
             finally:
                 self._db_owner = None
+
+    @_serialized
+    async def claim_daily_action(self, uid: str, action: str, day: str,
+                                 now: float | None = None) -> bool:
+        """Reserve one action per player and game day across DB connections."""
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        now = time.time() if now is None else float(now)
+        await self.conn.execute(
+            "DELETE FROM daily_action_claims WHERE expires_at <= ?", (now,))
+        cur = await self.conn.execute(
+            "INSERT OR IGNORE INTO daily_action_claims(uid, action, day, expires_at) "
+            "VALUES (?, ?, ?, ?)",
+            (str(uid), str(action), str(day), now + 48 * 60 * 60),
+        )
+        if owned:
+            await self.conn.commit()
+        return cur.rowcount == 1
 
     async def _migrate(self) -> None:
         assert self.conn is not None
@@ -269,15 +308,203 @@ class DataBase:
                 await _v21_exchange(self.conn)
                 await _v22_universe(self.conn)
                 await _v23_item_grant_orders(self.conn)
+                await _v24_dark_revolt(self.conn)
+                await _v25_dark_revolt_schedule(self.conn)
+                await _v26_dark_revolt_schedule_outbox(self.conn)
+                await _v27_dark_revolt_schedule_atomic_claim(self.conn)
+                await _v28_dark_revolt_schedule_claim_fix(self.conn)
+                await _v29_trial_players(self.conn)
+                await _v30_daily_action_claims(self.conn)
                 await self.conn.execute("INSERT INTO db_info (version) VALUES (?)", (LATEST_DB_VERSION,))
+            await self._ensure_integrated_schema()
             return
 
         # 后续版本在此登记：MIGRATIONS[n] = upgrade_fn
-        MIGRATIONS = {2: _v2_inventory, 3: _v3_world_boss, 4: _v4_sects, 5: _v5_auction, 6: _v6_sect_score, 7: _v7_daily_tasks, 8: _v8_dark_boss, 9: _v9_raid, 10: _v10_rift, 11: _v11_calamity, 12: _v12_lingjie, 13: _v13_ancient, 14: _v14_other_shore, 15: _v15_market, 16: _v16_era, 17: _v17_tianjiao_faction, 18: _v18_qq_operations, 19: _v19_spar_duel, 20: _v20_combat_sessions, 21: _v21_exchange, 22: _v22_universe, 23: _v23_item_grant_orders}
+        MIGRATIONS = {2: _v2_inventory, 3: _v3_world_boss, 4: _v4_sects, 5: _v5_auction, 6: _v6_sect_score, 7: _v7_daily_tasks, 8: _v8_dark_boss, 9: _v9_raid, 10: _v10_rift, 11: _v11_calamity, 12: _v12_lingjie, 13: _v13_ancient, 14: _v14_other_shore, 15: _v15_market, 16: _v16_era, 17: _v17_tianjiao_faction, 18: _v18_qq_operations, 19: _v19_spar_duel, 20: _v20_combat_sessions, 21: _v21_exchange, 22: _v22_universe, 23: _v23_item_grant_orders, 24: _v24_dark_revolt, 25: _v25_dark_revolt_schedule, 26: _v26_dark_revolt_schedule_outbox, 27: _v27_dark_revolt_schedule_atomic_claim, 28: _v28_dark_revolt_schedule_claim_fix, 29: _v29_trial_players, 30: _v30_daily_action_claims}
         for version in sorted(v for v in MIGRATIONS if v > current):
             async with self.transaction():
                 await MIGRATIONS[version](self.conn)
                 await self.conn.execute("UPDATE db_info SET version = ?", (version,))
+        await self._ensure_integrated_schema()
+
+    async def _ensure_integrated_schema(self) -> None:
+        """Repair additive objects because historical source trees reused v24."""
+        assert self.conn is not None
+        async with self.transaction(immediate=True):
+            await _v24_dark_revolt(self.conn)
+            await _v25_dark_revolt_schedule(self.conn)
+            await _v26_dark_revolt_schedule_outbox(self.conn)
+            await _v27_dark_revolt_schedule_atomic_claim(self.conn)
+            await _v28_dark_revolt_schedule_claim_fix(self.conn)
+            await _v29_trial_players(self.conn)
+            await _v30_daily_action_claims(self.conn)
+            await self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS action_reservations ("
+                "reservation_key TEXT PRIMARY KEY, token TEXT NOT NULL, expires_at REAL NOT NULL)"
+            )
+            await self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS other_shore_threat_claims ("
+                "event_id TEXT NOT NULL, uid TEXT NOT NULL, claimed_at REAL NOT NULL,"
+                "claimed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(event_id, uid))"
+            )
+            async with self.conn.execute("PRAGMA table_info(other_shore_threat_claims)") as cur:
+                columns = {str(row[1]) for row in await cur.fetchall()}
+            if "claimed" not in columns:
+                await self.conn.execute(
+                    "ALTER TABLE other_shore_threat_claims ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0"
+                )
+
+    @_serialized
+    async def claim_other_shore_threat_reward(self, event_id: str, uid: str, now: float) -> bool:
+        assert self.conn is not None
+        cur = await self.conn.execute(
+            "INSERT OR IGNORE INTO other_shore_threat_claims(event_id,uid,claimed_at,claimed) "
+            "VALUES(?,?,?,0)", (str(event_id), str(uid), float(now))
+        )
+        if cur.rowcount == 1:
+            return True
+        async with self.conn.execute(
+            "SELECT claimed FROM other_shore_threat_claims WHERE event_id=? AND uid=?",
+            (str(event_id), str(uid)),
+        ) as existing:
+            row = await existing.fetchone()
+        return row is not None and int(row[0] or 0) == 0
+
+    @_serialized
+    async def complete_other_shore_threat_reward(self, event_id: str, uid: str) -> bool:
+        assert self.conn is not None
+        cur = await self.conn.execute(
+            "UPDATE other_shore_threat_claims SET claimed=1 WHERE event_id=? AND uid=? AND claimed=0",
+            (str(event_id), str(uid)),
+        )
+        return cur.rowcount == 1
+
+    @_serialized
+    async def reserve_action_reservation(self, key: str, token: str, now: float,
+                                         ttl_seconds: float) -> bool:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        try:
+            cur = await self.conn.execute(
+                "INSERT INTO action_reservations(reservation_key,token,expires_at) VALUES(?,?,?) "
+                "ON CONFLICT(reservation_key) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at "
+                "WHERE action_reservations.expires_at<=?",
+                (str(key), str(token), float(now) + max(1.0, float(ttl_seconds)), float(now)),
+            )
+            if owned:
+                await self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def finalize_action_reservation(self, key: str, token: str, expires_at: float,
+                                         cooldown_token: str | None = None) -> bool:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        try:
+            cur = await self.conn.execute(
+                "UPDATE action_reservations SET token=?,expires_at=? WHERE reservation_key=? AND token=?",
+                (str(cooldown_token or token), float(expires_at), str(key), str(token)),
+            )
+            if owned:
+                await self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def release_action_reservation(self, key: str, token: str) -> bool:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        try:
+            cur = await self.conn.execute(
+                "DELETE FROM action_reservations WHERE reservation_key=? AND token=?",
+                (str(key), str(token)),
+            )
+            if owned:
+                await self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def get_action_reservation(self, key: str) -> dict[str, Any] | None:
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT token,expires_at FROM action_reservations WHERE reservation_key=?", (str(key),)
+        ) as cur:
+            row = await cur.fetchone()
+        return {"token": str(row[0]), "expires_at": float(row[1])} if row else None
+
+    @_serialized
+    async def renew_action_reservation(self, key: str, token: str, now: float,
+                                       ttl_seconds: float) -> bool:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        try:
+            cur = await self.conn.execute(
+                "UPDATE action_reservations SET expires_at=? WHERE reservation_key=? AND token=? AND expires_at>?",
+                (float(now) + max(1.0, float(ttl_seconds)), str(key), str(token), float(now)),
+            )
+            if owned:
+                await self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def finalize_action_reservation_with_players(
+        self, key: str, token: str, expires_at: float, players: list[dict[str, Any]],
+        extra_writes=None, reservations=None, cooldown_token: str | None = None,
+        valid_at: float | None = None,
+    ) -> bool:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        try:
+            if owned:
+                await self.conn.execute("BEGIN IMMEDIATE")
+            sql = "UPDATE action_reservations SET token=?,expires_at=? WHERE reservation_key=? AND token=?"
+            params: tuple[Any, ...] = (
+                str(cooldown_token or token), float(expires_at), str(key), str(token)
+            )
+            if valid_at is not None:
+                sql += " AND expires_at>?"
+                params += (float(valid_at),)
+            cur = await self.conn.execute(sql, params)
+            if cur.rowcount != 1:
+                if owned:
+                    await self.conn.rollback()
+                return False
+            for player in players:
+                await self.save_player(player)
+            for reservation in reservations or ():
+                reservation_key, reservation_token = reservation[:2]
+                release_sql = "DELETE FROM action_reservations WHERE reservation_key=? AND token=?"
+                release_params: tuple[Any, ...] = (str(reservation_key), str(reservation_token))
+                if valid_at is not None:
+                    release_sql += " AND expires_at>?"
+                    release_params += (float(valid_at),)
+                released = await self.conn.execute(release_sql, release_params)
+                if released.rowcount != 1:
+                    raise RuntimeError("附属冷却预留已失去所有权")
+            if extra_writes is not None:
+                await extra_writes(self)
+            if owned:
+                await self.conn.commit()
+            return True
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
 
     # ---- 纳戒（背包）：以物品名为键，全部游戏操作均按名字进行 ----
 
@@ -453,7 +680,7 @@ class DataBase:
         boss_ledger/dark_ledger/raid_member）。全局单例与队伍表不动。"""
         assert self.conn is not None
         owned = not self.conn.in_transaction
-        for table in ("players", "inventory", "daily_tasks", "boss_ledger",
+        for table in ("players", "trial_players", "inventory", "daily_tasks", "daily_action_claims", "boss_ledger",
                       "dark_ledger", "raid_member"):
             await self.conn.execute(f"DELETE FROM {table} WHERE uid = ?", (uid,))
         if owned:
@@ -465,6 +692,101 @@ class DataBase:
         async with self.conn.execute("SELECT doc FROM players WHERE uid = ?", (uid,)) as cur:
             row = await cur.fetchone()
             return json.loads(row[0]) if row else None
+
+    @_serialized
+    async def get_player_revision(self, uid: str) -> float | None:
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT updated_at FROM players WHERE uid = ?", (str(uid),)
+        ) as cur:
+            row = await cur.fetchone()
+        return float(row[0]) if row else None
+
+    @_serialized
+    async def get_player_snapshot(self, uid: str) -> tuple[dict[str, Any], float] | None:
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT doc, updated_at FROM players WHERE uid = ?", (str(uid),)
+        ) as cur:
+            row = await cur.fetchone()
+        return (json.loads(row[0]), float(row[1])) if row else None
+
+    @_serialized
+    async def get_trial_player(self, uid: str) -> dict[str, Any] | None:
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT revision, source_revision, doc FROM trial_players WHERE uid = ?", (str(uid),)
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None
+        return {"state": json.loads(row[2]), "revision": int(row[0]),
+                "source_revision": float(row[1])}
+
+    @_serialized
+    async def create_trial_player(self, uid: str, state: dict[str, Any],
+                                  source_revision: float, *,
+                                  expected_main_revision: float | None = None) -> bool:
+        assert self.conn is not None
+        revision = int(state.get("revision", 0) or 0)
+        if revision < 0:
+            raise ValueError("trial revision must be nonnegative")
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            payload = json.dumps(state, ensure_ascii=False)
+            if expected_main_revision is None:
+                cur = await self.conn.execute(
+                    "INSERT OR IGNORE INTO trial_players(uid, revision, source_revision, doc) "
+                    "VALUES (?, ?, ?, ?)",
+                    (str(uid), revision, float(source_revision), payload),
+                )
+            else:
+                cur = await self.conn.execute(
+                    "INSERT OR IGNORE INTO trial_players(uid, revision, source_revision, doc) "
+                    "SELECT ?, ?, ?, ? WHERE EXISTS ("
+                    "SELECT 1 FROM players WHERE uid = ? AND updated_at = ?)",
+                    (str(uid), revision, float(source_revision), payload,
+                     str(uid), float(expected_main_revision)),
+                )
+            if owned:
+                await self.conn.commit()
+            return cur.rowcount > 0
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def save_trial_player(self, uid: str, state: dict[str, Any],
+                                expected_revision: int) -> bool:
+        assert self.conn is not None
+        expected_revision = int(expected_revision)
+        revision = int(state.get("revision", -1))
+        if revision != expected_revision + 1:
+            return False
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = await self.conn.execute(
+                "UPDATE trial_players SET revision = ?, doc = ? WHERE uid = ? AND revision = ?",
+                (revision, json.dumps(state, ensure_ascii=False), str(uid), expected_revision),
+            )
+            if owned:
+                await self.conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def list_trial_players(self) -> list[str]:
+        assert self.conn is not None
+        async with self.conn.execute("SELECT uid FROM trial_players") as cur:
+            return [str(row[0]) for row in await cur.fetchall()]
 
     @_serialized
     async def save_player(self, doc: dict[str, Any]) -> None:
@@ -558,6 +880,581 @@ class DataBase:
 
 
     # ---- 黑暗动乱帝战 ----
+
+    @_serialized
+    async def get_dark_revolt(self) -> dict[str, Any] | None:
+        assert self.conn is not None
+        async with self.conn.execute("SELECT doc FROM dark_revolt_state WHERE id = 1") as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row[0])
+            return value if isinstance(value, dict) else None
+        except (TypeError, ValueError):
+            return None
+
+    @_serialized
+    async def claim_scheduled_dark_revolt(self, day: str,
+                                           schedule: dict[str, Any],
+                                           state: dict[str, Any],
+                                           calamity: dict[str, Any],
+                                           expected_event_id: str | None) -> bool:
+        """Atomically create daily claim, boss state and world snapshot in one transaction."""
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute("SELECT doc FROM dark_revolt_state WHERE id=1") as cur:
+                row = await cur.fetchone()
+            old = {}
+            if row:
+                try:
+                    old = json.loads(row[0])
+                except (TypeError, ValueError):
+                    old = {}
+            old = old if isinstance(old, dict) else {}
+            if expected_event_id is not None:
+                if str(old.get("event_id") or "") != str(expected_event_id):
+                    if owned:
+                        await self.conn.commit()
+                    return False
+            elif old.get("alive"):
+                if owned:
+                    await self.conn.commit()
+                return False
+            inserted = await self.conn.execute(
+                "INSERT OR IGNORE INTO dark_revolt_schedule(day_key,status,notice_status,doc) "
+                "VALUES(?,?,?,?)",
+                (str(day), "started", str(schedule.get("notice_status") or "complete"),
+                 json.dumps(schedule, ensure_ascii=False)),
+            )
+            if not inserted.rowcount:
+                if owned:
+                    await self.conn.commit()
+                return False
+            await self.conn.execute(
+                "INSERT INTO dark_revolt_state(id,doc) VALUES(1,?) "
+                "ON CONFLICT(id) DO UPDATE SET doc=excluded.doc",
+                (json.dumps(state, ensure_ascii=False),),
+            )
+            calamity["dark_revolt"] = state
+            await self.conn.execute(
+                "INSERT INTO calamity_state(id,doc) VALUES(1,?) "
+                "ON CONFLICT(id) DO UPDATE SET doc=excluded.doc",
+                (json.dumps(calamity, ensure_ascii=False),),
+            )
+            if owned:
+                await self.conn.commit()
+            return True
+        except BaseException:
+            if owned:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def save_dark_revolt(self, doc: dict[str, Any]) -> None:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        await self.conn.execute(
+            "INSERT OR REPLACE INTO dark_revolt_state (id, doc) VALUES (1, ?)",
+            (json.dumps(doc, ensure_ascii=False),),
+        )
+        if owned:
+            await self.conn.commit()
+
+    @_serialized
+    async def get_dark_revolt_settlement(self, event_id: str) -> dict[str, Any] | None:
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT doc FROM dark_revolt_settlements WHERE event_id=?", (str(event_id),)
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row[0])
+            return value if isinstance(value, dict) else None
+        except (TypeError, ValueError):
+            return None
+
+    @_serialized
+    async def save_dark_revolt_settlement(self, event_id: str, doc: dict[str, Any]) -> None:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        await self.conn.execute(
+            "INSERT INTO dark_revolt_settlements(event_id, doc) VALUES (?, ?) "
+            "ON CONFLICT(event_id) DO UPDATE SET doc=excluded.doc",
+            (str(event_id), json.dumps(doc, ensure_ascii=False)),
+        )
+        if owned:
+            await self.conn.commit()
+
+    @_serialized
+    async def save_dark_revolt_if_absent(self, doc: dict[str, Any],
+                                        expected_event_id: str | None = None) -> bool:
+        """Create/reopen only when no event is active and the expected predecessor still matches."""
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute("SELECT doc FROM dark_revolt_state WHERE id=1") as cur:
+                row = await cur.fetchone()
+            old = {}
+            if row:
+                try:
+                    old = json.loads(row[0])
+                except (TypeError, ValueError):
+                    old = {}
+            old = old if isinstance(old, dict) else {}
+            if old.get("alive") or (expected_event_id is not None
+                                     and str(old.get("event_id") or "") != str(expected_event_id)):
+                if owned:
+                    await self.conn.rollback()
+                return False
+            payload = json.dumps(doc, ensure_ascii=False)
+            if row:
+                await self.conn.execute("UPDATE dark_revolt_state SET doc=? WHERE id=1", (payload,))
+            else:
+                await self.conn.execute("INSERT INTO dark_revolt_state(id, doc) VALUES (1, ?)", (payload,))
+            if owned:
+                await self.conn.commit()
+            return True
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def get_dark_revolt_schedule(self, day: str) -> dict[str, Any] | None:
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT doc FROM dark_revolt_schedule WHERE day_key=?", (str(day),)
+        ) as cur:
+            row = await cur.fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row[0])
+            return value if isinstance(value, dict) else None
+        except (TypeError, ValueError):
+            return None
+
+    @_serialized
+    async def claim_dark_revolt_schedule(self, day: str, doc: dict[str, Any]) -> bool:
+        """Atomically claim one game day with event/outbox state inside caller transaction."""
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = await self.conn.execute(
+                "INSERT OR IGNORE INTO dark_revolt_schedule(day_key,status,notice_status,doc) "
+                "VALUES(?,?,?,?)",
+                (str(day), str(doc.get("status") or "started"),
+                 str(doc.get("notice_status") or "complete"),
+                 json.dumps(doc, ensure_ascii=False)),
+            )
+            claimed = cur.rowcount > 0
+            if owned:
+                await self.conn.commit()
+            return claimed
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def update_dark_revolt_schedule(self, day: str, doc: dict[str, Any]) -> None:
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute(
+                "SELECT status,doc FROM dark_revolt_schedule WHERE day_key=?", (str(day),)
+            ) as cur:
+                row = await cur.fetchone()
+            if not row:
+                status = str(doc.get("status") or "")
+                if status.startswith("skipped_"):
+                    notice_status = str(doc.get("notice_status") or "complete")
+                    await self.conn.execute(
+                        "INSERT OR IGNORE INTO dark_revolt_schedule(day_key,status,notice_status,doc) "
+                        "VALUES(?,?,?,?)",
+                        (str(day), status, notice_status, json.dumps(doc, ensure_ascii=False)),
+                    )
+                if owned:
+                    await self.conn.commit()
+                return
+            try:
+                current = json.loads(row[1])
+            except (TypeError, ValueError):
+                current = {}
+            current = current if isinstance(current, dict) else {}
+            incoming = dict(doc)
+
+            # A claimed start/event is immutable. Late skip/start snapshots cannot replace it.
+            if str(row[0]) == "started":
+                if str(incoming.get("event_id") or current.get("event_id") or "") != str(
+                        current.get("event_id") or ""):
+                    if owned:
+                        await self.conn.commit()
+                    return
+                merged = dict(current)
+                old_delivery = current.get("delivery") if isinstance(current.get("delivery"), dict) else {}
+                new_delivery = incoming.get("delivery") if isinstance(incoming.get("delivery"), dict) else {}
+                delivery = {str(key): dict(value) for key, value in old_delivery.items()
+                            if isinstance(value, dict)}
+                for route_key, value in new_delivery.items():
+                    if not isinstance(value, dict):
+                        continue
+                    old = delivery.get(str(route_key), {})
+                    old_status = str(old.get("status") or "pending")
+                    if str(route_key) not in delivery:
+                        delivery[str(route_key)] = {**value, "status": "pending"}
+                    else:
+                        # Full-record writes cannot claim or ACK routes; those transitions
+                        # require their dedicated atomic APIs and sender token.
+                        delivery[str(route_key)] = {**old, **{
+                            key: item for key, item in value.items()
+                            if key not in {"status", "lease_until", "claim_token"}
+                        }, "status": old_status}
+                merged["delivery"] = delivery
+                unresolved = {str(gid) for gid in (current.get("unresolved_groups") or [])}
+                unresolved.update(str(gid) for gid in (incoming.get("unresolved_groups") or []))
+                resolved_groups = {str(item.get("group_id") or "") for item in delivery.values()}
+                merged["unresolved_groups"] = sorted(unresolved - resolved_groups)
+                terminal = {"sent", "skipped", "uncertain"}
+                notice_complete = (not merged["unresolved_groups"]
+                                   and all(value.get("status") in terminal
+                                           for value in delivery.values()))
+                merged["notice_status"] = "complete" if notice_complete else "pending"
+                # A per-route ACK may update error metadata, but never the event/message snapshot.
+                payload = merged
+                status = "started"
+            else:
+                # Skip records are terminal too. They may be claimed once but cannot later be
+                # overwritten by a started event or another concurrent skip reason.
+                if str(row[0]).startswith("skipped_"):
+                    if owned:
+                        await self.conn.commit()
+                    return
+                payload = incoming
+                status = str(incoming.get("status") or "starting")
+                notice_complete = str(incoming.get("notice_status") or "complete") == "complete"
+            await self.conn.execute(
+                "UPDATE dark_revolt_schedule SET status=?,notice_status=?,doc=? WHERE day_key=?",
+                (status, "complete" if notice_complete else "pending",
+                 json.dumps(payload, ensure_ascii=False), str(day)),
+            )
+            if owned:
+                await self.conn.commit()
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def pending_dark_revolt_notices(self) -> list[tuple[str, dict[str, Any]]]:
+        """Return durable pending announcements for catch-up delivery after restart."""
+        assert self.conn is not None
+        async with self.conn.execute(
+            "SELECT day_key, doc FROM dark_revolt_schedule "
+            "WHERE status='started' AND notice_status='pending' ORDER BY day_key"
+        ) as cur:
+            rows = await cur.fetchall()
+        result = []
+        for row in rows:
+            try:
+                value = json.loads(row[1])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, dict):
+                result.append((str(row[0]), value))
+        return result
+
+    @_serialized
+    async def claim_dark_revolt_notice_route(self, day: str, route_key: str) -> bool:
+        """Atomically reserve one pending route so concurrent workers cannot send it twice."""
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute(
+                "SELECT status,doc FROM dark_revolt_schedule WHERE day_key=?", (str(day),)
+            ) as cur:
+                row = await cur.fetchone()
+            if not row or str(row[0]) != "started":
+                if owned:
+                    await self.conn.commit()
+                return False
+            try:
+                record = json.loads(row[1])
+            except (TypeError, ValueError):
+                record = {}
+            record = record if isinstance(record, dict) else {}
+            deliveries = record.get("delivery")
+            deliveries = deliveries if isinstance(deliveries, dict) else {}
+            route = deliveries.get(str(route_key))
+            if not isinstance(route, dict):
+                if owned:
+                    await self.conn.commit()
+                return False
+            route_status = str(route.get("status"))
+            now = time.time()
+            lease_until = float(route.get("lease_until", 0) or 0)
+            if route_status in {"sending", "uncertain"} and lease_until > now:
+                if owned:
+                    await self.conn.commit()
+                return False
+            if route_status in {"sending", "uncertain"}:
+                # Send acceptance may be unknown after a process crash. Keep the route
+                # terminal to avoid duplicate proactive messages.
+                route["status"] = "uncertain"
+                route["lease_until"] = 0
+                route.pop("claim_token", None)
+                record["delivery"] = deliveries
+                record["notice_status"] = "complete" if (
+                    not record.get("unresolved_groups") and all(
+                        isinstance(value, dict)
+                        and value.get("status") in {"sent", "skipped", "uncertain"}
+                        for value in deliveries.values())) else "pending"
+                await self.conn.execute(
+                    "UPDATE dark_revolt_schedule SET notice_status=?,doc=? WHERE day_key=?",
+                    (record["notice_status"], json.dumps(record, ensure_ascii=False), str(day)),
+                )
+                if owned:
+                    await self.conn.commit()
+                return False
+            if route_status != "pending":
+                if owned:
+                    await self.conn.commit()
+                return False
+            route["status"] = "sending"
+            route["lease_until"] = time.time() + 120
+            route["claim_token"] = str(time.time_ns())
+            record["delivery"] = deliveries
+            record["notice_status"] = "pending"
+            await self.conn.execute(
+                "UPDATE dark_revolt_schedule SET notice_status='pending',doc=? WHERE day_key=?",
+                (json.dumps(record, ensure_ascii=False), str(day)),
+            )
+            if owned:
+                await self.conn.commit()
+            return True
+        except BaseException:
+            if owned:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def recover_dark_revolt_notice_routes(self, day: str,
+                                                now: float | None = None) -> bool:
+        """Mark expired in-flight sends uncertain; never auto-repeat an ambiguous push."""
+        assert self.conn is not None
+        now = time.time() if now is None else float(now)
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute(
+                "SELECT status,doc FROM dark_revolt_schedule WHERE day_key=?", (str(day),)
+            ) as cur:
+                row = await cur.fetchone()
+            if not row or str(row[0]) != "started":
+                if owned:
+                    await self.conn.commit()
+                return False
+            try:
+                record = json.loads(row[1])
+            except (TypeError, ValueError):
+                record = {}
+            record = record if isinstance(record, dict) else {}
+            deliveries = record.get("delivery")
+            deliveries = deliveries if isinstance(deliveries, dict) else {}
+            changed = False
+            for route in deliveries.values():
+                if (isinstance(route, dict) and route.get("status") == "sending"
+                        and float(route.get("lease_until", 0) or 0) <= now):
+                    route["status"] = "uncertain"
+                    route["lease_until"] = 0
+                    route.pop("claim_token", None)
+                    route["last_error"] = "发送结果未确认；为避免重复推送，已标记为状态未知。"
+                    changed = True
+            if changed:
+                record["delivery"] = deliveries
+                terminal = {"sent", "skipped", "uncertain"}
+                complete = (not record.get("unresolved_groups") and all(
+                    isinstance(route, dict) and route.get("status") in terminal
+                    for route in deliveries.values()))
+                record["notice_status"] = "complete" if complete else "pending"
+                await self.conn.execute(
+                    "UPDATE dark_revolt_schedule SET notice_status=?,doc=? WHERE day_key=?",
+                    (record["notice_status"], json.dumps(record, ensure_ascii=False), str(day)),
+                )
+            if owned:
+                await self.conn.commit()
+            return changed
+        except BaseException:
+            if owned:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def ack_dark_revolt_notice_route(self, day: str, route_key: str,
+                                           status: str, error: str = "",
+                                           claim_token: str = "") -> bool:
+        """Commit one route result without rewriting a stale event/outbox snapshot."""
+        assert self.conn is not None
+        allowed = {"pending", "sent", "skipped", "uncertain"}
+        status = str(status)
+        if status not in allowed:
+            raise ValueError("invalid dark revolt route acknowledgement")
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute(
+                "SELECT status,doc FROM dark_revolt_schedule WHERE day_key=?", (str(day),)
+            ) as cur:
+                row = await cur.fetchone()
+            if not row or str(row[0]) != "started":
+                if owned:
+                    await self.conn.commit()
+                return False
+            try:
+                record = json.loads(row[1])
+            except (TypeError, ValueError):
+                record = {}
+            record = record if isinstance(record, dict) else {}
+            deliveries = record.get("delivery")
+            deliveries = deliveries if isinstance(deliveries, dict) else {}
+            route = deliveries.get(str(route_key))
+            if not isinstance(route, dict):
+                if owned:
+                    await self.conn.commit()
+                return False
+            old_status = str(route.get("status") or "pending")
+            terminal = {"sent", "skipped", "uncertain"}
+            if old_status in terminal:
+                if owned:
+                    await self.conn.commit()
+                return old_status == status
+            if old_status == "sending" and status in terminal | {"pending"}:
+                if str(claim_token) != str(route.get("claim_token") or ""):
+                    if owned:
+                        await self.conn.commit()
+                    return False
+                route["status"] = status
+                route["lease_until"] = 0
+                route.pop("claim_token", None)
+                if error:
+                    route["last_error"] = str(error)[:240]
+                else:
+                    route.pop("last_error", None)
+            elif old_status == "pending" and status == "pending":
+                if owned:
+                    await self.conn.commit()
+                return True
+            elif old_status == "pending" and status in terminal:
+                # Sender snapshots are tied to their lease token and cannot ACK a route
+                # that another sender has already reserved.
+                if owned:
+                    await self.conn.commit()
+                return False
+            else:
+                if owned:
+                    await self.conn.commit()
+                return False
+            record["delivery"] = deliveries
+            unresolved = [str(gid) for gid in (record.get("unresolved_groups") or [])]
+            notice_complete = (not unresolved and all(
+                isinstance(value, dict) and value.get("status") in terminal
+                for value in deliveries.values()))
+            record["notice_status"] = "complete" if notice_complete else "pending"
+            await self.conn.execute(
+                "UPDATE dark_revolt_schedule SET notice_status=?,doc=? WHERE day_key=?",
+                (record["notice_status"], json.dumps(record, ensure_ascii=False), str(day)),
+            )
+            if owned:
+                await self.conn.commit()
+            return True
+        except BaseException:
+            if owned:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def replace_dark_revolt_unresolved_routes(
+        self, day: str, group_id: str, routes: list[tuple[str, str]],
+    ) -> bool:
+        """Resolve one original group id into platform routes without stale JSON writes."""
+        assert self.conn is not None
+        owned = not self.conn.in_transaction
+        if owned:
+            await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            async with self.conn.execute(
+                "SELECT status,doc FROM dark_revolt_schedule WHERE day_key=?", (str(day),)
+            ) as cur:
+                row = await cur.fetchone()
+            if not row or str(row[0]) != "started":
+                if owned:
+                    await self.conn.commit()
+                return False
+            try:
+                record = json.loads(row[1])
+            except (TypeError, ValueError):
+                record = {}
+            record = record if isinstance(record, dict) else {}
+            unresolved = [str(value) for value in (record.get("unresolved_groups") or [])]
+            if str(group_id) not in unresolved:
+                if owned:
+                    await self.conn.commit()
+                return False
+            delivery = record.get("delivery")
+            delivery = delivery if isinstance(delivery, dict) else {}
+            for platform_id, resolved_group in routes:
+                route_key = f"{platform_id}:{resolved_group}"
+                delivery.setdefault(route_key, {
+                    "platform_id": str(platform_id), "group_id": str(resolved_group),
+                    "status": "pending",
+                })
+            record["delivery"] = delivery
+            record["unresolved_groups"] = [value for value in unresolved if value != str(group_id)]
+            record["notice_status"] = "complete" if (
+                not record["unresolved_groups"] and all(
+                    isinstance(value, dict) and value.get("status") in {"sent", "skipped", "uncertain"}
+                    for value in delivery.values())) else "pending"
+            await self.conn.execute(
+                "UPDATE dark_revolt_schedule SET notice_status=?,doc=? WHERE day_key=?",
+                (record["notice_status"], json.dumps(record, ensure_ascii=False), str(day)),
+            )
+            if owned:
+                await self.conn.commit()
+            return True
+        except BaseException:
+            if owned:
+                await self.conn.rollback()
+            raise
+
+    @_serialized
+    async def registered_group_routes(self, group_ids: list[str]) -> list[tuple[str, str]]:
+        """Resolve original QQ group IDs to registered AstrBot platform routes."""
+        assert self.conn is not None
+        ids = list(dict.fromkeys(str(value) for value in group_ids if str(value)))
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        async with self.conn.execute(
+            f"SELECT platform_id,group_id FROM qq_groups WHERE group_id IN ({placeholders}) "
+            "ORDER BY platform_id,group_id", ids
+        ) as cur:
+            return [(str(row[0]), str(row[1])) for row in await cur.fetchall()]
 
     @_serialized
     async def get_dark_boss(self) -> Optional[dict[str, Any]]:
@@ -1275,6 +2172,45 @@ class DataBase:
         if owned:
             await self.conn.commit()
 
+    async def adjust_sect_fund(self, name: str, delta: int, *, cap: int | None = None,
+                               level: int | None = None) -> dict[str, Any] | None:
+        """原子调整基金；不足或超过上限时拒绝，成功时可同步更新等级。"""
+        assert self.conn is not None
+        async with self.transaction(immediate=True):
+            async with self.conn.execute(
+                "SELECT name, master_uid, level, fund, created_at, score FROM sects WHERE name = ?",
+                (str(name),),
+            ) as cur:
+                row = await cur.fetchone()
+            if not row:
+                return None
+            fund = int(row[3]) + int(delta)
+            if fund < 0 or (cap is not None and fund > int(cap)):
+                return None
+            new_level = int(row[2]) if level is None else int(level)
+            await self.conn.execute(
+                "UPDATE sects SET level = ?, fund = ? WHERE name = ?",
+                (new_level, fund, str(name)),
+            )
+            return {"name": row[0], "master_uid": row[1], "level": new_level,
+                    "fund": fund, "created_at": row[4], "score": row[5]}
+
+    async def adjust_sect_fund_floor(self, name: str, delta: int) -> dict[str, Any] | None:
+        """原子调整基金并将最低值限制为零，等级保持不变。"""
+        assert self.conn is not None
+        async with self.transaction(immediate=True):
+            async with self.conn.execute(
+                "SELECT name, master_uid, level, fund, created_at, score FROM sects WHERE name = ?",
+                (str(name),),
+            ) as cur:
+                row = await cur.fetchone()
+            if not row:
+                return None
+            fund = max(0, int(row[3]) + int(delta))
+            await self.conn.execute("UPDATE sects SET fund = ? WHERE name = ?", (fund, str(name)))
+            return {"name": row[0], "master_uid": row[1], "level": int(row[2]),
+                    "fund": fund, "created_at": row[4], "score": row[5]}
+
     @_serialized
     async def delete_sect(self, name: str) -> None:
         assert self.conn is not None
@@ -1319,8 +2255,10 @@ class DataBase:
         assert self.conn is not None
         owned = not self.conn.in_transaction
         cur = await self.conn.execute("DELETE FROM players WHERE uid = ?", (str(uid),))
+        await self.conn.execute("DELETE FROM trial_players WHERE uid = ?", (str(uid),))
         await self.conn.execute("DELETE FROM inventory WHERE uid = ?", (str(uid),))
         await self.conn.execute("DELETE FROM daily_tasks WHERE uid = ?", (str(uid),))
+        await self.conn.execute("DELETE FROM daily_action_claims WHERE uid = ?", (str(uid),))
         if owned:
             await self.conn.commit()
         return cur.rowcount > 0
@@ -1342,14 +2280,21 @@ class DataBase:
         """诸天初始化：清空给定表的全部行（db_info 不传即不动版本号）。"""
         assert self.conn is not None
         owned = not self.conn.in_transaction
-        counts: dict[str, int] = {}
-        for table in tables:
-            async with self.conn.execute(f"SELECT COUNT(*) FROM {table}") as cur:
-                counts[table] = int((await cur.fetchone())[0])
-            await self.conn.execute(f"DELETE FROM {table}")
         if owned:
-            await self.conn.commit()
-        return counts
+            await self.conn.execute("BEGIN IMMEDIATE")
+        counts: dict[str, int] = {}
+        try:
+            for table in tables:
+                async with self.conn.execute(f"SELECT COUNT(*) FROM {table}") as cur:
+                    counts[table] = int((await cur.fetchone())[0])
+                await self.conn.execute(f"DELETE FROM {table}")
+            if owned:
+                await self.conn.commit()
+            return counts
+        except BaseException:
+            if owned and self.conn.in_transaction:
+                await self.conn.rollback()
+            raise
 
     async def backup_to(self, path: Path) -> Path:
         """一致性快照（VACUUM INTO）；同名文件已存在时自动加序号，不覆盖旧备份。
@@ -1708,6 +2653,103 @@ async def _v23_item_grant_orders(conn: aiosqlite.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS grant_state ("
         " id INTEGER PRIMARY KEY CHECK (id = 1),"
         " doc TEXT NOT NULL)"
+    )
+
+
+async def _v24_dark_revolt(conn: aiosqlite.Connection) -> None:
+    await conn.execute("CREATE TABLE IF NOT EXISTS dark_revolt_state (id INTEGER PRIMARY KEY CHECK(id=1), doc TEXT NOT NULL)")
+    await conn.execute("CREATE TABLE IF NOT EXISTS dark_revolt_settlements (event_id TEXT PRIMARY KEY, doc TEXT NOT NULL)")
+
+
+async def _v25_dark_revolt_schedule(conn: aiosqlite.Connection) -> None:
+    await conn.execute(
+        "CREATE TABLE IF NOT EXISTS dark_revolt_schedule (day_key TEXT PRIMARY KEY, "
+        "status TEXT NOT NULL DEFAULT 'starting', notice_status TEXT NOT NULL DEFAULT 'pending', doc TEXT NOT NULL)"
+    )
+
+
+async def _v26_dark_revolt_schedule_outbox(conn: aiosqlite.Connection) -> None:
+    async with conn.execute("PRAGMA table_info(dark_revolt_schedule)") as cur:
+        columns = {str(row[1]) for row in await cur.fetchall()}
+    if "status" not in columns:
+        await conn.execute("ALTER TABLE dark_revolt_schedule ADD COLUMN status TEXT NOT NULL DEFAULT 'starting'")
+    if "notice_status" not in columns:
+        await conn.execute("ALTER TABLE dark_revolt_schedule ADD COLUMN notice_status TEXT NOT NULL DEFAULT 'pending'")
+    async with conn.execute("SELECT day_key, doc FROM dark_revolt_schedule") as cur:
+        rows = await cur.fetchall()
+    for day, raw in rows:
+        try:
+            record = json.loads(raw)
+        except (TypeError, ValueError):
+            record = {}
+        record = record if isinstance(record, dict) else {}
+        status = str(record.get("status") or "started")
+        deliveries = record.get("delivery")
+        deliveries = deliveries if isinstance(deliveries, dict) else {}
+        pending = bool(record.get("unresolved_groups")) or any(
+            isinstance(route, dict) and route.get("status") in {"pending", "sending"}
+            for route in deliveries.values()
+        )
+        notice_status = str(record.get("notice_status") or ("pending" if pending else "complete"))
+        record.update(status=status, notice_status=notice_status)
+        await conn.execute(
+            "UPDATE dark_revolt_schedule SET status=?, notice_status=?, doc=? WHERE day_key=?",
+            (status, notice_status, json.dumps(record, ensure_ascii=False), str(day)),
+        )
+
+
+async def _v27_dark_revolt_schedule_atomic_claim(conn: aiosqlite.Connection) -> None:
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dark_revolt_schedule_notice "
+        "ON dark_revolt_schedule(status, notice_status, day_key)"
+    )
+
+
+async def _v28_dark_revolt_schedule_claim_fix(conn: aiosqlite.Connection) -> None:
+    async with conn.execute("PRAGMA table_info(dark_revolt_schedule)") as cur:
+        columns = {str(row[1]) for row in await cur.fetchall()}
+    if "status" not in columns or "notice_status" not in columns:
+        async with conn.execute("SELECT day_key, doc FROM dark_revolt_schedule ORDER BY day_key") as cur:
+            rows = await cur.fetchall()
+        await conn.execute("ALTER TABLE dark_revolt_schedule RENAME TO dark_revolt_schedule_legacy")
+        await conn.execute(
+            "CREATE TABLE dark_revolt_schedule(day_key TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "notice_status TEXT NOT NULL, doc TEXT NOT NULL)"
+        )
+        for day, raw in rows:
+            try:
+                record = json.loads(raw)
+            except (TypeError, ValueError):
+                record = {}
+            record = record if isinstance(record, dict) else {}
+            deliveries = record.get("delivery") if isinstance(record.get("delivery"), dict) else {}
+            pending = bool(record.get("unresolved_groups")) or any(
+                isinstance(item, dict) and item.get("status") in {"pending", "sending"}
+                for item in deliveries.values()
+            )
+            status = str(record.get("status") or "starting")
+            notice = str(record.get("notice_status") or ("pending" if pending else "complete"))
+            record.update(status=status, notice_status=notice)
+            await conn.execute(
+                "INSERT OR REPLACE INTO dark_revolt_schedule(day_key,status,notice_status,doc) VALUES(?,?,?,?)",
+                (str(day), status, notice, json.dumps(record, ensure_ascii=False)),
+            )
+        await conn.execute("DROP TABLE dark_revolt_schedule_legacy")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dark_revolt_schedule_day ON dark_revolt_schedule(day_key)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_dark_revolt_schedule_outbox ON dark_revolt_schedule(status,notice_status,day_key)")
+
+
+async def _v29_trial_players(conn: aiosqlite.Connection) -> None:
+    await conn.execute(
+        "CREATE TABLE IF NOT EXISTS trial_players (uid TEXT PRIMARY KEY, revision INTEGER NOT NULL, "
+        "source_revision REAL NOT NULL, doc TEXT NOT NULL)"
+    )
+
+
+async def _v30_daily_action_claims(conn: aiosqlite.Connection) -> None:
+    await conn.execute(
+        "CREATE TABLE IF NOT EXISTS daily_action_claims (uid TEXT NOT NULL, action TEXT NOT NULL, "
+        "day TEXT NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(uid, action, day))"
     )
 
 

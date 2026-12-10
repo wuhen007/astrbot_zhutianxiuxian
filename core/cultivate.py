@@ -106,13 +106,56 @@ def end_cultivate(
     max_minutes: int,
     period_minutes: int = 30,
 ) -> tuple[bool, str, PlayerDoc]:
+    ok, msg, result, _minutes, _base, _gained = _end_cultivate(
+        doc, now, exp_per_min, max_minutes, period_minutes)
+    return ok, msg, result
+
+
+def end_cultivate_with_treasures(
+    doc: PlayerDoc, now: float, exp_per_min: int, max_minutes: int,
+    inv: dict[str, int], period_minutes: int = 30,
+    extra_cultivation_multiplier: float = 1.0, decree_active: bool = False,
+) -> tuple[bool, str, PlayerDoc, dict[str, int]]:
+    """Original conditional secret-treasure bonuses; return item debits to commit atomically."""
+    ok, msg, result, minutes, base_gain, _cultivation_gain = _end_cultivate(
+        doc, now, exp_per_min, max_minutes, period_minutes,
+        extra_cultivation_multiplier, decree_active)
+    delta: dict[str, int] = {}
+    if not ok or minutes < period_minutes:
+        return ok, msg, result, delta
+    modao = int(doc.ext.get("modao", 0) or 0)
+    if int(inv.get("魔界秘宝", 0) or 0) > 0 and modao > 999:
+        extra = max(0, int(base_gain * 0.15))
+        result.exp += extra
+        delta["魔界秘宝"] = -1
+        msg += f"\n消耗【魔界秘宝】，额外修为 +{extra:,}。"
+    linggen = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), dict) else {}
+    if (int(inv.get("神界秘宝", 0) or 0) > 0 and modao < 1
+            and (str(linggen.get("type") or "") == "转生"
+                 or int(doc.realm_index) + 1 > 41)):
+        extra = max(0, int(base_gain * 0.10))
+        result.ext["xueqi"] = int(result.ext.get("xueqi", 0) or 0) + extra
+        delta["神界秘宝"] = -1
+        msg += f"\n消耗【神界秘宝】，额外血气 +{extra:,}。"
+    return ok, msg, result, delta
+
+
+def _end_cultivate(
+    doc: PlayerDoc,
+    now: float,
+    exp_per_min: int,
+    max_minutes: int,
+    period_minutes: int = 30,
+    extra_cultivation_multiplier: float = 1.0,
+    decree_active: bool = False,
+) -> tuple[bool, str, PlayerDoc, int, int, int]:
     """出关：惰性结算。
 
     对齐原版 biguan_jiesuan：结算分钟数按 period（原版 30 分钟）向下取整为周期倍数，
     不足一个周期无收益；单次受 max_minutes 上限约束（原版 30×240=7200）。
     """
     if doc.state != "闭关中":
-        return False, "道友尚未闭关，何谈出关？", doc
+        return False, "道友尚未闭关，何谈出关？", doc, 0, 0, 0
 
     d = doc.model_copy(deep=True)
     elapsed = max(0.0, (now - d.state_start) / 60)
@@ -128,27 +171,36 @@ def end_cultivate(
     # 周期取整（原版：满足 30 分钟才结算一次，不足不给收益）
     floored = int(counted // period_minutes) * period_minutes if period_minutes > 0 else int(counted)
     if floored < period_minutes:
-        return True, "【闭关·周期不足】闭关不足一个周期（30 分钟），未能有所精进。", d
+        return True, "【闭关·周期不足】闭关不足一个周期（30 分钟），未能有所精进。", d, 0, 0, 0
 
-    gained = int(floored * exp_per_min)
-    # W8-C2 先天至宝修炼收益倍率；计时缩短已折算进 credited 分钟。
+    base_gain = int(floored * exp_per_min)
+    # Innate treasure yield is applied once here.
     try:
         from . import xtzb as _xt
         yield_mult = _xt.yield_mult(d, "cultivate")
-        if yield_mult > 1:
-            gained = int(gained * yield_mult)
     except Exception:
-        pass
+        yield_mult = 1.0
+    # PlayerControl.biguan_jiesuan multiplies all cultivation modifiers before flooring.
+    gained = int(base_gain * max(0.1, float(yield_mult or 1.0))
+                 * max(0.1, float(extra_cultivation_multiplier or 1.0))
+                 * (1.5 if decree_active else 1.0))
     # 丹药 buff（原版 dy 体系）：炼神之力 → 修为转血气；辟谷/炼神次数各消耗 1
     buffs = dict(d.ext.get("buffs") or {})
     big = buffs.get("biguan") if isinstance(buffs.get("biguan"), dict) else {}
     lian = buffs.get("lianti") if isinstance(buffs.get("lianti"), dict) else {}
     buff_notes = []
-    if int(float(lian.get("times", 0) or 0)) > 0:
-        d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + gained
-        buff_notes.append(f"炼神之力发动，本次 {gained} 修为尽数化为血气")
+    transformed = int(float(lian.get("times", 0) or 0)) > 0
+    awarded = gained
+    if transformed:
+        awarded = int(gained * max(0.0, float(lian.get("ratio", 1.0))))
+        d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + awarded
+        buff_notes.append(f"炼神之力发动，本次修炼化为血气 +{awarded:,}")
     else:
         d.exp += gained
+    imperial_blood = int(gained * 0.35) if decree_active else 0
+    if imperial_blood:
+        d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + imperial_blood
+        buff_notes.append(f"人皇敕令额外淬炼血气 +{imperial_blood:,}")
     if int(float(big.get("times", 0) or 0)) > 0:
         left = int(float(big["times"])) - 1
         if left > 0:
@@ -171,9 +223,20 @@ def end_cultivate(
         d.ext["buffs"] = buffs
     elif "buffs" in d.ext:
         d.ext.pop("buffs", None)
+    # 原版 biguan_jiesuan：出关回血 = 血量上限 × 2% × 结算分钟数
+    max_hp = int(d.ext.get("hp_max") or d.ext.get("base_hp") or 0)
+    healed = 0
+    if max_hp > 0:
+        heal = int(max_hp * 0.02) * floored
+        cur = int(d.ext.get("hp", max_hp) or 0)
+        healed = max(0, min(max_hp - cur, heal))
+        if healed:
+            d.ext["hp"] = cur + healed
     notes = []
     if buff_notes:
         notes.append("；".join(buff_notes))
+    if healed:
+        notes.append(f"气血回复 {healed} 点（{d.ext['hp']} / {max_hp}）")
     if planned and credited >= int(planned):
         notes.append("已到计划时长，按计划结算")
     elif elapsed > max_minutes:
@@ -181,9 +244,11 @@ def end_cultivate(
     tail = f"（{'；'.join(notes)}）" if notes else ""
     return True, (
         f"【闭关·出关】闭关 {int(elapsed)} 分钟（计 {floored} 分钟），"
-        f"{'血气增进' if int(float(lian.get('times', 0) or 0)) > 0 else '修为增进'} {gained} 点{tail}。\n"
+        f"{'血气增进' if transformed else '修为增进'} {awarded} 点{tail}。\n"
         f"当前修为：{d.exp}"
-    ), d
+    ), d, floored, base_gain, gained
+
+
 
 
 # ---------------------------------------------------------------- 降妖（原版 PlayerControl.Dagong / endWork）

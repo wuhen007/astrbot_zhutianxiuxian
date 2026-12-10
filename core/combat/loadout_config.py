@@ -66,7 +66,9 @@ def options(doc: Any, type_: str, pools: Mapping[str, Any],
     """可配置技能名：条目归属（熟练度归属/name）必须是已学功法。"""
     if learned is None:
         learned = set(getattr(doc, "ext", {}).get("gongfa") or [])
-    pool = pools.get(POOL_OF.get(type_, "")) or []
+    pool = list(pools.get(POOL_OF.get(type_, "")) or [])
+    if type_ == "生机":
+        pool.extend(pools.get("revive") or [])
     seen: list[str] = []
     for entry in pool:
         if not isinstance(entry, Mapping):

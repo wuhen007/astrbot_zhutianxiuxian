@@ -26,12 +26,14 @@ MIN_REALM = 5
 
 DAILY_EXP = 500
 WEEKLY_EXP = 3000
+PENDING_EXP_CAP = 1000
 TRIAL_DAILY_TASK_TARGET = 7
-DAILY_GOALS = {"seclusion": 1, "raid": 1, "alchemy": 1}
+DAILY_GOALS = {"seclusion": 1, "raid": 1, "alchemy": 1, "dungeon": 3}
 WEEKLY_GOALS = {"daily_task": 5, "tianjiao": 5, "stone_market": 5,
                 "spirit_heart": 100, "dungeon": 20}
 
-DAILY_LABELS = {"seclusion": "闭关出关", "raid": "讨伐/战斗", "alchemy": "炼丹/打造"}
+DAILY_LABELS = {"seclusion": "闭关出关", "raid": "讨伐/战斗", "alchemy": "炼丹/打造",
+                "dungeon": "副本历练"}
 WEEKLY_LABELS = {"daily_task": "完成每日修行任务", "tianjiao": "讨伐天骄",
                  "stone_market": "源石坊购石", "spirit_heart": "消耗心神",
                  "dungeon": "副本成功探索"}
@@ -65,6 +67,7 @@ def system_of(doc: Mapping) -> dict:
     w.setdefault("step", 0)
     w.setdefault("level", 0)
     w.setdefault("exp", 0)
+    w.setdefault("pending_exp", 0)
     w.setdefault("claimed", [])
     w.setdefault("daily", {})
     w.setdefault("weekly", {})
@@ -155,6 +158,36 @@ def record_weekly(w: dict, kind: str, n: int = 1, now: float | None = None) -> d
     return {"changed": week["prog"][kind] != before, "progress": week["prog"][kind]}
 
 
+def record_dungeon_success(w: dict, now: float) -> dict[str, Any]:
+    """Record one source dungeon clear, including its 3/day +500 Wenxian reward."""
+    daily = daily_of(w, now)
+    before = int(daily["prog"].get("dungeon", 0) or 0)
+    daily["prog"]["dungeon"] = min(DAILY_GOALS["dungeon"], before + 1)
+    weekly = record_weekly(w, "dungeon", 1, now)
+    completed = daily["prog"]["dungeon"] >= DAILY_GOALS["dungeon"]
+    rewarded = "dungeon" in (daily.get("claimed") or [])
+    if completed and not rewarded:
+        daily["claimed"] = list(daily.get("claimed") or []) + ["dungeon"]
+    return {"daily_progress": daily["prog"]["dungeon"],
+            "daily_completed": completed and not rewarded,
+            "weekly_progress": weekly["progress"]}
+
+
+def apply_dungeon_success(w: dict, now: float) -> dict[str, Any]:
+    """Record source-compatible per-clear progress and one-time daily reward."""
+    result = record_dungeon_success(w, now)
+    result["daily_reward_exp"] = 0
+    if result["daily_completed"]:
+        if w.get("active"):
+            w["level"], w["exp"] = add_exp(w, DAILY_EXP)
+            result["daily_reward_exp"] = DAILY_EXP
+        else:
+            before = min(PENDING_EXP_CAP, max(0, int(w.get("pending_exp", 0) or 0)))
+            w["pending_exp"] = min(PENDING_EXP_CAP, before + DAILY_EXP)
+            result["daily_reward_exp"] = w["pending_exp"] - before
+    return result
+
+
 def track(w: dict, kind: str, n: int = 1, now: float | None = None) -> None:
     """任务进度埋桩（闭关/讨伐/炼丹）。"""
     now = now or time.time()
@@ -217,6 +250,14 @@ def activate(w: dict, realm_index: int) -> tuple[bool, str, dict]:
         return False, "\n".join(lines), w
     w["active"] = True
     w["level"] = max(1, int(w.get("level", 0)))
+    pending = min(PENDING_EXP_CAP, max(0, int(w.get("pending_exp", 0) or 0)))
+    w["pending_exp"] = 0
+    if pending:
+        w["level"], w["exp"] = add_exp(w, pending)
+    wx_trial = w.get("trial") if isinstance(w.get("trial"), dict) else {}
+    daily_progress = min(TRIAL_DAILY_TASK_TARGET,
+                         max(0, int(wx_trial.get("dailyTasks", 0) or 0)))
+    w["pending_exp"] = 0
     return True, (f"问仙令归位！当前等级 {w['level']}。\n"
                   "每日任务每项首次完成 +500 经验（#问仙令任务），升级后 #领取问仙令 级 领奖。"), w
 

@@ -29,6 +29,44 @@ class LegacyImportTests(unittest.TestCase):
         self.assertFalse(warnings)
         self.assertFalse(inv_warnings)
 
+    def test_player_import_migrates_legacy_proficiency_and_daily_state(self):
+        doc, warnings = normalize_player({
+            "名号": "旧档道友", "学习的功法": ["斗字秘", "皆字秘"],
+            "功法熟练度": {"斗字秘": 780, "皆字秘": 1200, "未知功法": 40,
+                           "坏数据": "not-a-number"},
+            "功法熟练度每日": {"日期": "2026-12-09",
+                               "收益": {"斗字秘": 7, "皆字秘": 27}},
+        }, "legacy-prof")
+
+        assert doc["ext"]["prof"] == {
+            "斗字秘": 780, "皆字秘": 1000, "未知功法": 40,
+        }
+        assert doc["ext"]["prof_daily"] == {
+            "date": "2026-12-09", "gains": {"斗字秘": 7, "皆字秘": 20},
+        }
+        assert doc["ext"]["legacy_source"]["功法熟练度"]["斗字秘"] == 780
+        assert "坏数据" not in doc["ext"]["prof"]
+        assert warnings == []
+
+    def test_player_model_migration_preserves_existing_python_proficiency(self):
+        from core.player import PlayerDoc
+
+        doc = PlayerDoc(uid="legacy-prof", ext={
+            "prof": {"斗字秘": 900, "本地新增": 5},
+            "prof_daily": {"date": "2026-12-09", "gains": {"斗字秘": 12}},
+            "legacy_source": {
+                "功法熟练度": {"斗字秘": 400, "皆字秘": 100},
+                "功法熟练度每日": {"日期": "2026-12-09", "收益": {
+                    "斗字秘": 4, "皆字秘": 8,
+                }},
+            },
+        })
+
+        assert doc.ext["prof"] == {"斗字秘": 900, "本地新增": 5, "皆字秘": 100}
+        assert doc.ext["prof_daily"] == {
+            "date": "2026-12-09", "gains": {"斗字秘": 12, "皆字秘": 8},
+        }
+
     def test_equipment_file_maps_to_python_slots(self):
         equipment, warnings = normalize_equipment({
             "武器": {"name": "烂铁匕首"}, "护具": {"name": "破铜护具"},

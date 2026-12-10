@@ -691,12 +691,13 @@ def repair_all(w: dict, is_admin: bool) -> tuple[bool, str, dict, list]:
                f"永寂名单 {n} 人归位。", ops)
 
 
-def record_yongji(w: dict, players: list[tuple[str, str, str, int]], now: float) -> int:
+def record_yongji(w: dict, players: list[tuple[str, str, str, int]], now: float,
+                  tier_floor: int = GATE_YONGJI) -> int:
     """位面被毁时登记名单（不删档、不传送）。players: (uid, name, current_plane, tier)。"""
     dead = set(w["plane_log"])
     n = 0
     for uid, name, plane, tier in players:
-        if plane in dead and tier < GATE_YONGJI and uid not in w["yongji"]:
+        if plane in dead and tier < tier_floor and uid not in w["yongji"]:
             w["yongji"][uid] = {"name": name, "plane": plane, "at": now}
             n += 1
     return n

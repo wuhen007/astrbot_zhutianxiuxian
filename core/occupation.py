@@ -135,6 +135,71 @@ def produce(
     return items, source, stones, title
 
 
+def hunt_yield(minutes: int, level: int, rng: Any) -> dict[str, int]:
+    """Original #狩猎 settlement: five equal food bundles, 15-minute payout steps."""
+    t = max(0, int(minutes))
+    total = math.floor((3 + float(rng.random()) * 0.5) * t * 12)
+    amount = math.floor(total * max(0, int(level)) / 60)
+    return {name: amount for name in ("野兔", "野鸡", "野猪", "野牛", "野羊") if amount > 0}
+
+
+def _source_realm_factor(doc: Any) -> float:
+    realm = max(1, int(getattr(doc, "realm_index", 0) or 0) + 1)
+    return realm / (80 if realm <= 21 else 40)
+
+
+def source_yield(doc: Any, minutes: int, level: int,
+                 exp_table: Sequence[Mapping], rng: Any) -> dict[str, int]:
+    """Original #寻源 item yields (not wallet currency)."""
+    t = max(0, int(minutes))
+    rate = rate_of(level, exp_table) * 10 or 1
+    base = math.floor((1.8 + float(rng.random()) * 0.4) * t)
+    rare = t // 30
+    common = math.floor(3 * (rate + 1) * base)
+    upper = math.floor(2 * (rate + 0.7) * rare)
+    divine = math.floor((rate + 0.5) * rare)
+    factor = _source_realm_factor(doc)
+    return {name: math.floor(amount * factor) for name, amount in (
+        ("下品源石", common), ("中品源石", common), ("上品源石", upper),
+        ("神源石", divine), ("凡源药", divine),
+    ) if amount > 0 and math.floor(amount * factor) > 0}
+
+
+def earth_qi_yield(doc: Any, minutes: int, level: int,
+                   exp_table: Sequence[Mapping]) -> dict[str, int]:
+    """Original #地脉引气 output and realm suppression."""
+    t = max(0, int(minutes))
+    rate = rate_of(level, exp_table) * 10 or 1
+    rare = t // 30
+    factor = _source_realm_factor(doc)
+    stones = math.floor(4 * (rate + 0.7) * rare * factor)
+    medicine = math.floor((rate + 0.5) * rare * factor)
+    out = {name: stones for name in ("上品源石", "超品源石", "神源石") if stones > 0}
+    if medicine > 0:
+        out["地源药"] = medicine
+    return out
+
+
+def vein_yield(doc: Any, minutes: int, level: int,
+               exp_table: Sequence[Mapping], rng: Any) -> dict[str, int]:
+    """Original #寻脉定源 treasure yield, including rare 龙脉精华."""
+    t = max(0, int(minutes))
+    rate = rate_of(level, exp_table) * 10 or 1
+    base = math.floor((2.0 + float(rng.random()) * 0.5) * t)
+    rare = t // 30
+    factor = _source_realm_factor(doc)
+    high = math.floor(3 * (rate + 1) * base * factor)
+    middle = math.floor(2 * (rate + 0.7) * rare * factor)
+    low = math.floor((rate + 0.5) * rare * factor)
+    out = {name: amount for name, amount in (
+        ("超品源石", high), ("上品神源石", middle), ("神源液", middle),
+        ("超品神源石", low), ("神源药", low),
+    ) if amount > 0}
+    if float(rng.random()) > 0.85:
+        out["龙脉精华"] = 1
+    return out
+
+
 def plant_period() -> int:
     """采药周期分钟（原版 y=15）。"""
     return 15

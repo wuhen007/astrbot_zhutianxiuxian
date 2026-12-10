@@ -56,6 +56,7 @@ HATRED_LEVELS: tuple[tuple[str, int, float, float, float], ...] = (
 )
 HATRED_GAIN: dict[str, int] = {"挑战失败": 5, "挑战成功": 20, "击杀": 50, "嘲讽": 3, "护道失败": 30}
 PROXY_AMBUSH_CHANCE = {"死敌": 0.20, "不死不休": 0.35}
+DUNGEON_AMBUSH_CHANCE = {"仇恨": 0.18, "死敌": 0.28, "不死不休": 0.40}
 
 PLANES = ("下界八域", "九天十地", "界海", "仙域", "太初星墟")
 TREASURE_RECOVERY_CHANCE = 0.8
@@ -84,6 +85,21 @@ def recover_tianjiao_treasure(world: dict[str, Any], name: str, treasure: str,
         return False
     owners[treasure] = {"uid": str(uid), "name": str(player_name or uid),
                         "at": float(now), "previous": f"tianjiao:{name}"}
+    return True
+
+
+def assign_tianjiao_treasure(world: dict[str, Any], name: str, treasure: str,
+                             now: float) -> bool:
+    """Give an NPC a unique treasure only when it is unowned or already theirs."""
+    owner_uid = f"tianjiao:{name}"
+    owners = world.setdefault("owners", {})
+    owner = owners.get(treasure) if isinstance(owners, dict) else None
+    if owner:
+        if not (isinstance(owner, Mapping) and owner.get("uid") == owner_uid
+                and owner.get("name") == name):
+            return False
+        return True
+    owners[treasure] = {"uid": owner_uid, "name": name, "at": float(now)}
     return True
 
 
@@ -160,6 +176,76 @@ def select_proxy_ambush(doc: Any, tianjiao_list: list[Mapping], world: Mapping |
     if min(1.0, max(0.0, float(rng.random()))) >= chance:
         return None
     return {**selected, "chance": chance}
+
+
+def select_dungeon_ambush(doc: Any, tianjiao_list: list[Mapping], world: Mapping | None,
+                          now: float, world_year: float, rng: Any) -> dict | None:
+    """Original hostile Tianjiao reward interruption after a successful dungeon clear."""
+    bosses = world.get("bosses", {}) if isinstance(world, Mapping) else {}
+    bosses = bosses if isinstance(bosses, Mapping) else {}
+    candidates = []
+    for row in tianjiao_list:
+        name = str(row.get("name") or row.get("名号") or "").strip()
+        if not name:
+            continue
+        hatred = hatred_of(doc, name)
+        level = level_of(hatred)[0]
+        if level not in DUNGEON_AMBUSH_CHANCE:
+            continue
+        boss = bosses.get(name) if isinstance(bosses.get(name), Mapping) else {}
+        if boss.get("isAlive") is False or blocked_until(boss) > float(now):
+            continue
+        try:
+            if "currentHP" in boss and float(boss.get("currentHP") or 0) <= 0:
+                continue
+        except (TypeError, ValueError, OverflowError):
+            pass
+        unavailable_until = boss.get("unavailableUntil", boss.get("unavailable_until", 0))
+        try:
+            if float(unavailable_until or 0) > float(now):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            pass
+        if hp_pct_of(boss) <= 0:
+            continue
+        if boss.get("isHealing"):
+            setback = boss.get("养伤") if isinstance(boss.get("养伤"), Mapping) else {}
+            try:
+                healing_until = float(setback.get("untilWorldYear"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(healing_until) or healing_until > float(world_year):
+                continue
+        candidates.append((row, name, hatred, level))
+    if not candidates:
+        return None
+    total = sum(max(1, entry[2]) for entry in candidates)
+    roll = min(1.0, max(0.0, float(rng.random()))) * total
+    selected = candidates[-1]
+    for candidate in candidates:
+        roll -= max(1, candidate[2])
+        if roll <= 0:
+            selected = candidate
+            break
+    row, name, hatred, level = selected
+    chance = DUNGEON_AMBUSH_CHANCE[level]
+    if min(1.0, max(0.0, float(rng.random()))) >= chance:
+        return None
+    return {"row": row, "name": name, "hatred": hatred, "level": level,
+            "chance": chance}
+
+
+def apply_dungeon_sneak_attack(doc: Any, hp_max: int, rng: Any) -> dict[str, int | float]:
+    """Original 25%-55% max-HP ambush damage; survival is clamped to one HP."""
+    ext = doc.ext if isinstance(getattr(doc, "ext", None), dict) else {}
+    doc.ext = ext
+    cap = max(1, int(hp_max or ext.get("hp") or 1))
+    current = max(1, int(ext.get("hp", 0) or cap))
+    rate = 0.25 + min(1.0, max(0.0, float(rng.random()))) * 0.30
+    damage = max(1, math.floor(cap * rate))
+    remaining = max(1, current - damage)
+    ext["hp"] = remaining
+    return {"damage": damage, "rate": rate, "remaining_hp": remaining}
 
 
 def proxy_plunder(items: Mapping[str, int], item_class_of: Callable[[str], str],

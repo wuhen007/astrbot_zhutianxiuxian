@@ -304,13 +304,10 @@ def apply_travel_time_modifiers(doc: PlayerDoc, st: dict[str, Any], minutes: int
             travel_minutes = max(1, before - reduction)
         if before > travel_minutes:
             notes.append(f"虚天舟护持，行程缩短 {before - travel_minutes} 分钟。")
-    else:
-        state = (getattr(doc, "ext", {}) or {}).get("xtzb", {})
-        try:
-            passenger_until = float(state.get("ship_passenger", 0) or 0)
-        except (TypeError, ValueError, OverflowError):
-            passenger_until = 0.0
-        if passenger_until > now:
+    if not protected:
+        passenger_state = (getattr(doc, "ext", {}) or {}).get("xtzb", {})
+        passenger_state = passenger_state if isinstance(passenger_state, Mapping) else {}
+        if float(passenger_state.get("ship_passenger", 0) or 0) > now:
             before = travel_minutes
             travel_minutes = max(1, math.ceil(before * 0.6))
             notes.append(f"虚天舟乘员同行，行程缩短 {before - travel_minutes} 分钟。")

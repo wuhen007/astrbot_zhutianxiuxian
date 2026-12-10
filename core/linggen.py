@@ -49,6 +49,7 @@ def snapshot(entry: Mapping) -> dict:
         "hp": _num("生命"),
         "origin": _num("生命本源"),
         "awaken": 0,
+        "special_effects": list(entry.get("特殊效果", [])) if isinstance(entry.get("特殊效果"), list) else [],
     }
 
 

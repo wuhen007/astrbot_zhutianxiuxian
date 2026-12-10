@@ -7,7 +7,7 @@
 - W8-D1 深化：环境创造（8 道具→8 环境，高阶神药门槛）/ 败天神殿（源石+感悟挂机）/
   浇灌道具（草木精华露·岁月流金沙·掌天灵液·乾坤造化瓶）/ 野外仙兽驯服（封灵符三档）/
   仙宠岗位（安置/分配/召回/守卫 + 精力作息 14/7/3 + 类型产出 + 喂食）/ 图中巡游（山河社稷图）。
-- 简化项（标注偏差）：月华天宫（岁云月宫权柄栖息位+24）/ 大宇宙升格深化未搬；
+- 简化项（标注偏差）：大宇宙升格深化未搬；大道界药田容量与基础资源产出未由原版定义；
   工坊升级仍用本移植「灵石+世界石」经济（原版吃界源矿石/工坊构件，两种材料只在
   宠物产出内循环，见 supplies）；工作掠影文案池未搬。
 """
@@ -65,7 +65,8 @@ WATER_REDUCE_HOURS = 0.5  # 普通浇灌减少的生长时间（有效小时）
 
 # ---- 工坊 / 守卫 / 催熟 / 偷菜（P3-1 补充：原版 Garden 的工坊与偷菜线） ----
 
-WORKSHOP_MAX = 5
+WORKSHOP_MAX = 6
+WORKSHOP_OUTPUT_MULTIPLIERS = (1.0, 1.2, 1.4, 1.7, 2.0, 2.5)
 WORKSHOPS: dict[str, dict[str, Any]] = {
     "灵田": {"desc": "成熟作物收获 +8%/级", "base_cost": 3_000_000},
     "丹房": {"desc": "炼丹加成（预留，未接线）", "base_cost": 5_000_000},
@@ -100,9 +101,31 @@ def _defaults(world: Mapping[str, Any]) -> dict[str, Any]:
     tame = w.get("tame")
     w["tame"] = dict(tame) if isinstance(tame, Mapping) else None
     pets = w.get("pets")
-    w["pets"] = [dict(p) for p in pets] if isinstance(pets, (list, tuple)) else []
+    w["pets"] = [dict(p) for p in pets if isinstance(p, Mapping)] if isinstance(pets, (list, tuple)) else []
     sup = w.get("supplies")
     w["supplies"] = dict(sup) if isinstance(sup, Mapping) else {}
+    if w.get("大道界"):
+        try:
+            original_level = int(w.get("大道界原等级", w.get("level", 0)) or 0)
+        except (TypeError, ValueError):
+            original_level = 0
+        original_level = original_level if original_level in WORLD_LEVELS else 0
+        w["大道界原等级"] = original_level
+        if original_level:
+            w.setdefault("大道界基础栖息位", int(WORLD_LEVELS[original_level]["habitat"]))
+        w["name"] = str(w.get("name") or w.get("原世界名") or "大道界")
+        try:
+            original_level = int(w.get("大道界原等级", w.get("level", 0)) or 0)
+        except (TypeError, ValueError):
+            original_level = 0
+        w["大道界原等级"] = original_level if original_level in WORLD_LEVELS else 0
+        w["level"] = max(6, int(w.get("level", 1) or 1))
+        attributes = w.get("attributes")
+        attributes = dict(attributes) if isinstance(attributes, Mapping) else {}
+        attributes["灵气浓度"] = max(100_000, int(attributes.get("灵气浓度", 0) or 0))
+        attributes["面积"] = "自成位面"
+        attributes["时间流速"] = "1:12"
+        w["attributes"] = attributes
     return w
 
 
@@ -142,17 +165,43 @@ def workshop_text(world: Mapping[str, Any]) -> str:
     for kind, cfg in WORKSHOPS.items():
         lv = workshop_level(w, kind)
         nxt = "已满级" if lv >= WORKSHOP_MAX else f"升级需灵石 {workshop_cost(kind, lv)} + {WORKSHOP_NAME}×{lv + 1}"
-        lines.append(f"· {kind} {lv}/{WORKSHOP_MAX}（{cfg['desc']}）— {nxt}")
+        multiplier = WORKSHOP_OUTPUT_MULTIPLIERS[max(0, min(WORKSHOP_MAX - 1, lv - 1))]
+        lines.append(f"· {kind} {lv}/{WORKSHOP_MAX}（{cfg['desc']}，产出倍率 {multiplier:g}×）— {nxt}")
     return "\n".join(lines)
+
+
+def _world_level_config(world: Mapping[str, Any]) -> dict[str, Any] | None:
+    try:
+        level = int(world.get("level", 1))
+    except (TypeError, ValueError):
+        level = 1
+    return WORLD_LEVELS.get(level)
+
+
+def _world_aura(world: Mapping[str, Any]) -> float:
+    attributes = world.get("attributes") or world.get("attrs") or {}
+    stored = attributes.get("灵气浓度") if isinstance(attributes, Mapping) else None
+    if stored is not None:
+        return max(0.0, _safe_float(stored))
+    config = _world_level_config(world)
+    return float(config["aura"]) if config else 0.0
+
+
+def _world_fields_capacity(world: Mapping[str, Any]) -> int | None:
+    config = _world_level_config(world)
+    return int(config["fields"]) if config else None
+
+
+def _suiyun_moon_palace(doc: Any) -> bool:
+    from . import suiyun
+    return suiyun.has_moon_palace_authority(doc)
 
 
 def _crop_growth_rate(world: Mapping[str, Any], crop: Mapping[str, Any]) -> float:
     seed = str(crop.get("seed") or crop.get("种子") or "")
     required_aura = max(1.0, float((SEEDS.get(seed) or ("", 1000))[1]))
     attributes = world.get("attributes") or world.get("attrs") or {}
-    aura = max(0.0, _safe_float(
-        attributes.get("灵气浓度") if isinstance(attributes, Mapping) else None,
-        WORLD_LEVELS[int(world.get("level", 1))]["aura"]))
+    aura = _world_aura(world)
     multiplier = _safe_float(crop.get("growth_rate_multiplier"), 1.0)
     return max(0.0, aura / required_aura * ratio_of(world) * multiplier)
 
@@ -173,7 +222,7 @@ def _original_crop_remaining_hours(crop: Mapping[str, Any], world: Mapping[str, 
     legacy_multiplier = _safe_float(crop.get("记忆生长倍率"), 1.0)
     rate = max(1e-9, _crop_growth_rate(world, {
         "seed": seed, "growth_rate_multiplier": legacy_multiplier}))
-    attributes = {"灵气浓度": WORLD_LEVELS[int(world.get("level", 1))]["aura"],
+    attributes = {"灵气浓度": _world_aura(world),
                   "时间流速": f"1:{ratio_of(world)}"}
     state = pet_rules.calculate_crop_growth_state(
         crop, {"requirements": {"灵气浓度": seed_row[1]}}, {"attributes": attributes}, now=now_ms)
@@ -348,6 +397,8 @@ def upgrade_cost(level: int) -> dict[str, int]:
 
 
 def upgrade_world(world: Mapping[str, Any], inv: Mapping[str, int]) -> tuple[bool, str, dict[str, Any]]:
+    if world.get("大道界"):
+        return False, "小世界已升格为大道界。", _defaults(world)
     lv = int(world.get("level", 1))
     cost = upgrade_cost(lv)
     if not cost:
@@ -383,7 +434,7 @@ def harvest(world: Mapping[str, Any]) -> tuple[bool, str, dict[str, Any], dict[s
         return False, "分身尚未化入小世界（#将分身化入小世界，需 100 万修为）。", w, {}
     now = time.time()
     real_hours = min(ACCUM_HOURS_CAP, max(0.0, (now - float(w.get("last_harvest", now))) / 3600))
-    ratio = WORLD_LEVELS[int(w.get("level", 1))]["ratio"]
+    ratio = ratio_of(w)
     eff_hours = real_hours * ratio
     w["fields"] = advance_crops(w, now)
     w["last_harvest"] = now
@@ -394,7 +445,7 @@ def harvest(world: Mapping[str, Any]) -> tuple[bool, str, dict[str, Any], dict[s
     lv = int(w.get("level", 1))
     out: dict[str, int] = {}
     mine_lv = workshop_level(w, "矿脉")
-    for k, per_hour in HOURLY_YIELD[lv].items():
+    for k, per_hour in HOURLY_YIELD.get(lv, HOURLY_YIELD[1]).items():
         n = int(per_hour * eff_hours)
         if n > 0 and k == "灵矿" and mine_lv:
             n = int(n * (1 + 0.10 * mine_lv))
@@ -431,7 +482,9 @@ def plant(world: Mapping[str, Any], seed: str) -> tuple[bool, str, dict[str, Any
     """
     w = _defaults(world)
     lv = int(w.get("level", 1))
-    cap = WORLD_LEVELS[lv]["fields"]
+    cap = _world_fields_capacity(w)
+    if cap is None:
+        return False, "大道界没有可继承的原版药田容量规则，暂不能新增栽种；现有药田仍可收获。", dict(world)
     fields = advance_crops(w, time.time())
     if len(fields) >= cap:
         return False, f"药田已满（{len(fields)}/{cap}），演化小世界可扩田。", dict(world)
@@ -447,7 +500,7 @@ def plant(world: Mapping[str, Any], seed: str) -> tuple[bool, str, dict[str, Any
                 f"当前缺少「{'、'.join(missing)}」（#使用材料名创造环境）。"
             ), dict(world)
     harvest_name, aura_need = SEEDS[seed]
-    aura = WORLD_LEVELS[lv]["aura"]
+    aura = _world_aura(w)
     if aura < aura_need:
         return False, f"{seed} 需要 {aura_need} 灵气，当前世界灵气 {aura}。", dict(world)
     now = time.time()
@@ -481,6 +534,8 @@ def water(world: Mapping[str, Any]) -> tuple[bool, str, dict[str, Any]]:
 def ratio_of(world: Mapping[str, Any]) -> float:
     attributes = world.get("attributes") or world.get("attrs") or {}
     flow = attributes.get("时间流速") if isinstance(attributes, Mapping) else None
+    if world.get("大道界"):
+        return 12.0
     if flow:
         try:
             source, target = (float(part) for part in str(flow).split(":", 1))
@@ -488,21 +543,30 @@ def ratio_of(world: Mapping[str, Any]) -> float:
                 return target / source
         except (TypeError, ValueError):
             pass
-    return float(WORLD_LEVELS[int(world.get("level", 1))]["ratio"])
+    config = _world_level_config(world)
+    return float(config["ratio"]) if config else 12.0 if world.get("大道界") else 1.0
 
 
 def view(world: Mapping[str, Any], exp: int, shanhe_bonus: bool = False,
-         now: float | None = None) -> str:
+         now: float | None = None, moon_palace: bool = False) -> str:
     w = _defaults(world)
     lv = int(w.get("level", 1))
-    cfg = WORLD_LEVELS[lv]
+    cfg = _world_level_config(w)
+    level_name = cfg["name"] if cfg else "大道界"
+    field_capacity = _world_fields_capacity(w)
+    fields_capacity = str(field_capacity) if field_capacity is not None else "未定义"
+    attributes = w.get("attributes") or {}
     fields = advance_crops(w, time.time() if now is None else now)
     lines = [
-        f"「{w.get('name')}」{cfg['name']} {lv} 级",
-        f"灵气 {cfg['aura']}｜时间流速 1:{cfg['ratio']}｜药田 {len(fields)}/{cfg['fields']}"
-        f"｜栖息地 {len(w['pets'])}/{habitat_capacity(w, shanhe_bonus)}",
+        f"「{w.get('name')}」{('大道界' if w.get('大道界') else level_name)} {lv} 级",
+        f"灵气 {_safe_float(attributes.get('灵气浓度'), _world_aura(w)):g}｜时间流速 1:{int(ratio_of(w))}｜药田 {len(fields)}/{fields_capacity}"
+        f"｜栖息地 {len(w['pets'])}/{habitat_capacity(w, shanhe_bonus, moon_palace)}",
         f"分身挂机：{'开启' if w.get('avatar') else '未开启（#将分身化入小世界，需 100 万修为，当前 ' + str(exp) + '）'}",
     ]
+    if field_capacity is None:
+        lines.append("大道界没有可继承的原版药田容量规则，暂不支持新增栽种。")
+    if cfg is None and field_capacity is None:
+        lines.append("大道界没有可继承的原版药田容量规则，暂不支持新增栽种。")
     if w["env"]:
         lines.append("特殊环境：" + "、".join(w["env"]))
     if w["temple"].get("built"):
@@ -721,6 +785,34 @@ def batch_water_item(world: Mapping[str, Any],
     ), w
 
 
+def world_yield_multiplier(doc: Any, kind: str,
+                           xtzb_world: Mapping[str, Any] | None = None,
+                           now: float | None = None) -> float:
+    from . import xtzb
+    return xtzb.yield_mult(doc, kind, now)
+
+
+def crop_yield(base_yield: int, crop: Mapping[str, Any],
+               world_multiplier: float = 1.0, memory_seed_multiplier: float = 1.0,
+               rng: Any = None) -> tuple[int, bool]:
+    extra_yield = 0
+    seed_chance = 10.0
+    defaults = {"草木精华露": (1, 10), "岁月流金沙": (2, 20), "掌天灵液": (3, 30)}
+    for record in crop.get("浇灌记录") or []:
+        name = str(record.get("道具") or "")
+        if name not in defaults:
+            continue
+        amount_yield, amount_seed = defaults[name]
+        extra_yield += int(record.get("产量加成") or amount_yield)
+        seed_chance += float(record.get("返种加成") or amount_seed)
+    total = math.floor((max(0, int(base_yield)) + extra_yield)
+                       * max(0.0, float(world_multiplier)))
+    rng = rng if rng is not None else random
+    chance = min(100.0, min(90.0, seed_chance)
+                 * max(0.0, float(memory_seed_multiplier)))
+    return total, float(rng.random()) * 100 < chance
+
+
 def force_ripen_all(world: Mapping[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """#浇灌小世界作物：消耗乾坤造化瓶 ×1，全部作物剩余时间 -25%。"""
     w = _defaults(world)
@@ -796,34 +888,34 @@ def pick_talisman(inv: Mapping[str, int]) -> tuple[str, float] | None:
 
 
 def tame(world: Mapping[str, Any], talisman: str, rng: Any,
-         now: float | None = None) -> tuple[bool, str, dict[str, Any]]:
-    """驯服野外仙兽（消耗封灵符在 main 扣）。返回 (ok, 提示, world)。"""
+         now: float | None = None, moon_palace: bool = False) -> tuple[bool, str, dict[str, Any], bool]:
+    """驯服野外仙兽。返回 (ok, 提示, world, 是否应消耗封灵符)。"""
     w = _defaults(world)
     beast_info = w["tame"]
     now = now if now is not None else time.time()
     if not beast_info or float(beast_info.get("expires", 0)) <= now:
         w["tame"] = None
-        return False, "没有仙兽出没（或已离开），收获小世界时可能再遇到。", w
+        return False, "没有仙兽出没（或已离开），收获小世界时可能再遇到。", w, False
     rate = dict(TALISMANS).get(talisman)
     if rate is None:
-        return False, "需要封灵符：普通(50%)/上品(70%)/极品(90%)。", w
+        return False, "需要封灵符：普通(50%)/上品(70%)/极品(90%)。", w, False
     beast = dict(beast_info["beast"])
     w["tame"] = None
     if rng.random() >= rate:
-        return False, f"💨 {beast['name']}挣脱了封灵符，逃入山林深处…\n{talisman}已被消耗", w
+        return False, f"💨 {beast['name']}挣脱了封灵符，逃入山林深处…\n{talisman}已被消耗", w, True
     pet = {
         "name": beast["name"], "type": beast["type"], "quality": beast["quality"],
         "traits": list(beast.get("traits") or []), "energy": 100, "max_energy": 100,
         "workshop": None, "guard": False, "cycle": 0.0,
     }
-    cap = habitat_capacity(w)
+    cap = habitat_capacity(w, moon_palace=moon_palace)
     if len(w["pets"]) >= cap:
-        return False, f"栖息地已满（{len(w['pets'])}/{cap}），无法安置更多仙宠。", w
+        return False, f"栖息地已满（{len(w['pets'])}/{cap}），无法安置更多仙宠。", w, True
     w["pets"].append(pet)
     return True, (
         f"封灵符金光暴涨，{beast['quality']} 级「{beast['name']}」俯首帖耳，入驻栖息地！\n"
         f"可用 #分配仙宠{beast['name']}到灵田/丹房/器阁/符台/矿脉 安排工作。"
-    ), w
+    ), w, True
 
 
 def tame_to_inventory(world: Mapping[str, Any], talisman: str, rng: Any,
@@ -848,7 +940,7 @@ PET_CARE_CYCLE = (14.0, 7.0, 3.0)  # 劳作/休息/玩耍（原版 PET_CARE_CYCL
 PET_WORK_OUTPUTS: dict[str, dict[str, float]] = {
     "战斗": {"__stones__": 50_000, "__yuanshi__": 1_500, "界源矿石": 24 / 14},
     "修炼": {"__exp__": 3_000_000, "__xueqi__": 3_000_000, "制符草药": 1.0, "仙宠口粮": 0.5},
-    "炼丹": {"小界蕴灵丹": 0.05, "洞天造化丹": 0.05},   # SMALL_WORLD_ALCHEMY_RATE=0.05 拆两池
+    "炼丹": {"__small_world_pills__": 0.05},  # 原版 5%/小时触发一枚加权神药
     "炼器": {"灵矿": 0.3, "工坊构件": 24 / 14},
     "幸运": {"稀有机缘": 0.1, "制符草药": 1.0, "仙宠口粮": 0.5},
     "制符": {"符纸": 1.0},
@@ -864,10 +956,21 @@ MEAL_SUBSTITUTES: tuple[str, ...] = (
 SUPPLY_KEYS = ("仙宠口粮", "界源矿石", "工坊构件", "欠餐")
 
 
-def habitat_capacity(world: Mapping[str, Any], shanhe_bonus: bool = False) -> int:
-    """栖息地上限 = 世界等级 + 山河社稷图被动 +2（原版 getHabitatSlotBonus）。"""
-    lv = int(world.get("level", 1))
-    return int(WORLD_LEVELS[lv].get("habitat", 1)) + (2 if shanhe_bonus else 0)
+def habitat_capacity(world: Mapping[str, Any], shanhe_bonus: bool = False,
+                     moon_palace: bool = False) -> int:
+    """World habitat base plus the greater source bonus from either authority."""
+    config = _world_level_config(world)
+    if config:
+        base = int(config["habitat"])
+    else:
+        try:
+            base = max(1, int(world.get("大道界基础栖息位", 1)))
+        except (TypeError, ValueError):
+            base = 1
+    bonus = 2 if shanhe_bonus else 0
+    if moon_palace:
+        bonus = max(bonus, 24 - base)
+    return base + bonus
 
 
 def _ensure_supplies(w: dict[str, Any]) -> dict[str, int]:
@@ -880,7 +983,8 @@ def _ensure_supplies(w: dict[str, Any]) -> dict[str, int]:
 def place_pet(world: Mapping[str, Any], name: str, pet_type: str, quality: str,
               traits: list[str] | None = None,
               shanhe_bonus: bool = False,
-              pet_instance: Mapping[str, Any] | None = None) -> tuple[bool, str, dict[str, Any]]:
+              pet_instance: Mapping[str, Any] | None = None,
+              moon_palace: bool = False) -> tuple[bool, str, dict[str, Any]]:
     """安置单只契约宠物或纳戒图鉴宠物，保留完整原实例供召回恢复。"""
     w = _defaults(world)
     name = (name or "").strip()
@@ -888,7 +992,7 @@ def place_pet(world: Mapping[str, Any], name: str, pet_type: str, quality: str,
         return False, "格式：#安置仙宠 仙宠名", dict(world)
     if any(p.get("name") == name for p in w["pets"]):
         return False, f"「{name}」已在栖息地中。", dict(world)
-    cap = habitat_capacity(w, shanhe_bonus)
+    cap = habitat_capacity(w, shanhe_bonus, moon_palace)
     if len(w["pets"]) >= cap:
         return False, f"栖息地已满（{len(w['pets'])}/{cap}），演化小世界或执掌「山河社稷图」可扩位。", dict(world)
     source = deepcopy(dict(pet_instance or {}))
@@ -929,7 +1033,7 @@ def recall_pet_to_session(world: Mapping[str, Any], name: str,
     return True, f"「{name}」已从栖息地召回至仙宠契约栏。", w, session
 
 def assign_pet(world: Mapping[str, Any], name: str,
-               workshop: str) -> tuple[bool, str, dict[str, Any]]:
+               workshop: str, habitat_limit: int | None = None) -> tuple[bool, str, dict[str, Any]]:
     """分配仙宠到工坊。类型不匹配照常安置但效率 ×0.5（原版语义）。"""
     w = _defaults(world)
     if workshop not in WORKSHOPS:
@@ -937,10 +1041,14 @@ def assign_pet(world: Mapping[str, Any], name: str,
     pet = next((p for p in w["pets"] if p.get("name") == name), None)
     if not pet:
         return False, f"栖息地里没有「{name}」（#安置仙宠 先入驻）。", dict(world)
+    if habitat_limit is not None and w["pets"].index(pet) >= max(0, int(habitat_limit)):
+        return False, f"「{name}」位于栖息地有效上限之外，当前不能分配工坊。", dict(world)
     if pet.get("guard"):
         return False, f"「{name}」正在担任守卫，先 #撤下仙宠守卫。", dict(world)
-    lv = max(1, workshop_level(w, workshop))
-    same = [p for p in w["pets"] if p.get("workshop") == workshop and not p.get("guard")]
+    lv = max(1, min(WORKSHOP_MAX, workshop_level(w, workshop)))
+    same = [p for i, p in enumerate(w["pets"])
+            if (habitat_limit is None or i < max(0, int(habitat_limit)))
+            and p.get("workshop") == workshop and not p.get("guard")]
     if len(same) >= lv:
         return False, f"{workshop}只能容纳 {lv} 只仙宠（工坊等级=容纳数），先升级工坊或召回。", dict(world)
     matched = pet.get("type") in WORKSHOP_TYPES.get(workshop, ())
@@ -1010,6 +1118,11 @@ def unset_guard(world: Mapping[str, Any], guard_limit: int | None = None
         pet["守卫"] = False
     else:
         pet["guard"] = False
+    for resident in w["pets"]:
+        if pet_rules._legacy_pet_schema(resident):
+            resident["守卫"] = False
+        else:
+            resident["guard"] = False
     return True, f"已撤下仙宠守卫【{pet['name']}】，它会留在栖息地休息。", w
 
 
@@ -1100,7 +1213,9 @@ def _quality_bonus(pet: Mapping[str, Any]) -> float:
 
 def settle_pets(world: dict[str, Any], eff_hours: float, inv: Mapping[str, int],
                 rng: Any, shanhe_yield: bool = False,
-                harvested: dict[str, int] | None = None) -> tuple[dict[str, Any], dict[str, int], list[str], dict[str, int]]:
+                harvested: dict[str, int] | None = None,
+                *, xutian_alchemy: bool = False,
+                habitat_limit: int | None = None) -> tuple[dict[str, Any], dict[str, int], list[str], dict[str, int]]:
     """仙宠工坊结算（收获时调用）。返回 (world, extras, 日志, 纳戒扣food)。
 
     extras 键：__stones__ 进 out、__yuanshi__/__exp__/__xueqi__ 由 main 落账、
@@ -1116,7 +1231,16 @@ def settle_pets(world: dict[str, Any], eff_hours: float, inv: Mapping[str, int],
         return w, extras, logs, meals_used
     required_meals = 0
     states: list[tuple[dict[str, Any], dict[str, float] | None]] = []
-    for pet in w["pets"]:
+    active_count = len(w["pets"]) if habitat_limit is None else max(0, int(habitat_limit))
+    for pet in w["pets"][active_count:]:
+        if pet_rules._legacy_pet_schema(pet):
+            pet["守卫"] = False
+        else:
+            pet["guard"] = False
+    for index, pet in enumerate(w["pets"]):
+        if index >= active_count:
+            logs.append(f"⏸️ {pet.get('name', '仙宠')}位于栖息地有效上限之外，本次未结算。")
+            continue
         if pet.get("guard") or not pet.get("workshop"):
             cost = -PET_REST_RESTORE      # 守卫与休息宠都恢复精力
             st = energy_period(pet.get("energy", 100), pet.get("max_energy", 100), eff_hours, cost)
@@ -1175,7 +1299,7 @@ def settle_pets(world: dict[str, Any], eff_hours: float, inv: Mapping[str, int],
             continue
         e_eff = (st["weighted"] / worked) if worked > 0 else 0.0
         level = max(1, min(WORKSHOP_MAX, workshop_level(w, ws)))
-        level_bonus = (1.0, 1.2, 1.4, 1.7, 2.0)[level - 1]
+        level_bonus = WORKSHOP_OUTPUT_MULTIPLIERS[level - 1]
         base_eff = _work_efficiency(pet, ws) * level_bonus * e_eff
         eff = base_eff * feeding_eff
         qrate = PINJI_RATE.get(pet.get("quality", "仙胎"), 1)
@@ -1185,6 +1309,27 @@ def settle_pets(world: dict[str, Any], eff_hours: float, inv: Mapping[str, int],
             continue
         parts = []
         for res, rate in outputs.items():
+            if res == "__small_world_pills__":
+                remainders = pet.setdefault("产出余量", {})
+                raw_pills = (rate * worked * qrate * eff * innate
+                             + max(0.0, float(remainders.get(res, 0) or 0)))
+                pill_count = int(raw_pills)
+                remainder = max(0.0, raw_pills - pill_count)
+                if remainder > 1e-9:
+                    remainders[res] = remainder
+                else:
+                    remainders.pop(res, None)
+                if pill_count <= 0:
+                    continue
+                from .xutian_treasury import pick_small_world_pill
+                pill_counts: dict[str, int] = {}
+                for _ in range(pill_count):
+                    pill = pick_small_world_pill(rng, xutian_alchemy=xutian_alchemy)
+                    pill_counts[pill] = pill_counts.get(pill, 0) + 1
+                for pill, quantity in pill_counts.items():
+                    extras[pill] = extras.get(pill, 0) + quantity
+                parts.extend(f"{pill}×{quantity}" for pill, quantity in pill_counts.items())
+                continue
             n = rate * worked * qrate * eff * innate
             whole = int(n)
             if whole <= 0:
@@ -1227,10 +1372,11 @@ def settle_pets(world: dict[str, Any], eff_hours: float, inv: Mapping[str, int],
     return w, extras, logs, meals_used
 
 
-def pets_text(world: Mapping[str, Any], shanhe_bonus: bool = False) -> str:
+def pets_text(world: Mapping[str, Any], shanhe_bonus: bool = False,
+              moon_palace: bool = False) -> str:
     """栖息地名册面板。"""
     w = _defaults(world)
-    cap = habitat_capacity(w, shanhe_bonus)
+    cap = habitat_capacity(w, shanhe_bonus, moon_palace)
     sup = _ensure_supplies(w)
     lines = [f"「{w.get('name')}·栖息地」{len(w['pets'])}/{cap}",
              f"工坊物资：仙宠口粮×{sup['仙宠口粮']}、界源矿石×{sup['界源矿石']}、"
@@ -1238,21 +1384,24 @@ def pets_text(world: Mapping[str, Any], shanhe_bonus: bool = False) -> str:
     if not w["pets"]:
         lines.append("（还没有仙宠入驻：收获时可能遇到野外仙兽，用 #驯服仙兽 招募；"
                      "或 #安置仙宠 仙宠名）")
-    for p in w["pets"]:
+    for index, p in enumerate(w["pets"]):
         energy = int(p.get("energy", 0))
         bar = "█" * round(8 * energy / max(1, int(p.get("max_energy", 100)))) + "░" * round(
             8 * (1 - energy / max(1, int(p.get("max_energy", 100)))))
+        overflow = "⏸超限停工" if index >= cap else ""
         role = "🛡守卫" if p.get("guard") else (f"⚒{p['workshop']}" if p.get("workshop") else "🏠休息")
         traits = "【" + "】【".join(p.get("traits") or []) + "】" if p.get("traits") else ""
         lines.append(
-            f"· {p['name']}（{p.get('quality')}·{p.get('type')}系）{role} "
+            f"· {p['name']}（{p.get('quality')}·{p.get('type')}系）{role}{overflow} "
             f"[{bar}] {energy}/{p.get('max_energy', 100)} {traits}")
     return "\n".join(lines)
 
 
 def harvest_full(world: Mapping[str, Any], now: float | None = None,
                  inv: Mapping[str, int] | None = None,
-                 rng: Any = None, shanhe: bool = False) -> tuple[
+                 rng: Any = None, shanhe: bool = False,
+                 xutian_alchemy: bool = False,
+                 moon_palace: bool = False) -> tuple[
         bool, str, dict[str, Any], dict[str, int], dict[str, Any]]:
     """W8-D1 深化收获：挂机资源 + 成熟作物 + 败天神殿 + 仙宠工坊 + 野外仙兽事件。
 
@@ -1266,7 +1415,7 @@ def harvest_full(world: Mapping[str, Any], now: float | None = None,
         return False, "分身尚未化入小世界（#将分身化入小世界，需 100 万修为）。", w, {}, {}
     now = now if now is not None else time.time()
     real_hours = min(ACCUM_HOURS_CAP, max(0.0, (now - float(w.get("last_harvest", now))) / 3600))
-    ratio = WORLD_LEVELS[int(w.get("level", 1))]["ratio"]
+    ratio = ratio_of(w)
     eff_hours = real_hours * ratio
     w["fields"] = advance_crops(w, now)
     w["last_harvest"] = now
@@ -1279,7 +1428,7 @@ def harvest_full(world: Mapping[str, Any], now: float | None = None,
     extras: dict[str, Any] = {}
     mine_lv = workshop_level(w, "矿脉")
     env = set(w["env"])
-    for k, per_hour in HOURLY_YIELD[lv].items():
+    for k, per_hour in HOURLY_YIELD.get(lv, HOURLY_YIELD[1]).items():
         n = int(per_hour * eff_hours)
         if n > 0 and k == "灵矿":
             if mine_lv:
@@ -1314,7 +1463,10 @@ def harvest_full(world: Mapping[str, Any], now: float | None = None,
         extras["temple_hours"] = temple_hours
     # 仙宠工坊
     w, pet_out, pet_logs, meals_used = settle_pets(
-        w, eff_hours, inv, rng, shanhe_yield=shanhe, harvested=out)
+        w, eff_hours, inv, rng, shanhe_yield=shanhe, harvested=out,
+        xutian_alchemy=xutian_alchemy,
+        habitat_limit=habitat_capacity(w, shanhe_bonus=shanhe,
+                                       moon_palace=moon_palace))
     for k, v in pet_out.items():
         if k == "__stones__":
             out["__stones__"] = out.get("__stones__", 0) + v

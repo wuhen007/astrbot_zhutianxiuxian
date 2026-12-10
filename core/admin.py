@@ -61,13 +61,17 @@ INVITE_TIER_TEXT = {
     4: "无附加（原版档 4 未实现）",
 }
 
-# 诸天初始化要清空的表；db_info 必须保留（版本号）
+# Core 所有可重置存储；db_info 必须保留（版本号）。
+# `sects` 是 Core 的宗门持久化表；Social 不拥有 SQLite 表，Sect/Social 的
+# 插件级外部数据不属于此列表，避免 Core 初始化越界删除其他树的数据。
 INIT_TABLES = (
     "players", "inventory", "world_boss", "boss_ledger", "sects", "auction", "item_grants",
     "daily_tasks", "dark_boss", "dark_ledger", "raid_team", "raid_member",
     "rift_state", "ancient_state", "calamity_state", "lingjie_state",
     "other_shore_state", "market_state", "era_state", "tianjiao_state",
-    "faction_state",
+    "faction_state", "dark_revolt_state", "dark_revolt_settlements",
+    "dark_revolt_schedule", "trial_players", "daily_action_claims",
+    "action_reservations", "other_shore_threat_claims",
 )
 
 
