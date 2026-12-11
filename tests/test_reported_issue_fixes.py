@@ -323,8 +323,11 @@ class ReportedIssueFixTests(unittest.TestCase):
 
     def test_pet_placement_requires_and_atomically_consumes_inventory(self):
         source = ast.unparse(HANDLERS["_place_pet_run"])
-        self.assertIn("inv.get(name, 0)", source)
-        self.assertIn("if removed:", source)
+        self.assertIn("pet.take_pet_for_habitat", source)
+        self.assertIn("source_kind == 'active'", source)
+        self.assertIn("source_kind == 'pet_inventory'", source)
+        self.assertIn("elif consume_name and (not await self.db.remove_item", source)
+        self.assertIn("latest.ext.get('pet') != active", source)
         self.assertIn("await self.db.save_player", source)
 
     def test_imperial_hints_list_supported_gold_and_valid_nurture_syntax(self):
