@@ -65,14 +65,17 @@ def build(
     pet: Mapping, item_lookup: Callable[[str], Mapping | None]
 ) -> PetBattle | None:
     """从宠物会话 {name, level, exp} 构建战斗单位（含品级觉醒暴击）。"""
-    info = item_lookup(str(pet.get("name", "")))
-    if not info and isinstance(pet.get("instance_data"), Mapping):
-        info = pet["instance_data"]
-    if not info or info.get("class") != "仙宠":
+    info = item_lookup(str(pet.get("name", ""))) or {}
+    instance_data = pet.get("instance_data")
+    base = dict(info)
+    info = {**base, **(dict(instance_data) if isinstance(instance_data, Mapping) else {})}
+    info.update({key: value for key, value in pet.items() if key != "instance_data"})
+    if info.get("class") != "仙宠":
         return None
     try:
         grade = str(info.get("品级", "仙胎"))
-        cap = GRADE_CAPS.get(grade, int(info.get("等级上限", 100) or 100))
+        cap = min(GRADE_CAPS.get(grade, int(info.get("等级上限", 100) or 100)),
+                  int(info.get("等级上限", GRADE_CAPS.get(grade, 100)) or GRADE_CAPS.get(grade, 100)))
         level = min(max(int(pet.get("level", 1) or 1), 1), cap)
         scale = 1.0 + LEVEL_SCALE * (level - 1)
         atk = float(info.get("atk") or 1) * scale
@@ -90,7 +93,8 @@ def build(
             str(info.get("name", "?")),
             max(1, int(atk)), max(1, int(defense)), max(1, int(hp)), bao,
         )
-        return PetBattle(unit=unit, level=level, cap=cap, exp=int(pet.get("exp", 0) or 0))
+        return PetBattle(unit=unit, level=level, cap=cap,
+                         exp=int(pet.get("exp", pet.get("经验", 0)) or 0))
     except (TypeError, ValueError):
         return None
 
@@ -99,13 +103,18 @@ def ability_bonus(pet: Mapping | None, kind: str) -> float:
     """原版 getPetAbilityBonus：本体能力、炼妖继承、独立附加能力相加。"""
     if not isinstance(pet, Mapping):
         return 0.0
+    snapshot = pet.get("instance_data")
+    if isinstance(snapshot, Mapping):
+        pet = {**dict(snapshot), **dict(pet)}
     def value(raw: Any) -> float:
         try:
             return float(raw or 0)
         except (TypeError, ValueError):
             return 0.0
 
-    total = value(pet.get("加成")) if pet.get("type") == kind else 0.0
+    bonus = (stored_bonus(pet) if pet.get("id") or pet.get("每级增加") is not None
+             else value(pet.get("加成", pet.get("bonus", 0))))
+    total = bonus if pet.get("type") == kind else 0.0
     inherited = pet.get("炼妖继承能力")
     if isinstance(inherited, Mapping) and inherited.get("type") == kind:
         total += value(inherited.get("加成"))
@@ -159,6 +168,67 @@ def stored_bonus(instance: Mapping) -> float:
     return _number(instance.get("加成"))
 
 
+def inventory_instance(info: Mapping, *, level: int | None = None) -> dict:
+    """把旧式按名称计数的纳戒记录展开为一只可独立成长的仙宠实例。"""
+    instance = deepcopy(dict(info))
+    instance["数量"] = 1
+    instance["等级"] = max(1, int(level or instance.get("等级", 1) or 1))
+    instance["level"] = instance["等级"]
+    instance["exp"] = max(0, int(instance.get("exp", 0) or 0))
+    instance["islockd"] = int(instance.get("islockd", 0) or 0)
+    instance["特性"] = list(instance.get("特性") or [])
+    return instance
+
+
+def _owned_inventory_pet_names(inventory: Mapping[str, int], item_lookup) -> list[str]:
+    names = []
+    for name, quantity in (inventory or {}).items():
+        info = item_lookup(name)
+        if not info or info.get("class") != "仙宠":
+            continue
+        try:
+            names.extend([str(name)] * max(0, int(quantity or 0)))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return sorted(names)
+
+
+def active_instance(instance: Mapping) -> dict:
+    """规范化出战宠物，同时保留旧存档的完整实例字段。"""
+    source = (dict(instance.get("instance_data") or {})
+              if isinstance(instance.get("instance_data"), Mapping) else {})
+    out = {**deepcopy(source), **deepcopy(dict(instance))}
+    out["level"] = max(1, int(out.get("level", out.get("等级", 1)) or 1))
+    out["exp"] = max(0, int(out.get("exp", out.get("经验", 0)) or 0))
+    if "level" not in instance and "等级" in source:
+        out["level"] = max(1, int(source.get("等级", 1) or 1))
+    if "exp" not in instance and "经验" in source:
+        out["exp"] = max(0, int(source.get("经验", 0) or 0))
+    out["name"] = str(out.get("name") or "")
+    out["type"] = str(out.get("type") or "战斗")
+    out["等级"] = out["level"]
+    bonus = stored_bonus(out)
+    out["加成"] = bonus
+    if "bonus" in out:
+        out["bonus"] = bonus
+    snapshot = {key: deepcopy(value) for key, value in out.items() if key != "instance_data"}
+    snapshot.update({"name": out["name"], "type": out["type"], "level": out["level"],
+                    "等级": out["等级"], "exp": out["exp"], "加成": bonus, "数量": 1})
+    out["instance_data"] = snapshot
+    return out
+
+
+def update_instance_fields(instance: Mapping, **changes) -> dict:
+    """同步更新仙宠当前字段与完整快照，避免切换后使用旧图鉴值覆盖成长。"""
+    out = deepcopy(dict(instance))
+    snapshot = deepcopy(dict(out.get("instance_data") or {})) if isinstance(out.get("instance_data"), Mapping) else {}
+    for key, value in changes.items():
+        out[key] = deepcopy(value)
+        snapshot[key] = deepcopy(value)
+    out["instance_data"] = snapshot
+    return out
+
+
 def advance_cost(current_grade: str) -> int:
     """进阶契约灵石：品级序号 × 10 万。"""
     try:
@@ -198,10 +268,13 @@ def feed_active_pet(instance: Mapping, food_name: str, quantity: int,
         return False, f"此乃凡物，仙宠不吃「{food_name}」。", dict(instance), None, 0
 
     info = instance.get("instance_data") if isinstance(instance.get("instance_data"), Mapping) else {}
-    info = {**dict(info), **dict(instance)}
+    info = {**dict(info), **{key: value for key, value in instance.items() if key != "instance_data"}}
+    if not info.get("name"):
+        info["name"] = name
     quality = str(info.get("品级", info.get("quality", "仙胎")) or "仙胎")
-    cap = max(1, int(_number(info.get("等级上限", info.get("max_level", GRADE_CAPS.get(quality, 100))),
-                            GRADE_CAPS.get(quality, 100))))
+    cap = min(max(1, int(_number(
+        info.get("等级上限", info.get("max_level", GRADE_CAPS.get(quality, 100))),
+        GRADE_CAPS.get(quality, 100)))), GRADE_CAPS.get(quality, 100))
     level = max(1, min(cap, int(_number(info.get("level", info.get("等级", 1)), 1))))
     if level >= cap:
         message = ("您的仙宠已达到天赋极限" if quality == "仙灵"
@@ -216,8 +289,9 @@ def feed_active_pet(instance: Mapping, food_name: str, quantity: int,
     updated = dict(instance)
     updated["level"] = updated["等级"] = level + gained
     per_level = _number(info.get("每级增加", info.get("per_level", 0)))
-    old_bonus = _number(info.get("加成", info.get("bonus", 0)))
-    updated["加成"] = old_bonus + gained * per_level
+    old_bonus = stored_bonus({**info, "level": level + gained})
+    updated["加成"] = ((level + gained) * per_level if per_level
+                        else old_bonus)
     if "bonus" in updated:
         updated["bonus"] = updated["加成"]
     updated["数量"] = 1
@@ -247,13 +321,18 @@ def feed_active_pet(instance: Mapping, food_name: str, quantity: int,
     updated["level"] = updated["等级"]
     updated["name"] = name
     updated["type"] = str(updated.get("type") or "战斗")
+    updated = update_instance_fields(
+        updated, level=updated["level"], 等级=updated["等级"], exp=updated["exp"],
+        加成=updated.get("加成"), name=name, type=updated["type"],
+    )
     return (True, f"喂养成功，仙宠的等级增加了{gained}，当前为{level + gained}",
             updated, updated_habitat, gained)
 
 
 def evolve_instance(current: Mapping, next_form: Mapping, talent: str) -> dict:
     """Replace with the next source form while retaining the original level and bonus."""
-    level = max(1, int(_number(current.get("level", current.get("等级", 1)), 1)))
+    current = active_instance(current)
+    level = current["level"]
     evolved = deepcopy(dict(next_form))
     evolved.update({
         "class": "仙宠",
@@ -268,7 +347,76 @@ def evolve_instance(current: Mapping, next_form: Mapping, talent: str) -> dict:
     )
     if "bonus" in evolved:
         evolved["bonus"] = evolved["加成"]
+    evolved["instance_data"] = {
+        **deepcopy(dict(next_form)),
+        "level": evolved["level"], "等级": evolved["等级"],
+        "exp": evolved["exp"], "加成": evolved["加成"],
+        "特性": deepcopy(evolved["特性"]),
+    }
+    evolved["instance_data"].pop("初始加成", None)
     return evolved
+
+
+def switch_active_pet(active: Mapping | None, roster: list[Mapping], inventory: Mapping[str, int],
+                      selector: str, item_lookup: Callable[[str], Mapping | None],
+                      inventory_instances: list[Mapping] | None = None
+                      ) -> tuple[bool, str, dict | None, list[dict], str | None, list[dict]]:
+    """按统一编号或名字从出战宠、名册、独立实例或旧式物品库存切换仙宠。"""
+    query = str(selector or "").strip()
+    current = dict(active) if isinstance(active, Mapping) and active.get("name") else None
+    stored = [deepcopy(dict(p)) for p in roster if isinstance(p, Mapping)]
+    instances = [deepcopy(dict(p)) for p in (inventory_instances or []) if isinstance(p, Mapping)]
+    if not query:
+        return False, "格式：#出战仙宠 名字或编号。", current, stored, None, instances
+
+    if query.isdigit() and int(query) == 1001 and current:
+        return False, f"「{current.get('name', '?')}」当前已出战，无需切换。", current, stored, None, instances
+    if current:
+        template = item_lookup(str(current.get("name") or "")) or {}
+        current = active_instance({**dict(template), **current})
+        if current.get("name") == query and not query.isdigit():
+            return False, f"「{current.get('name', '?')}」当前已出战，无需切换。", current, stored, None, instances
+    if current and (current.get("灵魂绑定") == 1 or current.get("soulbound") is True):
+        return False, f"你已与「{current.get('name', '?')}」绑定灵魂，无法更换仙宠。", current, stored, None, instances
+    chosen = None
+    consume_name = None
+    if query.isdigit() and int(query) >= 1001:
+        index = int(query) - 1001 - (1 if current else 0)
+        if 0 <= index < len(stored):
+            chosen = stored.pop(index)
+        elif 0 <= index - len(stored) < len(instances):
+            instances, chosen = remove_inventory_pet_at(instances, index - len(stored))
+        else:
+            owned = _owned_inventory_pet_names(inventory, item_lookup)
+            item_index = index - len(stored) - len(instances)
+            if 0 <= item_index < len(owned):
+                consume_name = owned[item_index]
+                chosen = inventory_instance(item_lookup(consume_name))
+    else:
+        index = next((i for i, p in enumerate(stored) if p.get("name") == query), -1)
+        if index >= 0:
+            chosen = stored.pop(index)
+        else:
+            index = next((i for i, p in enumerate(instances) if p.get("name") == query), -1)
+            if index >= 0:
+                instances, chosen = remove_inventory_pet_at(instances, index)
+        if not chosen and int(inventory.get(query, 0) or 0) > 0:
+            info = item_lookup(query)
+            if info and info.get("class") == "仙宠":
+                chosen = inventory_instance(info)
+                consume_name = query
+
+    if not chosen:
+        return False, f"纳戒或宠物名册中找不到仙宠「{query}」。", current, stored, None, instances
+    template = item_lookup(str(chosen.get("name") or "")) or {}
+    chosen = active_instance({**dict(template), **dict(chosen)})
+    chosen["islockd"] = 0
+    if current:
+        stored.append(current)
+    message = f"「{chosen.get('name')}」已出战。"
+    if current:
+        message += "原仙宠已收入契约栏。"
+    return True, message, chosen, stored, consume_name, instances
 
 
 def next_form(
@@ -296,9 +444,13 @@ def next_form(
 
 def gain_exp(pet: Mapping, amount: int, item_lookup: Callable[[str], Mapping | None]) -> tuple[dict, int]:
     """累计成长并自动升级（锦鲤附体：成长 +50%）。返回 (新宠物会话, 升级数)。"""
-    info = item_lookup(str(pet.get("name", "")))
+    info = dict(item_lookup(str(pet.get("name", ""))) or {})
+    if isinstance(pet.get("instance_data"), Mapping):
+        info.update(pet["instance_data"])
+    info.update({key: value for key, value in pet.items() if key != "instance_data"})
     try:
         cap = int((info or {}).get("等级上限", 100) or 100)
+        cap = min(cap, GRADE_CAPS.get(str((info or {}).get("品级", "仙灵")), cap))
     except (TypeError, ValueError):
         cap = 100
     talent = talent_of(pet)
@@ -316,6 +468,9 @@ def gain_exp(pet: Mapping, amount: int, item_lookup: Callable[[str], Mapping | N
     out = dict(pet)
     out["exp"] = exp
     out["level"] = level
+    out["等级"] = level
+    bonus = stored_bonus({**(dict(info or {})), **out})
+    out = update_instance_fields(out, level=level, 等级=level, exp=exp, 加成=bonus)
     return out, up
 
 
@@ -529,7 +684,7 @@ def same_pet_variant(left: Mapping, right: Mapping) -> bool:
 
 
 def add_inventory_pet_variant(inventory_pets, pet: Mapping) -> tuple[list[dict], bool]:
-    """加回/奖励一只完整宠物；仅完全相同的实例合并数量。"""
+    """加回一只完整宠物；仙宠实例始终独立存放，不按名称或属性合并。"""
     items = deepcopy(list(inventory_pets or []))
     if not pet or not pet.get("name"):
         return items, False
@@ -539,10 +694,6 @@ def add_inventory_pet_variant(inventory_pets, pet: Mapping) -> tuple[list[dict],
     incoming = deepcopy(dict(pet))
     incoming[quantity_key] = 1
     incoming[lock_key] = int(_number(incoming.get(lock_key), 0))
-    for existing in items:
-        if isinstance(existing, dict) and same_pet_variant(existing, incoming):
-            existing[quantity_key] = max(0, int(_number(existing.get(quantity_key), 0))) + 1
-            return items, True
     items.append(incoming)
     return items, False
 
@@ -574,6 +725,24 @@ def _find_inventory_pet_index(inventory_pets, selector, code_offset: int = 1001)
         return index if 0 <= index < len(inventory_pets) else -1
     return next((i for i, pet in enumerate(inventory_pets)
                  if isinstance(pet, Mapping) and pet.get("name") == query), -1)
+
+
+def pet_switch_options(roster, inventory_instances, inventory, item_lookup, active=None):
+    """生成与 #出战仙宠 相同顺序的稳定编号列表。"""
+    stored = [p for p in (roster or []) if isinstance(p, Mapping)]
+    instances = [p for p in (inventory_instances or []) if isinstance(p, Mapping)]
+    owned = _owned_inventory_pet_names(inventory, item_lookup)
+    options = []
+    index = 1001
+    if isinstance(active, Mapping) and active.get("name"):
+        options.append((str(index), str(active["name"]), "当前出战"))
+        index += 1
+    for kind, entries in (("契约栏", stored), ("纳戒实例", instances), ("纳戒", owned)):
+        for entry in entries:
+            name = entry.get("name", "?") if isinstance(entry, Mapping) else str(entry)
+            options.append((str(index), str(name), kind))
+            index += 1
+    return options
 
 
 def find_habitat_pet_index(habitat, selector, code_offset: int = 1001) -> int:
@@ -614,6 +783,61 @@ def restore_habitat_pet_to_inventory(
     items, _ = add_inventory_pet_variant(items, restored)
     residents.pop(index)
     return True, f"{restored.get('name')}已从栖息地召回。", items, residents
+
+
+def take_pet_for_habitat(active, roster, inventory_instances, inventory, selector, item_lookup):
+    """从当前出战宠、契约栏、仙宠实例栏或旧式纳戒物品中取出一只。"""
+    query = str(selector or "").strip()
+    current = deepcopy(dict(active)) if isinstance(active, Mapping) and active.get("name") else None
+    stored = [deepcopy(dict(p)) for p in (roster or []) if isinstance(p, Mapping)]
+    instances = [deepcopy(dict(p)) for p in (inventory_instances or []) if isinstance(p, Mapping)]
+    if not query:
+        return None, "", stored, instances, None
+
+    consume_name = None
+    source = None
+    kind = ""
+    if query.isdigit() and int(query) == 1001 and current:
+        source, kind = current, "active"
+    if query.isdigit() and int(query) >= 1001:
+        index = int(query) - 1001
+        if current:
+            index -= 1
+        if source is None and 0 <= index < len(stored):
+            source, kind = stored.pop(index), "roster"
+        elif source is None and index >= 0:
+            index -= len(stored)
+            if 0 <= index < len(instances):
+                instances, source = remove_inventory_pet_at(instances, index)
+                kind = "pet_inventory"
+            else:
+                index -= len(instances)
+                names = _owned_inventory_pet_names(inventory, item_lookup)
+                if 0 <= index < len(names):
+                    consume_name = names[index]
+                    source, kind = inventory_instance(item_lookup(consume_name)), "inventory"
+    else:
+        if current and current.get("name") == query:
+            source, kind = current, "active"
+        if source is None:
+            index = next((i for i, p in enumerate(stored) if p.get("name") == query), -1)
+            if index >= 0:
+                source, kind = stored.pop(index), "roster"
+        if source is None:
+            index = next((i for i, p in enumerate(instances) if p.get("name") == query), -1)
+            if index >= 0:
+                instances, source = remove_inventory_pet_at(instances, index)
+                kind = "pet_inventory"
+        if source is None and int(inventory.get(query, 0) or 0) > 0:
+            info = item_lookup(query)
+            if info and info.get("class") == "仙宠":
+                source, kind, consume_name = inventory_instance(info), "inventory", query
+    if source is None:
+        return None, "", stored, instances, None
+    template = item_lookup(str(source.get("name") or "")) or {}
+    source = active_instance({**dict(template), **source})
+    source["_inventory_source"] = kind
+    return source, kind, stored, instances, consume_name
 
 
 def pet_energy_period(energy, max_energy, hours, hourly_cost) -> dict[str, float | bool]:
@@ -907,12 +1131,12 @@ def capture_wild_pet(encounter: Mapping | None, talisman: str, rng: random.Rando
 def wild_reward_session(reward: Mapping) -> dict:
     """Map a captured inventory-style pet to the existing single-pet ext session."""
     instance = deepcopy(dict(reward))
-    return {
+    return active_instance({
         "name": instance.get("name"), "level": max(1, int(_number(instance.get("等级"), 1))),
         "exp": 0, "quality": instance.get("品级", "仙胎"),
         "type": instance.get("type", "战斗"), "traits": list(instance.get("特性") or []),
         "instance_data": instance,
-    }
+    })
 
 
 def habitat_pet_session(habitat_pet: Mapping, base_pets=()) -> dict:
@@ -939,9 +1163,10 @@ def habitat_pet_session(habitat_pet: Mapping, base_pets=()) -> dict:
     else:
         instance["small_world_state"] = {"energy": energy, "max_energy": max_energy,
                                           "exhausted": exhausted, "exhausted_counter": counter}
-    return {"name": name, "level": max(1, int(level)), "exp": int(_number(instance.get("exp"), 0)),
-            "quality": quality, "type": pet_type, "traits": list(traits or []),
-            "instance_data": instance}
+    return active_instance({"name": name, "level": max(1, int(level)),
+                            "exp": int(_number(instance.get("exp"), 0)),
+                            "quality": quality, "type": pet_type, "traits": list(traits or []),
+                            "instance_data": instance})
 
 def capture_wild_encounter(world: Mapping, talisman: str, rng: random.Random,
                            now=None, item_lookup=None, now_ms: int = 0) -> tuple[dict, dict]:

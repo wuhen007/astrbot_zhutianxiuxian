@@ -8,6 +8,65 @@ from core import bounty, occupation_extra, pet, social, fishing, secret
 from core.player import PlayerDoc
 
 
+class PetInventoryNumberingTests(unittest.TestCase):
+    def test_numbering_expands_legacy_quantity_and_orders_every_source(self):
+        lookup = lambda name: {"name": name, "class": "仙宠"}
+        self.assertEqual(pet.pet_switch_options(
+            [{"name": "契约宠"}], [{"name": "实例宠"}], {"旧式宠": 2}, lookup,
+            {"name": "当前宠"}), [
+                ("1001", "当前宠", "当前出战"),
+                ("1002", "契约宠", "契约栏"),
+                ("1003", "实例宠", "纳戒实例"),
+                ("1004", "旧式宠", "纳戒"),
+                ("1005", "旧式宠", "纳戒"),
+            ])
+
+    def test_legacy_inventory_instance_numbers_select_distinct_quantities(self):
+        lookup = lambda name: {"name": name, "class": "仙宠"}
+        options = pet.pet_switch_options([], [], {"旧式宠": 2}, lookup)
+        first = pet.switch_active_pet(None, [], {"旧式宠": 2}, "1001", lookup)
+        second = pet.switch_active_pet(None, [], {"旧式宠": 2}, "1002", lookup)
+
+        self.assertEqual(options, [
+            ("1001", "旧式宠", "纳戒"), ("1002", "旧式宠", "纳戒")])
+        self.assertEqual((first[0], first[2]["name"], first[4]), (True, "旧式宠", "旧式宠"))
+        self.assertEqual((second[0], second[2]["name"], second[4]), (True, "旧式宠", "旧式宠"))
+
+    def test_current_pet_has_name_and_numeric_noop_for_switch_but_is_placeable(self):
+        active = {"name": "当前宠", "level": 9, "exp": 2,
+                  "instance_data": {"class": "仙宠", "特性": ["护主"]}}
+        ok, message, unchanged, roster, debit, instances = pet.switch_active_pet(
+            active, [], {}, "1001", lambda _name: None)
+        placed = pet.take_pet_for_habitat(active, [], [], {}, "1001", lambda _name: None)
+
+        self.assertFalse(ok)
+        self.assertIn("无需切换", message)
+        self.assertEqual(unchanged["name"], "当前宠")
+        self.assertEqual((roster, debit, instances), ([], None, []))
+        self.assertEqual((placed[0]["name"], placed[1]), ("当前宠", "active"))
+
+    def test_switch_and_habitat_select_same_numbered_sources(self):
+        active = {"name": "当前宠", "level": 9}
+        roster = [{"name": "契约宠", "level": 3}]
+        inventory_instances = [{"name": "实例宠", "level": 5}]
+        inventory = {"旧式宠": 2}
+        lookup = lambda name: {"name": name, "class": "仙宠"}
+
+        for selector, expected_name, expected_kind in (
+            ("1002", "契约宠", "roster"),
+            ("1003", "实例宠", "pet_inventory"),
+            ("1004", "旧式宠", "inventory"),
+        ):
+            switched = pet.switch_active_pet(
+                active, roster, inventory, selector, lookup, inventory_instances)
+            placed = pet.take_pet_for_habitat(
+                active, roster, inventory_instances, inventory, selector, lookup)
+            self.assertTrue(switched[0], selector)
+            self.assertEqual(switched[2]["name"], expected_name)
+            self.assertEqual(placed[1], expected_kind)
+            self.assertEqual(placed[0]["name"], expected_name)
+
+
 class SourceFieldParityTests(unittest.TestCase):
     def setUp(self):
         self.doc = PlayerDoc(uid="source-user", name="源师", ext={
@@ -86,10 +145,47 @@ class PlayerBountyEscrowTests(unittest.TestCase):
         self.assertEqual(status, "refund")
 
 
-@unittest.skip(
-    "Blocked: inventory stores only (uid, item, qty); instance schema and the cross-domain write owner are undecided."
-)
 class PetInstanceParityTests(unittest.TestCase):
+    def test_switch_and_habitat_numbering_match_for_every_pet_source(self):
+        active = {"name": "当前宠", "level": 9}
+        roster = [{"name": "契约宠", "level": 3}]
+        inventory_instances = [{"name": "实例宠", "level": 5}]
+        inventory = {"旧式宠": 2}
+        lookup = lambda name: {"name": name, "class": "仙宠"}
+
+        for selector, expected_name, expected_kind in (
+            ("1002", "契约宠", "roster"),
+            ("1003", "实例宠", "pet_inventory"),
+            ("1004", "旧式宠", "inventory"),
+        ):
+            switched = pet.switch_active_pet(
+                active, roster, inventory, selector, lookup, inventory_instances)
+            placed = pet.take_pet_for_habitat(
+                active, roster, inventory_instances, inventory, selector, lookup)
+            self.assertTrue(switched[0], selector)
+            self.assertEqual(switched[2]["name"], expected_name)
+            self.assertEqual(placed[1], expected_kind)
+            self.assertEqual(placed[0]["name"], expected_name)
+
+    def test_switch_normalizes_legacy_active_pet_before_storing_it(self):
+        active = {"name": "灵狐", "level": 12, "exp": 4,
+                  "instance_data": {"id": 2801, "class": "仙宠", "type": "幸运",
+                                    "每级增加": 0.02, "特性": ["勤勉"]}}
+        next_pet = {"id": 2802, "name": "剑灵", "class": "仙宠", "type": "战斗",
+                    "品级": "仙兽", "等级上限": 60, "每级增加": 0.01}
+
+        ok, _, selected, roster, debit, instances = pet.switch_active_pet(
+            active, [], {"剑灵": 1}, "剑灵", {"剑灵": next_pet}.get)
+
+        self.assertTrue(ok)
+        self.assertEqual(selected["name"], "剑灵")
+        self.assertEqual(roster[0]["level"], 12)
+        self.assertEqual(roster[0]["exp"], 4)
+        self.assertEqual(roster[0]["特性"], ["勤勉"])
+        self.assertEqual(roster[0]["instance_data"]["id"], 2801)
+        self.assertEqual(debit, "剑灵")
+        self.assertEqual(instances, [])
+
     def test_switch_preserves_pet_growth_and_returns_previous_instance(self):
         template = {"id": 2801, "name": "灵狐", "class": "仙宠", "type": "幸运", "品级": "仙仔",
                     "等级": 1, "等级上限": 40, "初始加成": 0.1, "每级增加": 0.02,
@@ -116,7 +212,7 @@ class PetInstanceParityTests(unittest.TestCase):
                                    "每级增加": 0.02, "特性": ["聪慧"]}}
         active = {"name": "剑灵", "level": 1, "type": "战斗"}
         ok, _, selected, roster, debit, instances = pet.switch_active_pet(
-            active, [], {"灵狐": 2}, "1001", lambda _name: None, [pet_a, pet_b])
+            active, [], {"灵狐": 2}, "1002", lambda _name: None, [pet_a, pet_b])
         self.assertTrue(ok)
         self.assertIsNone(debit)
         self.assertEqual(selected["level"], 7)
@@ -136,6 +232,15 @@ class PetInstanceParityTests(unittest.TestCase):
         self.assertEqual(selected["level"], 7)
         self.assertEqual(selected["特性"], ["勤勉"])
         self.assertEqual(instances, [second])
+
+    def test_switch_can_select_legacy_inventory_pet_without_active_pet(self):
+        info = {"name": "灵狐", "class": "仙宠", "品级": "仙胎"}
+        ok, _, selected, roster, debit, instances = pet.switch_active_pet(
+            None, [], {"灵狐": 2}, "1001", lambda _name: info)
+
+        self.assertTrue(ok)
+        self.assertEqual(selected["name"], "灵狐")
+        self.assertEqual((roster, debit, instances), ([], "灵狐", []))
 
 
 class DivorceRequestTests(unittest.TestCase):

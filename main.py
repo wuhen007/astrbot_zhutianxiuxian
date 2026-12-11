@@ -1620,6 +1620,7 @@ CMD_SECT_WAR = "#宗门挑战"
 CMD_SECT_SHOP = "#宗门商店"
 CMD_SECT_EXCHANGE = "#宗门兑换"
 CMD_PET_GET = "#领养仙宠"
+CMD_PET_SWITCH = "#出战仙宠"
 CMD_PET_MY = "#我的仙宠"
 CMD_PET_FEED = "#喂给仙宠"
 CMD_PET_FREE = "#放生仙宠"
@@ -1802,7 +1803,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.11",
+    "0.1.12",
     "",
 )
 class ZhutianPlugin(Star):
@@ -3839,6 +3840,7 @@ class ZhutianPlugin(Star):
         "职业": ("职业体系", "炼丹锻造", "锻炉 · 锻造深层"),
         "装备战斗": ("物品装备", "本命帝兵", "本命法宝", "先天至宝", "战斗秘境"),
         "社交宗门": ("师徒道侣", "交易社交", "势力", "宗门", "群运营"),
+        "仙宠": ("仙宠功法",),
         "诸天进阶": ("位面旅行", "时代与天地法则", "千年灾劫", "彼岸古文明", "位面天骄", "彼岸世界"),
     }
     HELP_TOPIC_LABELS = {
@@ -3868,6 +3870,8 @@ class ZhutianPlugin(Star):
         "物品装备": (("我的装备", CMD_MY_EQUIP), ("我的纳戒", CMD_BAG)),
         "每日任务": (("接取任务", CMD_TASK_GET), ("查看任务", CMD_TASK_MY),
                      ("领取奖励", CMD_TASK_CLAIM)),
+        "仙宠功法": (("我的仙宠", CMD_PET_MY), ("仙宠图鉴", "#仙宠楼"),
+                     ("我的纳戒", CMD_BAG)),
     }
 
     def _help_rows(self, entries: list[tuple[str, str]], action: str = "help.topic",
@@ -4011,7 +4015,7 @@ class ZhutianPlugin(Star):
         entries = [(label, topic) for label, topic in (
             ("基础修炼", "基础修炼"), ("灵修", "灵修"), ("炼体", "炼体"),
             ("秘境", "秘境"), ("职业", "职业"), ("装备战斗", "装备战斗"),
-            ("社交宗门", "社交宗门"), ("诸天进阶", "诸天进阶"),
+            ("仙宠", "仙宠"), ("社交宗门", "社交宗门"), ("诸天进阶", "诸天进阶"),
             ("更多目录", "更多目录"))]
         text = "**修仙帮助 · 分类**\n\n" + await self._help_progress(event)
         rows = self._help_rows(entries)
@@ -10828,29 +10832,54 @@ class ZhutianPlugin(Star):
             return
         name = (name or "").strip()
         if not name:
-            yield event.plain_result("格式：#安置仙宠 仙宠名（消耗纳戒里的仙宠）")
+            yield event.plain_result("格式：#安置仙宠 仙宠名或编号；当前出战宠为1001，后续顺序见「#我的仙宠」。")
             return
-        inv = await self.db.get_inventory(doc.uid)
-        info = self._pet_item_info(name)
-        if not info or int(inv.get(name, 0) or 0) < 1:
-            yield event.plain_result(f"纳戒里没有仙宠「{name}」（仙宠需先入纳戒，或收获时驯服野外仙兽）。")
+        inventory = await self.db.get_inventory(doc.uid)
+        active = doc.ext.get("pet") if isinstance(doc.ext.get("pet"), Mapping) else None
+        roster = doc.ext.get("pet_roster") if isinstance(doc.ext.get("pet_roster"), list) else []
+        pet_instances = doc.ext.get("pet_inventory") if isinstance(doc.ext.get("pet_inventory"), list) else []
+        source, source_kind, new_roster, new_instances, consume_name = pet.take_pet_for_habitat(
+            active, roster, pet_instances, inventory, name, self._pet_item_info)
+        if not source:
+            yield event.plain_result(f"纳戒或宠物契约中没有仙宠「{name}」。发「#我的仙宠」查看编号。")
             return
+        info = dict(source)
         shanhe = xt_mod.yield_mult(doc, "smallworld") > 1.0
         moon_palace = suiyun_mod.has_moon_palace_authority(doc)
         ok, msg, nw = xiaoshijie.place_pet(
-            w, name, info.get("type", "战斗"), info.get("品级", "仙胎"),
-            None, shanhe_bonus=shanhe, moon_palace=moon_palace)
+            w, str(info.get("name") or name), info.get("type", "战斗"),
+            info.get("品级", info.get("quality", "仙胎")),
+            info.get("特性", info.get("traits", [])),
+            shanhe_bonus=shanhe, pet_instance=info, moon_palace=moon_palace)
         if not ok:
             yield event.plain_result(msg)
             return
         d = doc.model_copy(deep=True)
         d.ext["xiaoshijie"] = nw
-        async with self.db.transaction():
-            removed = await self.db.remove_item(doc.uid, name, 1)
-            if removed:
+        if source_kind == "active":
+            d.ext.pop("pet", None)
+        elif source_kind == "roster":
+            d.ext["pet_roster"] = new_roster
+        elif source_kind == "pet_inventory":
+            d.ext["pet_inventory"] = new_instances
+        failure = None
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            latest = PlayerDoc(**latest_raw) if latest_raw else None
+            if latest is None or latest.ext.get("xiaoshijie") != w:
+                failure = "小世界状态已变化，请重新安置仙宠。"
+            elif latest.ext.get("pet") != active or latest.ext.get("pet_roster", []) != roster:
+                failure = "仙宠契约状态已变化，请重新选择后再安置。"
+            elif latest.ext.get("pet_inventory", []) != pet_instances:
+                failure = "纳戒仙宠列表已变化，请重新选择后再安置。"
+            elif consume_name and int((await self.db.get_inventory(doc.uid)).get(consume_name, 0) or 0) < 1:
+                failure = f"纳戒里的仙宠「{consume_name}」已变化，请重新选择后再安置。"
+            elif consume_name and not await self.db.remove_item(doc.uid, consume_name, 1):
+                failure = f"纳戒里的仙宠「{consume_name}」已变化，请重新选择后再安置。"
+            else:
                 await self.db.save_player(d.model_dump())
-        if not removed:
-            yield event.plain_result(f"纳戒里的仙宠「{name}」已变化，请重新查看后再安置。")
+        if failure:
+            yield event.plain_result(failure)
             return
         yield event.plain_result(msg)
 
@@ -10862,10 +10891,12 @@ class ZhutianPlugin(Star):
         return None
 
     @filter.command(CMD_WORLD_PLACE, "安置仙宠")
+    @_serialized_player_command
     async def handle_world_place(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
-        async for r in self._place_pet_run(event, arg):
+        selector = self._adm_tail(event) or arg or self._msg_of(event).removeprefix(CMD_WORLD_PLACE)
+        async for r in self._place_pet_run(event, selector):
             yield r
 
     async def _recall_pet_run(self, event: AstrMessageEvent, name: str):
@@ -29473,7 +29504,23 @@ class ZhutianPlugin(Star):
         pet = doc.ext.get("pet")
         if not pet or not pet.get("name"):
             return None, None
-        return pet, self.item_index.get(str(pet["name"]))
+        info = dict(self.item_index.get(str(pet["name"])) or {})
+        if isinstance(pet.get("instance_data"), Mapping):
+            info.update(pet["instance_data"])
+        info.update({key: value for key, value in pet.items() if key != "instance_data"})
+        return pet, info
+
+    async def _list_pet_instances(self, doc: PlayerDoc) -> list[dict]:
+        instances = doc.ext.get("pet_inventory")
+        return [dict(p) for p in instances if isinstance(p, Mapping)] if isinstance(instances, list) else []
+
+    async def _pet_switch_options(self, doc: PlayerDoc) -> list[str]:
+        roster = doc.ext.get("pet_roster") if isinstance(doc.ext.get("pet_roster"), list) else []
+        instances = await self._list_pet_instances(doc)
+        inventory = await self.db.get_inventory(doc.uid)
+        roster_options = [entry for entry in roster if isinstance(entry, Mapping)]
+        return [f"{number}：{name}（{kind}）" for number, name, kind in pet.pet_switch_options(
+            roster_options, instances, inventory, self.item_index.get, doc.ext.get("pet"))]
 
     # ---- 仙宠卡池（原版 #抽天地/灵界/凡界卡池）----
 
@@ -29509,6 +29556,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_PET_GET, "领养仙宠")
+    @_serialized_player_command
     async def handle_pet_get(self, event: AstrMessageEvent, pet_name: str = ""):
         if not self._allowed(event):
             return
@@ -29516,8 +29564,12 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        pet_name = (self._adm_tail(event) or pet_name or "").strip()
         if doc.ext.get("pet"):
-            yield event.plain_result("道友已有仙宠相伴，一人一宠。")
+            yield event.plain_result(f"道友已有出战仙宠，请使用「{CMD_PET_SWITCH} 名字或编号」更换。")
+            return
+        if doc.ext.get("pet_roster") or doc.ext.get("pet_inventory"):
+            yield event.plain_result(f"契约栏里已有仙宠，请使用「{CMD_PET_SWITCH} 名字或编号」出战。")
             return
         pet_name = (pet_name or "").strip()
         info = self.item_index.get(pet_name)
@@ -29525,23 +29577,93 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"「{pet_name}」不是仙宠。仙宠现世于坊市与拍卖行。")
             return
         inv = await self.db.get_inventory(doc.uid)
-        if inv.get(pet_name, 0) < 1:
+        stored_instances = await self._list_pet_instances(doc)
+        if int(inv.get(pet_name, 0) or 0) < 1 and not any(
+                entry.get("name") == pet_name for entry in stored_instances):
             yield event.plain_result(f"纳戒中没有「{pet_name}」——领养需仙宠本体。")
             return
         cost = max(1000, int(float(info.get("出售价", 1000) or 1000) * 2))
         if doc.stones < cost:
             yield event.plain_result(f"领养需以 {cost} 灵石立契约，道友不足。")
             return
-        d = doc.model_copy(deep=True, update={"stones": doc.stones - cost})
-        d.ext["pet"] = {"name": pet_name, "level": max(1, int(info.get("等级", 1) or 1))}
-        async with self.db.transaction():
-            await self.db.save_player(d.model_dump())
-            if not await self.db.remove_item(doc.uid, pet_name, 1):
-                raise RuntimeError("INSUFFICIENT")
+        failure = None
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            latest = PlayerDoc(**latest_raw) if latest_raw else None
+            if latest is None:
+                failure = "玩家档案已变化，请重新操作。"
+            elif latest.ext.get("pet"):
+                failure = f"道友已有出战仙宠，请使用「{CMD_PET_SWITCH} 名字或编号」切换。"
+            elif latest.stones < cost:
+                failure = f"领养需以 {cost} 灵石立契约，道友不足。"
+            elif latest.ext.get("pet_roster") or latest.ext.get("pet_inventory"):
+                failure = f"契约栏里已有仙宠，请使用「{CMD_PET_SWITCH} 名字或编号」出战。"
+            else:
+                latest_inventory = await self.db.get_inventory(doc.uid)
+                latest_stored = latest.ext.get("pet_inventory") if isinstance(latest.ext.get("pet_inventory"), list) else []
+                inventory_index = next((i for i, entry in enumerate(latest_stored)
+                                        if entry.get("name") == pet_name), -1)
+                if inventory_index >= 0:
+                    new_instances, selected = pet.remove_inventory_pet_at(latest_stored, inventory_index)
+                    latest.ext["pet_inventory"] = new_instances
+                elif int(latest_inventory.get(pet_name, 0) or 0) > 0:
+                    selected = pet.inventory_instance(info)
+                    if not await self.db.remove_item(doc.uid, pet_name, 1):
+                        failure = f"纳戒中的「{pet_name}」已变化，请重新操作。"
+                else:
+                    failure = f"纳戒中的「{pet_name}」已变化，请重新操作。"
+                if not failure:
+                    latest.stones -= cost
+                    latest.ext["pet"] = pet.active_instance(selected)
+                    await self.db.save_player(latest.model_dump())
+        if failure:
+            yield event.plain_result(failure)
+            return
         yield event.plain_result(
             f"「{pet_name}」（{info.get('品级', '?')}）认主成功！契约灵石 {cost}。\n"
-            f"发「{CMD_PET_MY}」查看，{CMD_PET_FEED} 灵石 可喂养升级。"
+            f"发「{CMD_PET_MY}」查看，{CMD_PET_FEED} 口粮名称*数量 可喂养升级。"
         )
+
+    @filter.command(CMD_PET_SWITCH, "切换出战仙宠（名字或编号）")
+    @_serialized_player_command
+    async def handle_pet_switch(self, event: AstrMessageEvent, selector: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        selector = (self._adm_tail(event) or selector or
+                    self._msg_of(event).removeprefix(CMD_PET_SWITCH)).strip()
+        active = doc.ext.get("pet")
+        roster = doc.ext.get("pet_roster") if isinstance(doc.ext.get("pet_roster"), list) else []
+        stored_instances = await self._list_pet_instances(doc)
+        failure = None
+        message = ""
+        async with self.db.transaction(immediate=True):
+            latest_raw = await self.db.get_player(doc.uid)
+            latest = PlayerDoc(**latest_raw) if latest_raw else None
+            if (latest is None or latest.ext.get("pet") != active
+                    or latest.ext.get("pet_roster", []) != roster
+                    or latest.ext.get("pet_inventory", []) != doc.ext.get("pet_inventory", [])):
+                failure = "仙宠实例状态已变化，请重新选择。"
+            else:
+                inventory = await self.db.get_inventory(doc.uid)
+                ok, message, new_active, new_roster, debit, new_instances = pet.switch_active_pet(
+                    active, roster, inventory, selector, self.item_index.get, stored_instances)
+                if not ok:
+                    failure = message
+                elif debit and not await self.db.remove_item(doc.uid, debit, 1):
+                    failure = "纳戒中的仙宠已变化，请重试。"
+                else:
+                    latest.ext["pet"] = new_active
+                    latest.ext["pet_roster"] = new_roster
+                    latest.ext["pet_inventory"] = new_instances
+                    await self.db.save_player(latest.model_dump())
+        if failure:
+            yield event.plain_result(failure)
+            return
+        yield event.plain_result(message)
 
     @filter.command(CMD_PET_MY, "我的仙宠")
     async def handle_pet_my(self, event: AstrMessageEvent):
@@ -29553,15 +29675,21 @@ class ZhutianPlugin(Star):
             return
         my_pet, info = self._pet_info(doc)
         if not my_pet:
-            yield event.plain_result(f"尚无仙宠。领养：{CMD_PET_GET} 名字（仙宠本体需在纳戒）。")
+            choices = await self._pet_switch_options(doc)
+            message = f"尚无出战仙宠。发「{CMD_PET_GET} 名字」首次领养，或「{CMD_PET_SWITCH} 名字或编号」从契约栏、纳戒选宠。"
+            if choices:
+                message += "\n可选仙宠：\n" + "\n".join(choices)
+            yield event.plain_result(message)
             return
-        lv_cap = int((info or {}).get("等级上限", 100) or 100)
+        quality = str((info or {}).get("品级", my_pet.get("品级", "仙胎")))
+        lv_cap = min(int((info or {}).get("等级上限", 100) or 100),
+                     pet.GRADE_CAPS.get(quality, 100))
         lv = min(int(my_pet.get("level", 1)), lv_cap)
         bonus = pet.stored_bonus({**(info or {}), **my_pet, "level": lv})
         st = self._stats(doc)
         tal = pet.talent_of(my_pet)
         tal_line = f"天赋：「{tal['name']}」（{tal['rarity']}）{talent_desc(tal)}" if tal else "天赋：未觉醒（进阶时随机觉醒）"
-        grade = str((info or {}).get("品级", my_pet.get("品级", "仙胎")))
+        grade = quality
         pet_data = {
             "pet_name": my_pet["name"], "grade": (info or {}).get("品级", "?"),
             "level": lv, "cap": lv_cap,
@@ -29569,10 +29697,16 @@ class ZhutianPlugin(Star):
             "talent": tal_line, "bonus_pct": f"{bonus * 100:.1f}",
             "desc": ((info or {}).get("desc") or "")[:80],
         }
+        choices = await self._pet_switch_options(doc)
         if self.render_on:
             png = await render.render_panel("pet", pet_data, self.panel_dir)
             if png:
                 yield event.image_result(str(png))
+                if choices:
+                    note = (f"\n切换：{CMD_PET_SWITCH} 名字或编号"
+                            if len(choices) > 1 else "\n当前没有其他可切换仙宠")
+                    yield event.plain_result("仙宠清单（当前出战宠标注为不可切换）：\n"
+                                             + "\n".join(choices) + note)
                 return
         lines = [
             f"--- 仙宠 {my_pet['name']}（{(info or {}).get('品级', '?')}）---",
@@ -29583,6 +29717,10 @@ class ZhutianPlugin(Star):
             f"当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}",
             f"喂养：{CMD_PET_FEED} 口粮名称*数量（当前品级每级所需 {pet.advance_item(grade) or '已达上限'}）",
         ]
+        if choices:
+            lines.extend(["仙宠清单（当前出战宠标注为不可切换）：", *choices])
+            lines.append(f"切换：{CMD_PET_SWITCH} 名字或编号" if len(choices) > 1
+                         else "当前没有其他可切换仙宠")
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
     @filter.command(CMD_PET_FEED, "喂养仙宠 口粮名称*数量")
@@ -29656,6 +29794,7 @@ class ZhutianPlugin(Star):
         )
 
     @filter.command(CMD_PET_FREE, "放生仙宠")
+    @_serialized_player_command
     async def handle_pet_free(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -29663,17 +29802,28 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        if not doc.ext.get("pet"):
-            yield event.plain_result("道友本就没有仙宠。")
+        active = doc.ext.get("pet") if isinstance(doc.ext.get("pet"), Mapping) else None
+        roster = doc.ext.get("pet_roster") if isinstance(doc.ext.get("pet_roster"), list) else []
+        instances = await self._list_pet_instances(doc)
+        if not active:
+            yield event.plain_result("道友本就没有出战仙宠。")
             return
         d = doc.model_copy(deep=True)
-        name = d.ext.pop("pet")["name"]
+        d.ext["pet"] = None
+        if active.get("灵魂绑定") == 1 or active.get("soulbound") is True:
+            d.ext["pet_roster"] = [*d.ext.get("pet_roster", []), active]
+            yield_message = f"「{active.get('name', '?')}」已绑定灵魂，不能放入纳戒，先收回契约栏。"
+        else:
+            d.ext["pet_inventory"], _merged = pet.add_inventory_pet_variant(instances, active)
+            yield_message = (f"【仙宠·放生】已解除「{active['name']}」出战契约；宠物本体保留在纳戒仙宠实例栏，"
+                             f"可通过「{CMD_PET_SWITCH} 名字或编号」重新出战。")
         await self.db.save_player(d.model_dump())
-        yield event.plain_result(f"【仙宠·放生】已放生「{name}」，愿它归山快活。（仙宠本体不返还，领养需重新获得）")
+        yield event.plain_result(yield_message)
 
     # ---- 宠物对战（M9） ----
 
     @filter.command(CMD_PET_DUEL, "宠物对战")
+    @_serialized_player_command
     async def handle_pet_duel(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -29727,9 +29877,21 @@ class ZhutianPlugin(Star):
         d2 = foe.model_copy(deep=True)
         d2.ext["pet"] = foe_pet
         d2.ext["pet_wins"] = int(d2.ext.get("pet_wins", 0)) + (1 if winner == 1 else 0)
-        async with self.db.transaction():
-            await self.db.save_player(d1.model_dump())
-            await self.db.save_player(d2.model_dump())
+        latest_failure = None
+        async with self.db.transaction(immediate=True):
+            latest_self_raw = await self.db.get_player(doc.uid)
+            latest_foe_raw = await self.db.get_player(foe.uid)
+            latest_self = PlayerDoc(**latest_self_raw) if latest_self_raw else None
+            latest_foe = PlayerDoc(**latest_foe_raw) if latest_foe_raw else None
+            if (latest_self is None or latest_foe is None
+                    or latest_self.ext.get("pet") != mine or latest_foe.ext.get("pet") != theirs):
+                latest_failure = "仙宠状态已变化，请重新发起对战。"
+            else:
+                await self.db.save_player(d1.model_dump())
+                await self.db.save_player(d2.model_dump())
+        if latest_failure:
+            yield event.plain_result(latest_failure)
+            return
 
         name_a, name_b = my_pb.unit.name, foe_pb.unit.name
         result = (
@@ -29798,6 +29960,9 @@ class ZhutianPlugin(Star):
         if not mine or not info:
             yield event.plain_result("道友尚无仙宠。")
             return
+        info = {**dict(info), **dict(mine.get("instance_data") or {}),
+                **{key: value for key, value in mine.items() if key != "instance_data"}}
+        mine = pet.active_instance(mine)
         grade = str(mine.get("品级", info.get("品级", "仙胎")))
         if grade not in pet.GRADE_CHAIN:
             yield event.plain_result("品级数据异常。")
@@ -29809,7 +29974,7 @@ class ZhutianPlugin(Star):
         if int(mine.get("level", 1)) < cap:
             yield event.plain_result(
                 f"灵韵不足：进阶需「{mine['name']}」修至 {cap} 级（现 {mine.get('level', 1)}）。"
-                f"发「{CMD_PET_FEED} 灵石数」喂养。"
+                f"发「{CMD_PET_FEED} 口粮名称*数量」喂养。"
             )
             return
         nxt_info = pet.next_form(info, self.pet_by_id)
@@ -29828,20 +29993,25 @@ class ZhutianPlugin(Star):
         talent = pet.roll_talent(_random.Random(f"talent:{doc.uid}:{nxt_info['name']}:{time.time()}"))
         next_pet = pet.evolve_instance(mine, nxt_info, talent["name"])
         evolved_doc = None
+        latest_failure = None
         async with self.db.transaction(immediate=True):
             latest_raw = await self.db.get_player(doc.uid)
-            if not latest_raw:
-                raise RuntimeError("玩家档案已变化，请重试仙宠进阶。")
-            latest = PlayerDoc(**latest_raw)
-            if latest.ext.get("pet") != mine:
-                raise RuntimeError("仙宠状态已变化，请重新查看后再进阶。")
-            if int((await self.db.get_inventory(doc.uid)).get(stone, 0) or 0) < 1:
-                raise RuntimeError(f"你没有[{stone}]。")
-            latest.ext["pet"] = next_pet
-            if not await self.db.remove_item(doc.uid, stone, 1):
-                raise RuntimeError("仙石已被其他操作消耗，请重试。")
-            await self.db.save_player(latest.model_dump())
-            evolved_doc = latest
+            latest = PlayerDoc(**latest_raw) if latest_raw else None
+            if latest is None:
+                latest_failure = "玩家档案已变化，请重试仙宠进阶。"
+            elif latest.ext.get("pet") != doc.ext.get("pet"):
+                latest_failure = "仙宠状态已变化，请重新查看后再进阶。"
+            elif int((await self.db.get_inventory(doc.uid)).get(stone, 0) or 0) < 1:
+                latest_failure = f"你没有[{stone}]。"
+            elif not await self.db.remove_item(doc.uid, stone, 1):
+                latest_failure = "仙石已被其他操作消耗，请重试。"
+            else:
+                latest.ext["pet"] = next_pet
+                await self.db.save_player(latest.model_dump())
+                evolved_doc = latest
+        if latest_failure:
+            yield event.plain_result(latest_failure)
+            return
         d = evolved_doc
         st = self._stats(d)
         yield event.plain_result(
@@ -39515,8 +39685,18 @@ class ZhutianPlugin(Star):
             CMD_LOTTERY: ("handle_lottery", ""),
             CMD_TR_INFO: ("handle_tr_info", ""),
             CMD_PUP_MY: ("handle_pup_my", ""),
+            CMD_PET_SWITCH: ("handle_pet_switch", ""),
+            CMD_PET_MY: ("handle_pet_my", ""),
+            CMD_PET_GET: ("handle_pet_get", ""),
+            CMD_WORLD_PLACE: ("handle_world_place", ""),
         }
         hit = table.get(cmd)
+        if not hit and cmd.startswith(CMD_PET_SWITCH + " "):
+            hit = ("handle_pet_switch", cmd[len(CMD_PET_SWITCH):].strip())
+        if not hit and cmd.startswith(CMD_PET_GET + " "):
+            hit = ("handle_pet_get", cmd[len(CMD_PET_GET):].strip())
+        if not hit and cmd.startswith(CMD_WORLD_PLACE + " "):
+            hit = ("handle_world_place", cmd[len(CMD_WORLD_PLACE):].strip())
         if not hit:
             yield event.plain_result("该按钮对应的指令暂不可用，请直接发送指令。")
             return
@@ -39525,7 +39705,8 @@ class ZhutianPlugin(Star):
         if handler is None:
             yield event.plain_result("该按钮已失效，请直接发送指令。")
             return
-        stream = handler(event, arg) if arg else handler(event)
+        stream = handler(event, arg) if arg or hname in {
+            "handle_pet_switch", "handle_pet_get", "handle_world_place"} else handler(event)
         async for result in stream:
             yield result
 

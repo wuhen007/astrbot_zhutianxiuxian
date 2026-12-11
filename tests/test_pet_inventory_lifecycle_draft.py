@@ -116,7 +116,7 @@ class PetInventoryLifecycleDraft(unittest.TestCase):
             "精力": 21, "最大精力": 100, "累倒": True, "累倒_counter": 3,
         })
 
-    def test_same_name_but_different_pet_variants_are_not_merged(self):
+    def test_same_name_pet_instances_always_remain_separate(self):
         first = {"name": "灵狐", "品级": "仙胎", "等级": 1, "特性": ["勤勉"], "数量": 1}
         second = {"name": "灵狐", "品级": "仙胎", "等级": 1, "特性": ["护主"], "数量": 1}
 
@@ -125,6 +125,32 @@ class PetInventoryLifecycleDraft(unittest.TestCase):
         self.assertFalse(merged)
         self.assertEqual(len(inventory), 2)
         self.assertEqual({tuple(item["特性"]) for item in inventory}, {("勤勉",), ("护主",)})
+
+    def test_pet_switch_accepts_name_and_number_for_independent_instances(self):
+        first = {"name": "灵狐", "level": 7, "exp": 3,
+                 "instance_data": {"class": "仙宠", "品级": "仙仔", "特性": ["勤勉"]}}
+        second = {"name": "灵狐", "level": 15, "exp": 2,
+                  "instance_data": {"class": "仙宠", "品级": "仙仔", "特性": ["聪慧"]}}
+        lookup = lambda _name: {"class": "仙宠", "name": "灵狐", "品级": "仙仔"}
+
+        by_name = pet.switch_active_pet(None, [], {"灵狐": 2}, "灵狐", lookup, [first, second])
+        by_number = pet.switch_active_pet(None, [], {"灵狐": 2}, "1002", lookup, [first, second])
+
+        self.assertEqual((by_name[2]["level"], by_name[5][0]["level"]), (7, 15))
+        self.assertEqual((by_number[2]["level"], by_number[5][0]["level"]), (15, 7))
+
+    def test_active_pet_snapshot_survives_growth_and_evolution(self):
+        base = {"id": 2801, "name": "灵狐", "class": "仙宠", "type": "幸运",
+                "品级": "仙仔", "等级上限": 40, "每级增加": 0.02, "特性": ["勤勉"]}
+        active = pet.active_instance({**base, "level": 12, "exp": 8})
+        grown, levels = pet.gain_exp(active, 3, lambda _name: base)
+        self.assertEqual((levels, grown["level"], grown["exp"], grown["加成"]), (1, 13, 2, 0.26))
+        next_form = {**base, "id": 2802, "name": "灵狐·进阶", "品级": "仙兽", "等级上限": 60,
+                     "每级增加": 0.03}
+        evolved = pet.evolve_instance(grown, next_form, "均衡成长")
+        self.assertEqual((evolved["level"], evolved["exp"], evolved["加成"]), (13, 2, 0.26))
+        self.assertEqual(evolved["instance_data"]["id"], 2802)
+        self.assertEqual(evolved["特性"], next_form["特性"])
 
     def test_wild_capture_success_consumes_encounter_and_returns_inventory_reward(self):
         world = {"name": "测试小世界", "tame": {
