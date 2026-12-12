@@ -29,6 +29,7 @@ from .core import dispatch as dispatch_mod
 from .core.player import PlayerDoc, create_player, next_realm_entry, realm_entry
 from .core import night_quiet as night_quiet_mod
 from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dungeon, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, gongfa_teaching as gft_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_destruction as pd_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
+from .core import other_shore_true_world
 from .core import dungeon_location_events, river_team
 
 from .infra import render
@@ -230,6 +231,13 @@ CMD_REVIVE_GO = "#复活发动"
 CMD_REVIVE_SELECT = "#复活选择"
 CMD_RIVER = "#遨游时间长河"
 CMD_RIVER_INFO = "#时间长河"
+CMD_RIVER_TEAM_CREATE = "#组队时间长河"
+CMD_RIVER_TEAM_JOIN = "#加入时间长河队伍"
+CMD_RIVER_TEAM_VIEW = "#查看时间长河队伍"
+CMD_RIVER_TEAM_LEAVE = "#退出时间长河队伍"
+CMD_RIVER_TEAM_DISBAND = "#解散时间长河队伍"
+CMD_RIVER_TEAM_START = "#组队遨游时间长河"
+CMD_RIVER_SACRIFICE = "#献祭魂与血"
 CMD_HUNT = '#狩猎'
 
 CMD_HUNT_END = '#结束狩猎'
@@ -1803,7 +1811,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.12",
+    "0.1.13",
     "",
 )
 class ZhutianPlugin(Star):
