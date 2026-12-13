@@ -9,7 +9,8 @@ body { background: transparent; }
 </style>
 </head>
 <body>
-<div id="panel" class="{% block panelclass %}{% endblock %}">
+<div id="panel" class="{% block panelclass %}{% endblock %}"
+     style="--panel-width: {{ panel_width|default(520) }}px">
   <div class="T">{% block title %}{{ title }}{% endblock %}{% if sub %}<span class="s">{{ sub }}</span>{% endif %}</div>
   {% block body %}{% endblock %}
   <div class="FT">诸天修仙{% if footer and footer != "诸天修仙" %} · {{ footer }}{% endif %}</div>

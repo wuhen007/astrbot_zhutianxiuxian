@@ -1,20 +1,61 @@
 {% extends "base.html" %}
 {% import "components.html" as ui %}
 
-{% block title %}{{ title or "帮助目录" }}{% endblock %}
+{% block title %}{{ title or "玩法帮助" }}{% endblock %}
 
 {% block panelclass %}BG-catalog{% endblock %}
 
-{% block body %}
-<div class="S2">
-  {{ ui.banner("指令目录", groups|length ~ " 个分类", "分类", groups|length) }}
-  {% for g in groups %}
-    {{ ui.group_head(g.group, g.list|length ~ " 条") }}
-    <div class="IT long-content">
-      {% for it in g.list %}
-        {{ ui.cell(it.title, it.desc) }}
+{% macro guide_section(section) %}
+  <section class="HELP-GUIDE-SECTION">
+    <header>
+      {% if section.number %}<span class="number">{{ section.number }}</span>{% endif %}
+      <strong>{{ section.title }}</strong>
+    </header>
+    {% if section.intro %}<p class="intro">{{ section.intro }}</p>{% endif %}
+    <div class="HELP-GUIDE-COMMANDS">
+      {% for item in section.commands %}
+        <div class="HELP-GUIDE-COMMAND">
+          <strong>{{ item.command }}</strong>
+          <span>{{ item.desc }}</span>
+        </div>
       {% endfor %}
     </div>
-  {% endfor %}
+  </section>
+{% endmacro %}
+
+{% block body %}
+<div class="S2">
+  {% if guide_page %}
+    <header class="HELP-GUIDE-HEADER">
+      <div class="HELP-GUIDE-HEADING">
+        <strong>{{ guide_title }}</strong>
+        {% if page_label %}<span>{{ page_label }}</span>{% endif %}
+      </div>
+      <p>{{ guide_intro }}</p>
+    </header>
+    {% if guide_single_column %}
+      <div class="HELP-GUIDE-SINGLE">
+        {% for section in sections %}{{ guide_section(section) }}{% endfor %}
+      </div>
+    {% else %}
+      <div class="HELP-GUIDE-COLUMNS">
+        {% for column in columns %}
+          <div class="HELP-GUIDE-COLUMN">
+            {% for section in column %}{{ guide_section(section) }}{% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% else %}
+    {{ ui.banner(title or "玩法帮助", groups|length ~ " 个玩法", "内容", groups|length) }}
+    {% for group in groups %}
+      {{ ui.group_head(group.group, group.list|length ~ " 项") }}
+      <div class="IT long-content">
+        {% for item in group.list %}
+          {{ ui.cell(item.title, item.desc) }}
+        {% endfor %}
+      </div>
+    {% endfor %}
+  {% endif %}
 </div>
 {% endblock %}

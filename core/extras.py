@@ -17,8 +17,7 @@ from .player import PlayerDoc
 
 # 帮助页 → _help_groups() 分组关键词
 HELP_TOPICS: dict[str, tuple[str, ...]] = {
-    "#基础帮助": ("基础修炼", "修行之路", "每天日常"),
-    "#修仙扩展": ("气运之子", "仙人之资", "遨游万界"),
+    "#基础帮助": ("基础修炼", "修行之路", "每天日常", "每日任务"),
     "#修仙管理": ("管理",),
     "#宗门管理": ("宗门",),
     "#师徒帮助": ("师徒", "道侣"),
@@ -26,9 +25,14 @@ HELP_TOPICS: dict[str, tuple[str, ...]] = {
     "#职业帮助": ("职业", "炼丹", "锻造"),
     "#诸天帮助": ("诸天", "位面", "裂界"),
     "#活动帮助": ("活动", "灾", "Boss", "劫境"),
-    "#三周目帮助": ("三周目", "轮回"),
     "#无尽轮回帮助": ("无尽", "轮回"),
     "#灵根帮助": ("灵根", "命格"),
+}
+
+# 分类标题允许关键词匹配，但部分管理专题的标题互相包含关键词；宗门管理
+# 不应顺带显示只有机器人主人可用的超级管理员指令。
+HELP_TOPIC_EXCLUDES: dict[str, tuple[str, ...]] = {
+    "#宗门管理": ("超级管理员",),
 }
 
 CATALOG_TABLES: dict[str, str] = {
@@ -80,9 +84,17 @@ def _rows(content: Callable[[str], Any], path: str) -> list[dict]:
 
 def help_topic(cmd: str, groups: list[dict]) -> str:
     keys = HELP_TOPICS.get(cmd, ())
-    picked = [g for g in groups if any(k in str(g.get("title", "")) for k in keys)]
+    excluded = HELP_TOPIC_EXCLUDES.get(cmd, ())
+    picked = [
+        g for g in groups
+        if not any(term in str(g.get("title", "")) for term in excluded)
+        and any(k in str(g.get("title", "")) for k in keys)
+    ]
     if not picked:
-        picked = groups[:3]
+        return (
+            f"--- {cmd} ---\n"
+            "这个专题暂时没有对应的玩法说明，请发送 #修仙帮助查看当前帮助入口。"
+        )
     lines = [f"--- {cmd} ---"]
     for g in picked:
         lines.append(f"[{g.get('title')}]")

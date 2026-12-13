@@ -39,7 +39,7 @@
   --r-box: 10px;
   --r-chip: 8px;
 
-  width: 520px;
+  width: var(--panel-width, 520px);
   padding: var(--s6) 22px;
   border-radius: var(--r-panel);
   background: linear-gradient(160deg, var(--ink-1), var(--ink-2));
@@ -164,6 +164,70 @@
   display: block; overflow: visible; -webkit-line-clamp: unset; overflow-wrap: anywhere;
 }
 
+/* 玩家帮助使用自然高度的内容卡片，不用固定方格或空占位。 */
+.HELP-GUIDE-HEADER {
+  margin-bottom: 11px; padding: 11px 13px 10px;
+  border: 1px solid var(--line-card); border-left: 3px solid var(--jade);
+  border-radius: var(--r-box); background: var(--fill-deep);
+}
+.HELP-GUIDE-HEADING { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.HELP-GUIDE-HEADING strong { color: var(--text-hi); font-size: 16px; line-height: 1.35; }
+.HELP-GUIDE-HEADING span {
+  flex: none; padding: 3px 7px; border-radius: 6px;
+  background: rgba(111, 211, 199, .1); color: var(--jade-soft);
+  font-size: 10px; line-height: 1.35;
+}
+.HELP-GUIDE-HEADER p {
+  margin-top: 5px; color: var(--text-dim); font-size: 11px; line-height: 1.5;
+}
+.HELP-GUIDE-COLUMNS {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start; gap: 12px;
+}
+.HELP-GUIDE-COLUMN, .HELP-GUIDE-SINGLE {
+  min-width: 0; display: flex; flex-direction: column; gap: 10px;
+}
+.HELP-GUIDE-SECTION {
+  min-width: 0; padding: 10px 11px;
+  background: var(--fill); border: 1px solid var(--line-card);
+  border-left: 3px solid var(--gold-5); border-radius: var(--r-box);
+}
+.HELP-GUIDE-SECTION > header { display: flex; align-items: baseline; gap: 7px; }
+.HELP-GUIDE-SECTION > header .number {
+  flex: none; color: var(--gold-4); font-size: 10px; font-weight: 800;
+}
+.HELP-GUIDE-SECTION > header strong {
+  color: var(--text-hi); font-size: 14px; line-height: 1.4; font-weight: 800;
+}
+.HELP-GUIDE-SECTION > .intro {
+  margin-top: 5px; color: var(--text-dim); font-size: 11px; line-height: 1.5;
+}
+.HELP-GUIDE-COMMANDS { display: grid; gap: 5px; margin-top: 8px; }
+.HELP-GUIDE-COMMAND {
+  min-width: 0; padding: 6px 8px; border-left: 2px solid rgba(111, 211, 199, .55);
+  border-radius: 5px; background: var(--fill-deep); overflow-wrap: anywhere;
+}
+.HELP-GUIDE-COMMAND strong {
+  display: block; color: var(--jade-soft); font-size: 12px; line-height: 1.4;
+  font-weight: 700; overflow-wrap: anywhere;
+}
+.HELP-GUIDE-COMMAND span {
+  display: block; margin-top: 2px; color: var(--text-dim);
+  font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere;
+}
+#panel.BG-catalog:has(.HELP-GUIDE-COLUMNS),
+#panel.BG-catalog:has(.HELP-GUIDE-SINGLE) { padding: 13px 16px 10px; }
+#panel.BG-catalog:has(.HELP-GUIDE-COLUMNS),
+#panel.BG-catalog:has(.HELP-GUIDE-SINGLE) {
+  background-image: linear-gradient(160deg, #0b0f0f, #131b1b);
+  background-position: center; background-repeat: no-repeat;
+}
+#panel.BG-catalog:has(.HELP-GUIDE-COLUMNS) .T,
+#panel.BG-catalog:has(.HELP-GUIDE-SINGLE) .T {
+  margin-bottom: 8px; padding-bottom: 6px; font-size: 17px;
+}
+#panel.BG-catalog:has(.HELP-GUIDE-COLUMNS) .FT,
+#panel.BG-catalog:has(.HELP-GUIDE-SINGLE) .FT { margin-top: 7px; }
 /* ───── 横幅 ───── */
 .BN {
   display: flex; align-items: center; justify-content: space-between; gap: var(--s4);

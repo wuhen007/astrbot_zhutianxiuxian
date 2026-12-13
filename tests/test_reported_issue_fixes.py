@@ -22,6 +22,21 @@ HANDLERS = {
 }
 
 
+def _extract_plugin_method(name, extra_globals=None):
+    method = next(node for node in PLUGIN_CLASS.body
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and node.name == name)
+    method = ast.parse(ast.unparse(method)).body[0]
+    method.decorator_list = []
+    module = ast.Module(body=[
+        ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+        method,
+    ], type_ignores=[])
+    namespace = dict(extra_globals or {})
+    exec(compile(ast.fix_missing_locations(module), f"main.py:{name}", "exec"), namespace)
+    return namespace[name], namespace
+
+
 class ReportedIssueFixTests(unittest.TestCase):
     def test_new_player_daily_stone_targets_fit_sign_in_income_and_scale(self):
         consume, earn, secret_runs = quest.requirements(1, 0)
@@ -111,181 +126,179 @@ class ReportedIssueFixTests(unittest.TestCase):
         self.assertIn("提高 10%", text)
         self.assertIn("最高 100%", text)
 
-    def test_help_defaults_to_full_gameplay_catalog_and_direct_help_buttons(self):
-        source = (PLUGIN / "main.py").read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        plugin = next(node for node in tree.body
-                      if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin")
-        methods = {node.name: node for node in plugin.body
-                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        home = methods["_help_home"]
-        topic = methods["_help_topic"]
-        buttons = methods["_help_catalog_buttons"]
-        called = {node.func.attr for node in ast.walk(home)
-                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
-        self.assertIn("_help_catalog_pages", called)
-        self.assertIn("_help_rows", called)
-        self.assertIn('help/help', {node.value for node in ast.walk(home)
-                                    if isinstance(node, ast.Constant) and isinstance(node.value, str)})
-        self.assertIn("HELP_CATALOGS", {
-            node.attr for node in ast.walk(buttons) if isinstance(node, ast.Attribute)
+    def test_help_overview_and_topic_buttons_use_supplemental_commands_in_three_columns(self):
+        supplement, _ = _extract_plugin_method("_help_supplement_navigation")
+        overview, _ = _extract_plugin_method("_help_overview_navigation")
+        topic, _ = _extract_plugin_method("_help_topic_navigation")
+        host = SimpleNamespace(HELP_SUPPLEMENT_COMMANDS={
+            "基础帮助": "#基础帮助",
+            "职业帮助": "#职业帮助",
+            "灵根帮助": "#灵根帮助",
+            "小世界帮助": "#小世界帮助",
+            "师徒帮助": "#师徒帮助",
+            "诸天帮助": "#诸天帮助",
+            "活动帮助": "#活动帮助",
+            "无尽轮回帮助": "#无尽轮回帮助",
         })
-        constants = {node.value for node in ast.walk(buttons)
-                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-        self.assertIn("\u4fee\u4ed9\u5e2e\u52a9", constants)
-        self.assertIn("\u5168\u90e8\u73a9\u6cd5", constants)
+        host._help_supplement_navigation = MethodType(supplement, host)
+        first_page = MethodType(overview, host)({"pages": [{}, {}]}, 1)
+        second_page = MethodType(overview, host)({"pages": [{}, {}]}, 2)
+        topic_page = MethodType(topic, host)({}, "基础修炼")
 
-    def test_help_home_text_fallback_uses_button_targets_without_duplicate_suffix(self):
-        method = HANDLERS["_help_home"]
+        self.assertEqual([len(page[offset:offset + 3])
+                          for page in (first_page, second_page, topic_page)
+                          for offset in range(0, len(page), 3)],
+                         [3, 3, 2, 3, 3, 2, 3, 3, 3])
+        self.assertEqual(first_page[:3], [
+            ("基础帮助", "#基础帮助"), ("职业帮助", "#职业帮助"), ("灵根帮助", "#灵根帮助")
+        ])
+        self.assertEqual(first_page, list(host.HELP_SUPPLEMENT_COMMANDS.items()))
+        self.assertEqual(second_page, list(host.HELP_SUPPLEMENT_COMMANDS.items()))
+        self.assertEqual(topic_page[-1], ("返回总览", "首页"))
+
+    def test_help_button_rows_are_three_wide_and_fallbacks_use_real_help_commands(self):
+        rows_fn, globals_ = _extract_plugin_method("_help_rows", {
+            "_uk_avail": lambda: True,
+            "_uk_btn": lambda action, label, a1="": {
+                "action": action, "label": label, "a1": a1,
+            },
+            "_uk_row": lambda buttons, fallback="": {
+                "buttons": buttons, "fallback": fallback,
+            },
+        })
+        navigation, _ = _extract_plugin_method("_help_navigation_command", {
+            "CMD_HELP": "#修仙帮助",
+        })
+        host = SimpleNamespace(_help_navigation_command=navigation)
+        entries = [
+            ("基础帮助", "#基础帮助"), ("职业帮助", "#职业帮助"),
+            ("灵根帮助", "#灵根帮助"), ("小世界帮助", "#小世界帮助"),
+            ("师徒帮助", "#师徒帮助"), ("诸天帮助", "#诸天帮助"),
+            ("活动帮助", "#活动帮助"), ("无尽轮回帮助", "#无尽轮回帮助"),
+            ("进阶页", "总览页 2"),
+        ]
+        rows = MethodType(rows_fn, host)(entries, max_buttons=9)
+
+        self.assertEqual([len(row["buttons"]) for row in rows], [3, 3, 3])
+        self.assertEqual(rows[0]["fallback"], "#基础帮助 / #职业帮助 / #灵根帮助")
+        self.assertIn("#修仙帮助 总览页 2", rows[-1]["fallback"])
+
+    def test_help_guide_keeps_keyboard_in_image_result_chain(self):
+        render_calls = []
+
+        async def render_panel(*_args, **_kwargs):
+            render_calls.append(True)
+            return Path("help.png")
+
+        render_guide, _ = _extract_plugin_method("_help_render_guide", {
+            "render": SimpleNamespace(render_panel=render_panel),
+        })
+
+        class Result:
+            def __init__(self, *chain):
+                self.chain = list(chain)
+                self.use_markdown_ = None
+
+            def use_markdown(self, enabled):
+                self.use_markdown_ = enabled
+                return self
+
+        event = SimpleNamespace(
+            image_result=lambda path: Result(("image", path)),
+            plain_result=lambda text: Result(("plain", text)),
+        )
+        action_row = object()
+
+        def help_result(_event, _text, _rows, _fallback):
+            result = Result(action_row)
+            result.use_markdown(True)
+            return result
+
+        host = SimpleNamespace(
+            panel_dir=Path("panels"),
+            _help_rows=lambda _entries, max_buttons: [action_row],
+            _help_result=help_result,
+            _help_navigation_command=lambda target: target,
+            _help_clean_copy=lambda text: str(text or ""),
+        )
+        sections = [{"title": "基础修炼", "commands": [{"command": "#踏入仙途"}]}]
+
+        async def collect():
+            return [result async for result in MethodType(render_guide, host)(
+                event, "新手页", "简介", sections, [("基础帮助", "#基础帮助")]
+            )]
+
+        results = asyncio.run(collect())
+
+        self.assertEqual(render_calls, [True])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0].chain, [("image", "help.png")])
+        self.assertEqual(results[1].chain, [action_row])
+        self.assertIsNone(results[0].use_markdown_)
+        self.assertIs(results[1].use_markdown_, True)
+
+    def test_help_buttons_are_enabled_on_webchat_and_qq_official(self):
+        help_result, _ = _extract_plugin_method("_help_result")
+        host = SimpleNamespace(
+            _kb=lambda _event, text, *rows: ("keyboard", text, rows),
+        )
+
+        def make_event(platform):
+            return SimpleNamespace(
+                get_platform_name=lambda: platform,
+                plain_result=lambda text: ("plain", text),
+            )
+
+        for platform in ("webchat", "qq_official"):
+            with self.subTest(platform=platform):
+                self.assertEqual(
+                    MethodType(help_result, host)(make_event(platform), "", ["row"], "#基础帮助"),
+                    ("keyboard", "", ("row",)),
+                )
+
+        self.assertEqual(
+            MethodType(help_result, host)(make_event("aiocqhttp"), "", ["row"], "#基础帮助"),
+            ("plain", "\n\n#基础帮助"),
+        )
+
+    def test_official_help_button_fills_the_native_supplement_command(self):
+        function = next(node for node in MAIN_TREE.body
+                        if isinstance(node, ast.FunctionDef)
+                        and node.name == "_qq_button_command")
         module = ast.Module(body=[
             ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            method,
+            function,
         ], type_ignores=[])
         namespace = {"CMD_HELP": "#修仙帮助"}
-        exec(compile(ast.fix_missing_locations(module), "main.py:_help_home", "exec"), namespace)
+        exec(compile(ast.fix_missing_locations(module), "main.py:_qq_button_command", "exec"), namespace)
 
-        topics = {"诸天": "zhutianhelp", "职业": "zhiyehelp"}
-        catalog = [{"group": "基础", "list": [{"title": "#踏入仙途", "desc": "创建角色"}]}]
-        helper_method = next(node for node in PLUGIN_CLASS.body
-                             if isinstance(node, ast.FunctionDef)
-                             and node.name == "_help_catalog_pages")
-        helper_module = ast.Module(body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            helper_method,
-        ], type_ignores=[])
-        helper_namespace = {}
-        exec(compile(ast.fix_missing_locations(helper_module),
-                     "main.py:_help_catalog_pages", "exec"), helper_namespace)
+        self.assertEqual(namespace["_qq_button_command"](
+            {"act": "help.topic", "a1": "#基础帮助"}), "#基础帮助")
+        self.assertEqual(namespace["_qq_button_command"](
+            {"act": "help.topic", "a1": "总览页 2"}), "#修仙帮助 总览页 2")
+
+    def test_help_topic_opens_supplement_directly_and_help_aliases_need_no_player(self):
+        topic_fn, _ = _extract_plugin_method("_help_topic", {
+            "re": __import__("re"),
+            "extras": SimpleNamespace(help_topic=lambda command, _groups: f"补充内容：{command}"),
+        })
         host = SimpleNamespace(
-            HELP_CATALOGS=topics,
-            content=SimpleNamespace(table=lambda _name: catalog),
-            _help_catalog_pages=lambda groups: [groups],
-            _help_rows=lambda _entries: ["row"],
-            _help_result=lambda _event, text, _rows, fallback: (text, fallback),
-            render_on=False,
+            HELP_SUPPLEMENT_COMMANDS={"基础帮助": "#基础帮助"},
+            _help_groups=lambda: [],
         )
         event = SimpleNamespace(plain_result=lambda text: text)
 
-        async def collect():
-            return [result async for result in MethodType(namespace["_help_home"], host)(event)]
+        async def smart(_event, text, _title):
+            yield text
 
-        results = asyncio.run(collect())
-        self.assertEqual(results[0], "**诸天修仙 · 全部玩法 1/1**\n\n**基础**\n`#踏入仙途` · 创建角色")
-        (_text, fallback), = results[1:]
-        self.assertEqual(fallback, "其他帮助：#修仙帮助 诸天帮助 / #修仙帮助 职业帮助")
+        host._smart = smart
 
-    def test_help_home_renders_all_pages_before_help_navigation(self):
-        method = HANDLERS["_help_home"]
-        module = ast.Module(body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            method,
-        ], type_ignores=[])
-        namespace = {"CMD_HELP": "#修仙帮助"}
-        exec(compile(ast.fix_missing_locations(module), "main.py:_help_home", "exec"), namespace)
-        catalog = json.loads((PLUGIN / "data" / "help" / "help.json").read_text(encoding="utf-8-sig"))
-        rendered = []
-        helper_method = next(node for node in PLUGIN_CLASS.body
-                             if isinstance(node, ast.FunctionDef)
-                             and node.name == "_help_catalog_pages")
-        helper_module = ast.Module(body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            helper_method,
-        ], type_ignores=[])
-        helper_namespace = {}
-        exec(compile(ast.fix_missing_locations(helper_module),
-                     "main.py:_help_catalog_pages", "exec"), helper_namespace)
+        async def collect_topic():
+            return [result async for result in MethodType(topic_fn, host)(event, "#基础帮助")]
 
-        async def render_panel(name, data, _out_dir):
-            rendered.append((name, data))
-            return f"{name}-{len(rendered)}.png"
-
-        host = SimpleNamespace(
-            HELP_CATALOGS={"诸天": "zhutianhelp", "职业": "zhiyehelp"},
-            content=SimpleNamespace(table=lambda _name: catalog),
-            _help_catalog_pages=helper_namespace["_help_catalog_pages"],
-            _help_rows=lambda _entries: ["navigation-row"],
-            _help_result=lambda _event, text, _rows, fallback: ("navigation", text, fallback),
-            render_on=True,
-            panel_dir=Path("panels"),
-        )
-        host.render_on = True
-        host.render_module = SimpleNamespace(render_panel=render_panel)
-
-        # The extracted handler imports the module-level renderer through its globals.
-        namespace["render"] = host.render_module
-        event = SimpleNamespace(image_result=lambda path: ("image", path))
-
-        async def collect():
-            return [result async for result in MethodType(namespace["_help_home"], host)(event)]
-
-        results = asyncio.run(collect())
-        expected_pages = host._help_catalog_pages(catalog)
-        self.assertEqual(len(rendered), len(expected_pages))
-        self.assertEqual([entry[0] for entry in rendered], ["catalog"] * len(expected_pages))
-        self.assertEqual([result[0] for result in results[:-1]], ["image"] * len(expected_pages))
-        self.assertEqual(results[-1], (
-            "navigation", "其他帮助入口（点击按钮后发送）：",
-            "其他帮助：#修仙帮助 诸天帮助 / #修仙帮助 职业帮助",
-        ))
-
-    def test_help_catalog_pages_split_long_gameplay_without_dropping_entries(self):
-        method = next(node for node in PLUGIN_CLASS.body
-                      if isinstance(node, ast.FunctionDef) and node.name == "_help_catalog_pages")
-        method.decorator_list = []
-        module = ast.Module(body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            method,
-        ], type_ignores=[])
-        namespace = {}
-        exec(compile(ast.fix_missing_locations(module), "main.py:_help_catalog_pages", "exec"), namespace)
-        groups = [
-            {"group": "基础修炼", "list": [
-                {"title": "#踏入仙途", "desc": "创建角色"},
-                {"title": "#闭关 120分钟", "desc": "闭关修炼"},
-                {"title": "#突破", "desc": "境界突破"},
-            ]},
-            {"group": "位面旅行", "list": [
-                {"title": "#位面旅行", "desc": "前往其他世界"},
-                {"title": "#传送阵", "desc": "刻画并使用"},
-            ]},
-        ]
-
-        pages = namespace["_help_catalog_pages"](groups, max_chars=42)
-        self.assertGreater(len(pages), 1)
-        flattened = [(group["group"], item["title"], item["desc"])
-                     for page in pages for group in page
-                     for item in group["list"]]
-        self.assertEqual(flattened, [(group["group"], item["title"], item["desc"])
-                                     for group in groups for item in group["list"]])
-        for page in pages:
-            size = sum(len(group["group"]) + 5 + sum(
-                len(item["title"]) + len(item["desc"]) + 8 for item in group["list"]
-            ) for group in page)
-            self.assertLessEqual(size, 42)
-
-        source_groups = __import__("json").loads(
-            (PLUGIN / "data" / "help" / "help.json").read_text(encoding="utf-8-sig")
-        )
-        source_pages = namespace["_help_catalog_pages"](source_groups)
-        self.assertGreater(len(source_pages), 1)
-        source_entries = [(group["group"], item["title"], item["desc"])
-                          for group in source_groups for item in group["list"]]
-        paged_entries = [(group["group"], item["title"], item["desc"])
-                         for page in source_pages for group in page for item in group["list"]]
-        self.assertEqual(paged_entries, source_entries)
-
-    def test_help_catalog_pages_can_be_called_from_plugin_instance(self):
-        method = next(node for node in PLUGIN_CLASS.body
-                      if isinstance(node, ast.FunctionDef) and node.name == "_help_catalog_pages")
-        module = ast.Module(body=[
-            ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-            ast.ClassDef(name="Plugin", bases=[], keywords=[], body=[method], decorator_list=[]),
-        ], type_ignores=[])
-        namespace = {}
-        exec(compile(ast.fix_missing_locations(module), "main.py:Plugin", "exec"), namespace)
-        groups = [{"group": "基础", "list": [{"title": "#踏入仙途", "desc": "创建角色"}]}]
-
-        self.assertEqual(namespace["Plugin"]()._help_catalog_pages(groups), [groups])
+        self.assertEqual(asyncio.run(collect_topic()), ["补充内容：#基础帮助"])
+        handler = ast.unparse(HANDLERS["handle_extras"])
+        self.assertLess(handler.index("extras.HELP_TOPICS"), handler.index("_require_player"))
 
     def test_help_catalog_and_forge_keep_full_commands_and_materials_visible(self):
         templates = PLUGIN / "templates"

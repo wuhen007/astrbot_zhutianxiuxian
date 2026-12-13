@@ -8838,7 +8838,10 @@ async def main():
     assert miss105c == [], f"漏注册：{miss105c}"
     assert "oe_mod.slay(" in src105 and "oe_mod.place_field(" in src105
     help105c = _json60.load(open(PLUGIN / "data/help/help.json", encoding="utf-8"))
-    assert any(g["group"] == "职业补全 · 源石场与讨恶劫村" for g in help105c)
+    help105c_groups = {g["group"] for g in help105c}
+    assert {"侠客讨伐", "唤魔者劫村", "源石坊与源石场", "职业产出"} <= help105c_groups
+    help105c_titles = {item["title"] for group in help105c for item in group["list"]}
+    assert {"#查看恶人", "#村庄列表", "#布置源石场 位面名", "#职业产出 分钟"} <= help105c_titles
     assert "职业补全" in open(PLUGIN / "tests/gen_manual.py", encoding="utf-8").read()
     print("W15-F1 occupation_extra ok")
 
@@ -10621,7 +10624,9 @@ async def main():
     assert "async def handle_endless_meta_no" in src340, "保留道碑 handler"
     assert '"pup.keep": ("handle_page_cmd"' in src340 and '"tb.info": ("handle_page_cmd"' in src340, "act 名误作方法名"
     assert "import json" in src340 and "import random" in src340, "顶层 json/random"
-    assert "event.get_button_interaction():" in src340.split("async def _smart")[1][:800], "_smart 交互守卫"
+    _smart_guard340 = src340.split("async def _smart", 1)[1][:800]
+    assert ("event.get_button_interaction()" in _smart_guard340
+            and 'platform_name.startswith("qq_official")' in _smart_guard340), "_smart 交互守卫"
     assert "def seed_detail_text(doc: Any" in open(PLUGIN / "core/xiangu_dao.py", encoding="utf-8").read(), "seed_detail_text +doc"
     assert ".filter(Boolean)" not in open(PLUGIN / "core/other_shore_world.py", encoding="utf-8").read(), "JS 残留清除"
     assert "int(inv[gname])" in src340, "inv[gname]"

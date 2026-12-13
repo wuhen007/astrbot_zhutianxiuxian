@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from astrbot.api import logger
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
@@ -57,7 +58,20 @@ async def _get_browser():
     from playwright.async_api import async_playwright
 
     _pw = await async_playwright().start()
-    _browser = await _pw.chromium.launch(args=["--no-sandbox", "--disable-gpu"])
+    launch_args = ["--no-sandbox", "--disable-gpu"]
+    try:
+        _browser = await _pw.chromium.launch(args=launch_args)
+    except Exception as chromium_error:
+        # AstrBot on Windows often has Edge installed even when Playwright's
+        # bundled Chromium has not been downloaded. Keep image panels usable.
+        for channel in ("msedge", "chrome"):
+            try:
+                _browser = await _pw.chromium.launch(channel=channel, args=launch_args)
+                break
+            except Exception:
+                continue
+        if _browser is None:
+            raise chromium_error
     return _browser
 
 
@@ -76,7 +90,8 @@ async def render_png(html: str, out_path: Path, width: int = 520) -> Path | None
             return None
         await el.screenshot(path=str(out_path))
         return out_path if out_path.exists() else None
-    except Exception:
+    except Exception as exc:
+        logger.warning(f"面板截图失败：{exc}")
         return None
     finally:
         if page is not None:
@@ -99,16 +114,19 @@ def _prune(out_dir: Path, name: str, keep: Path) -> None:
             pass
 
 
-async def render_panel(name: str, data: dict[str, Any], out_dir: Path) -> Path | None:
+async def render_panel(
+    name: str, data: dict[str, Any], out_dir: Path, width: int = 520,
+) -> Path | None:
     """渲染具名面板。out_dir 为图片输出目录（会自动创建）。"""
     try:
         template = _jinja().get_template(f"{name}.html")
-        html = template.render(**data)
-    except Exception:
+        html = template.render(**{**data, "panel_width": width})
+    except Exception as exc:
+        logger.warning(f"面板模板渲染失败（{name}）：{exc}")
         return None
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{name}-{uuid.uuid4().hex[:12]}.png"
-    png = await render_png(html, out)
+    png = await render_png(html, out, width=width)
     if png is not None:
         _prune(out_dir, name, png)
     return png
