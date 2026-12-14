@@ -6261,7 +6261,7 @@ async def main():
     assert not ok47 and "已有" in msg47
 
     from core.combat.engine import TeamBattleResult as _SacrificeBattleResult
-    def _sacrifice_result(a_team, b_team, _rng, *, opening_log=(), timeout_draw=True, winner=0):
+    def _sacrifice_result(a_team, b_team, _rng, *, opening_log=(), winner=0):
         assert a_team[0].tags["time_river_counter"] is True
         assert a_team[0].tags["time_river_counter_source"] == "尸骸仙帝"
         if winner == 0:

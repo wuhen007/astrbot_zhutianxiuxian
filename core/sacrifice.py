@@ -604,7 +604,7 @@ def fight(w: dict, doc: Any, stats: Any, years: int, now: float, rng: random.Ran
     from .combat.time_river import apply_counter_opening
     opening_log.extend(apply_counter_opening(fighter, "尸骸仙帝", full=True))
     a_team, b_team = build_encounter_teams(doc, fighter, encounter)
-    battle = run_team_battle(a_team, b_team, rng, opening_log=opening_log, timeout_draw=True)
+    battle = run_team_battle(a_team, b_team, rng, opening_log=opening_log)
     challenger_alive = fighter.hp > 0
     won = challenger_alive and battle.b_hp <= 0
     killed = sum(1 for enemy in b_team if enemy.hp <= 0 and enemy.tags.get("immortal_emperor"))

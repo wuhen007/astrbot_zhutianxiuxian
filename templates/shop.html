@@ -7,13 +7,20 @@
 
 {% block body %}
 <div class="S2">
-  {{ ui.banner("坊市货架", "第 " ~ cur ~ " / " ~ pages ~ " 页", "页码", cur) }}
-  {{ ui.group_head("本页商品", rows|length ~ " 件") }}
-  <div class="IT">
+  {{ ui.banner(shop_heading or "坊市货架", banner_subtitle or (rows|length ~ " 件商品")) }}
+  <div class="SHOP-LIST">
     {% for e in rows %}
-      {{ ui.cell(e.name, e.cls ~ (" · " ~ e.typ if e.typ else ""), "{:,}".format(e.price) ~ " 灵石") }}
+      <article class="SHOP-ITEM">
+        <div class="SHOP-TOP">
+          <strong class="SHOP-NAME">{{ e.name }}</strong>
+          <span class="SHOP-PRICE">{{ e.price_label or ("{:,}".format(e.price) ~ " " ~ (price_unit or "灵石")) }}</span>
+        </div>
+        <div class="SHOP-META">{{ e.cls }}{% if e.typ %} · {{ e.typ }}{% endif %}</div>
+      </article>
+    {% else %}
+      <div class="SHOP-EMPTY">坊市暂未上架商品。</div>
     {% endfor %}
   </div>
-  {{ ui.hint("购买：#购买 商品名 数量") }}
+  {{ ui.hint(hint_text or "购买：#购买 商品名 数量") }}
 </div>
 {% endblock %}

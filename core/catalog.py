@@ -34,18 +34,20 @@ def _effect_brief(item: Mapping) -> str:
 
 
 def catalog_page(
-    items: Sequence[Mapping], page: int
+    items: Sequence[Mapping], page: int, per_page: int = PER_PAGE
 ) -> tuple[list[dict], int, int]:
     """楼类分页：返回 (当前页条目, 总页数, 修正页码)。"""
-    pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
+    per_page = max(1, int(per_page))
+    pages = max(1, (len(items) + per_page - 1) // per_page)
     page = min(max(1, page), pages)
-    start = (page - 1) * PER_PAGE
+    start = (page - 1) * per_page
     cur = []
-    for it in items[start : start + PER_PAGE]:
+    for it in items[start : start + per_page]:
         if not isinstance(it, Mapping) or not it.get("name"):
             continue
         cur.append({
             "name": str(it["name"]),
+            "class": str(it.get("class", "") or ""),
             "type": str(it.get("type", "") or ""),
             "price": int(it.get("出售价", 0) or 0),
             "rarity": it.get("稀有度", ""),

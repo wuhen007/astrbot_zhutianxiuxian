@@ -16420,9 +16420,38 @@ class ZhutianPlugin(Star):
             return
         idx = tdb_mod.find(s, doc.uid)
         score = int(s["entries"][idx]["score"]) if idx >= 0 else 0
+        now = _TDB_NOW.get() or time.time()
+        rows = [
+            {
+                "name": row["name"],
+                "cls": row["class"] or "天地堂",
+                "typ": row["desc"],
+                "price": row["price"],
+                "price_label": f"{row['price']:,} 分",
+            }
+            for row in tdb_mod.shop_rows(self._tdb_rows())
+        ]
+        if self.render_on:
+            png = await render.render_panel("shop", {
+                "title": "天地堂", "sub": "积分兑换货架", "footer": "诸天修仙",
+                "shop_heading": "天地堂积分货架",
+                "banner_subtitle": (
+                    f"我的积分 {score:,} · "
+                    f"{'今日开放兑换' if tdb_mod.is_sunday(now) else '每周日开放兑换'}"
+                ),
+                "rows": rows,
+                "hint_text": (
+                    f"{prefix.strip() + '｜' if prefix.strip() else ''}"
+                    f"兑换：#积分兑换 名称*数量｜仅周日开放；「{tdb_mod.TICKET_NAME}」"
+                    "可在挑战次数用尽时自动兑换 1 次额外挑战。"
+                ),
+            }, self.panel_dir)
+            if png:
+                yield event.image_result(str(png))
+                return
         async for r in self._smart(event, prefix + "\n".join(
                 tdb_mod.shop_lines(self._tdb_rows(), score,
-                                   _TDB_NOW.get() or time.time())), "天地堂"):
+                                   now)), "天地堂"):
             yield r
 
     @_serialized_tiandibang_command()
@@ -28890,11 +28919,52 @@ class ZhutianPlugin(Star):
         "灵根图鉴": "item/灵根列表", "合成图鉴": "item/合成列表", "成就图鉴": "item/成就列表",
         "宝石图鉴": "item/宝石",
     }
+    SHOP_STYLE_CATALOGS = frozenset({
+        "丹药楼", "装备楼", "功法楼", "道具楼", "锻造材料楼",
+    })
+    SHOP_STYLE_CATALOG_PAGE_SIZE = 45
 
     async def _catalog_view(self, event: AstrMessageEvent, table: str, title: str, cmd: str, page: int):
         items = self.content.table(table)
         if not isinstance(items, list) or not items:
             yield event.plain_result("该图鉴暂无数据。")
+            return
+        shop_style = title in self.SHOP_STYLE_CATALOGS
+        per_page = self.SHOP_STYLE_CATALOG_PAGE_SIZE if shop_style else catalog.PER_PAGE
+        cur, pages, curp = catalog.catalog_page(items, page or 1, per_page=per_page)
+        if shop_style:
+            rows = []
+            for item in cur:
+                price = int(item["price"] or 0)
+                rows.append({
+                    "name": item["name"], "cls": item["class"] or "物品",
+                    "typ": item["type"], "price": price,
+                    "price_label": f"{price:,} 灵石" if price > 0 else "不可出售",
+                })
+            if self.render_on:
+                png = await render.render_panel("shop", {
+                    "title": title, "sub": "图鉴货架", "footer": "诸天修仙",
+                    "shop_heading": title,
+                    "banner_subtitle": f"第 {curp}/{pages} 页 · 共 {len(items)} 件",
+                    "rows": rows,
+                    "hint_text": (
+                        f"下一页：{cmd} {curp + 1}" if curp < pages
+                        else "售价表示出售所得；标注‘不可出售’的物品不能在坊市出售。"
+                    ),
+                }, self.panel_dir)
+                if png:
+                    yield event.image_result(str(png))
+                    return
+            lines = [f"--- {title}（共 {len(items)} 条｜第 {curp}/{pages} 页）---"]
+            for item in cur:
+                price = int(item["price"] or 0)
+                price_text = f"售{price:,} 灵石" if price > 0 else "不可出售"
+                lines.append(
+                    f"· {item['name']}（{item['class']}｜{item['type']}） {price_text}"
+                )
+            if curp < pages:
+                lines.append(f"翻页：{cmd} {curp + 1}")
+            yield event.plain_result("\n".join(lines))
             return
         cur, pages, curp = catalog.catalog_page(items, page or 1)
         lines = [f"--- {title}（共 {len(items)} 条｜第 {curp}/{pages} 页）---"]
