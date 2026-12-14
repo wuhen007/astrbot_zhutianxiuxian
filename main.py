@@ -39817,7 +39817,22 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        yield event.plain_result(mingge.keep_batch(doc))
+        missing = False
+        msg = ""
+        async with self.db.transaction():
+            latest = await self.db.get_player(doc.uid)
+            if latest is None:
+                missing = True
+            else:
+                current = PlayerDoc(**latest)
+                had_pending = isinstance(current.ext.get("mingge_pending"), dict)
+                msg = mingge.keep_batch(current)
+                if had_pending:
+                    await self.db.save_player(current.model_dump())
+        if missing:
+            yield event.plain_result("角色存档不存在，请重新踏入仙途。")
+            return
+        yield event.plain_result(msg)
 
     @filter.command(CMD_MG_SWITCH, "切换重抽命格 序号（设默认目标）")
     async def handle_mg_switch(self, event: AstrMessageEvent, arg: str = ""):
