@@ -96,6 +96,20 @@ def _serialized_player_command(fn):
     return wrapped
 
 
+def _rift_ui_response(fn):
+    """Append contextual fill-in controls to Rift gameplay replies."""
+    @functools.wraps(fn)
+    async def wrapped(self, event, *args, **kwargs):
+        async for result in fn(self, event, *args, **kwargs):
+            yield result
+        if not self._allowed(event):
+            return
+        doc = await self._find_player(event)
+        async for result in self._rift_controls(event, doc, fn.__name__):
+            yield result
+    return wrapped
+
+
 _BOSS_LOCKED_UIDS = contextvars.ContextVar("zhutian_boss_locked_uids", default=frozenset())
 
 
@@ -1699,6 +1713,11 @@ def _qq_button_command(data) -> str | None:
         return None
     act = str(data.get("act") or "")
     arg = str(data.get("a1") or "").strip()
+    if act in ("ys.input", "rift.input"):
+        if arg.startswith("#") or re.fullmatch(
+                r"以.+(?:修炼元神|淬炼元神|元神爆发|元神护体)", arg):
+            return arg
+        return None
     if act == "page.cmd":
         return arg if arg.startswith("#") else None
     if act == "help.topic":
@@ -1782,13 +1801,17 @@ def _install_qq_command_button_patch() -> bool:
                 label = str(button.label or "")[:10]
                 if not label:
                     return original(message_chain)
+                action_data = getattr(button.action, "data", None)
+                action = {"type": 2, "permission": {"type": 2},
+                          "data": command, "enter": False}
+                if not (isinstance(action_data, dict)
+                        and action_data.get("act") in ("ys.input", "rift.input")):
+                    action["unsupport_tips"] = f"请手动发送已填入的指令：{command}"
                 row_buttons.append({
                     "id": str(button.id),
                     "render_data": {"label": label, "visited_label": label,
                                     "style": 1 if button.style == style.SUCCESS else 0},
-                    "action": {"type": 2, "permission": {"type": 2},
-                               "data": command, "enter": False,
-                               "unsupport_tips": f"请手动发送已填入的指令：{command}"},
+                    "action": action,
                 })
             rows_payload.append({"buttons": row_buttons})
         return {"content": {"rows": rows_payload}}
@@ -1813,7 +1836,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.16",
+    "0.1.17",
     "",
 )
 class ZhutianPlugin(Star):
@@ -19631,6 +19654,92 @@ class ZhutianPlugin(Star):
         except asyncio.CancelledError:
             pass
 
+    @staticmethod
+    def _rift_explanation(state: Mapping, doc: PlayerDoc, now: float) -> str:
+        """用简短游戏说明补充裂界操作上下文，不描述界面实现。"""
+        active = rift.current_rift(state, now)
+        expedition = rift.expedition_of(doc)
+        if active and expedition and expedition.get("status") == "active" \
+                and expedition.get("id") == active.get("id"):
+            depth = int(expedition.get("depth", 0) or 0)
+            loot = int(expedition.get("loot", 0) or 0)
+            return (
+                f"你正在「{active.get('name', '裂界')}」中远征，第 {depth}/{rift.MAX_DEPTH} 层，"
+                f"当前战利品 {loot}。三条路线会影响成功率、收益与全服锚定度，通关或撤离后结算界源。"
+            )
+        if active:
+            return (
+                f"「{active.get('name', '裂界')}」位于{active.get('plane', '未知位面')}·"
+                f"{active.get('location', '未知入口')}，裂界在 {rift.fmt_left(float(active.get('expires_at', now)) - now)} 后闭合。"
+                "先抵达入口，再开始三层远征；探索成功可积累战利品，失败会提前结算。"
+            )
+        return "当前没有开启中的裂界。裂界按全服窗口轮换，开启后可前往入口进行三层远征。"
+
+    async def _rift_controls(self, event, doc: PlayerDoc | None, source: str = ""):
+        """为 QQ 官方机器人生成裂界指令填入按钮，不注册或触发回调。"""
+        if doc is None:
+            return
+        try:
+            platform_name = str(event.get_platform_name() or "").lower()
+        except Exception:
+            return
+        if not platform_name.startswith("qq_official"):
+            return
+
+        now = time.time()
+        state = await self.db.get_rift()
+        active = rift.current_rift(state, now)
+        expedition = rift.expedition_of(doc)
+        actions: list[tuple[str, str]] = [("裂界状态", CMD_RIFT)]
+        if active and expedition and expedition.get("status") == "active" \
+                and expedition.get("id") == active.get("id"):
+            actions.extend([
+                ("稳阵", CMD_RIFT_STABLE),
+                ("寻宝", CMD_RIFT_LOOT),
+                ("强攻", CMD_RIFT_FORCE),
+                ("撤离结算", CMD_RIFT_OUT),
+            ])
+        elif active:
+            actions.extend([
+                ("前往位面", f"{CMD_PLANE_TRAVEL} {active.get('plane', '')}".strip()),
+                ("进入裂界", CMD_RIFT_ENTER),
+            ])
+
+        source = rift.source_of(doc)
+        if source > 0:
+            for name, item in rift.EXCHANGES.items():
+                if source >= int(item.get("cost", 0) or 0):
+                    actions.append((f"换·{name}", f"{CMD_RIFT_EXCHANGE} {name}"))
+
+        if not _qq_input_buttons_ready(event) or not _uk_avail():
+            return
+        explanation = self._rift_explanation(state, doc, now)
+        for start in range(0, len(actions), 15):
+            batch = actions[start:start + 15]
+            rows = []
+            row_count = (len(batch) + 2) // 3
+            base_size, extra = divmod(len(batch), row_count)
+            offset = 0
+            for row_index in range(row_count):
+                row_size = base_size + (1 if row_index < extra else 0)
+                chunk = batch[offset:offset + row_size]
+                offset += row_size
+                buttons = [
+                    _uk_btn(
+                        "rift.input", label, a1=command, uid=str(doc.uid),
+                        style="primary" if row_index == 0 and index == 0 else "default",
+                    )
+                    for index, (label, command) in enumerate(chunk)
+                ]
+                rows.append(_uk_row(
+                    buttons,
+                    fallback=" / ".join(command for _, command in chunk),
+                    timeout=600,
+                ))
+            result = self._kb(event, explanation, *rows)
+            if result is not None:
+                yield result
+
     async def _rift_settle(self, g: dict, doc: PlayerDoc, now: float) -> str | None:
         note = rift.settle_if_needed(g, doc, now)
         if note:
@@ -19664,6 +19773,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_RIFT, "裂界副本", alias={"#裂界探索"})
+    @_rift_ui_response
     async def handle_rift(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19681,6 +19791,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_RIFT_ENTER, "进入裂界")
+    @_rift_ui_response
     async def handle_rift_enter(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19739,21 +19850,25 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_RIFT_STABLE, "裂界稳阵")
+    @_rift_ui_response
     async def handle_rift_stable(self, event: AstrMessageEvent):
         async for r in self._rift_explore(event, "稳阵"):
             yield r
 
     @filter.command(CMD_RIFT_LOOT, "裂界寻宝")
+    @_rift_ui_response
     async def handle_rift_loot(self, event: AstrMessageEvent):
         async for r in self._rift_explore(event, "寻宝"):
             yield r
 
     @filter.command(CMD_RIFT_FORCE, "裂界强攻")
+    @_rift_ui_response
     async def handle_rift_force(self, event: AstrMessageEvent):
         async for r in self._rift_explore(event, "强攻"):
             yield r
 
     @filter.command(CMD_RIFT_OUT, "撤离裂界")
+    @_rift_ui_response
     async def handle_rift_out(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -19775,6 +19890,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_RIFT_EXCHANGE, "界源兑换")
+    @_rift_ui_response
     async def handle_rift_exchange(self, event: AstrMessageEvent, name: str = ""):
         if not self._allowed(event):
             return
