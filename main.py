@@ -1813,7 +1813,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.13",
+    "0.1.16",
     "",
 )
 class ZhutianPlugin(Star):
@@ -1824,6 +1824,8 @@ class ZhutianPlugin(Star):
         self._xutian_treasury_lock = asyncio.Lock()
         self._xt_world_lock = asyncio.Lock()
         self._world_boss_lock = asyncio.Lock()
+        # 裂界是全服单例状态；自动轮询和玩家查询都可能触发窗口轮换。
+        self._rift_lock = asyncio.Lock()
         self._boss_spawn_last_try = 0.0
         plugin_data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         legacy_data_dir = plugin_data_dir.parent / 'zhutian'
@@ -1957,6 +1959,7 @@ class ZhutianPlugin(Star):
             logger.warning(f'[zhutian] 超管世界状态载入失败：{exc}')
         self._reminder_task = asyncio.create_task(self._daily_reminder_loop())
         self._lingjie_task = asyncio.create_task(self._lingjie_loop())
+        self._rift_task = asyncio.create_task(self._rift_loop())
         self._era_push_task = asyncio.create_task(self._era_push_loop())
         self._xiangu_npc_task = asyncio.create_task(self._xiangu_npc_loop())
         self._xg_auction_task = asyncio.create_task(self._xg_auction_loop())
@@ -2165,6 +2168,13 @@ class ZhutianPlugin(Star):
         task = getattr(self, '_lingjie_task', None)
         if task:
             task.cancel()
+        task = getattr(self, '_rift_task', None)
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         task = getattr(self, '_era_push_task', None)
         if task:
             task.cancel()
@@ -19570,14 +19580,56 @@ class ZhutianPlugin(Star):
 
     # ---- B10：裂界副本（全服共享 6 小时窗口 / 三路线 / 界源兑换） ----
 
-    async def _rift_ensure(self, now: float) -> dict:
-        """加载全服裂界，按 6 小时窗口自动轮换。"""
+    @staticmethod
+    def _rift_open_notice(rift_info: Mapping, now: float | None = None) -> str:
+        """生成自动开启时发送给活动订阅群的玩家向公告。"""
+        now = time.time() if now is None else float(now)
+        plane_name = str(rift_info.get("plane") or "未知位面")
+        name = str(rift_info.get("name") or "未知裂界")
+        location = str(rift_info.get("location") or "未知区域")
+        x = rift_info.get("x", "?")
+        y = rift_info.get("y", "?")
+        left = rift.fmt_left(max(0.0, float(rift_info.get("expires_at", now) or now) - now))
+        return (
+            "【巡界司急报·限时裂界】\n"
+            f"{plane_name}出现「{name}」！\n"
+            f"入口：{location}（坐标 {x},{y}）\n"
+            f"裂界将在 {left} 后闭合。抵达对应位面后发送 #进入裂界。\n"
+            "进入后可选择 #裂界稳阵、#裂界寻宝 或 #裂界强攻；越深入收益越高，"
+            "失败时只保留部分界源。"
+        )
+
+    async def _rift_ensure_locked(self, now: float) -> tuple[dict, str | None]:
+        """在持有裂界锁时确保当前窗口存在，并返回待发送公告。"""
         import random as _random
         g = await self.db.get_rift()
-        g, _r, created = rift.ensure(g, now, _random.Random(int(now // rift.WINDOW_SECONDS)))
-        if created:
-            await self.db.save_rift(g)
+        g, opened_rift, created = rift.ensure(
+            g, now, _random.Random(int(now // rift.WINDOW_SECONDS)))
+        if not created:
+            return g, None
+        await self.db.save_rift(g)
+        return g, self._rift_open_notice(opened_rift, now)
+
+    async def _rift_ensure(self, now: float) -> dict:
+        """加载全服裂界，按 6 小时窗口自动轮换。"""
+        notice = None
+        async with self._rift_lock:
+            g, notice = await self._rift_ensure_locked(now)
+        if notice:
+            await self._push_to_subscribers("game", notice)
         return g
+
+    async def _rift_loop(self) -> None:
+        """后台检查裂界窗口，到点自动开启并向活动订阅群播报。"""
+        try:
+            while True:
+                try:
+                    await self._rift_ensure(time.time())
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 裂界开启推送轮询异常：{exc}")
+                await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            pass
 
     async def _rift_settle(self, g: dict, doc: PlayerDoc, now: float) -> str | None:
         note = rift.settle_if_needed(g, doc, now)
@@ -19596,18 +19648,19 @@ class ZhutianPlugin(Star):
         import random as _random
         raw = self._msg_of(event).strip()
         now = time.time()
-        g = await self.db.get_rift()
-        if raw.startswith("#开启裂界"):
-            plane = raw[len("#开启裂界"):].strip()
-            g, rift, msg = rift.admin_open(
-                g, now, _random.Random(int(now)), plane)
-            ok = rift is not None
-        else:
-            name = "" if raw.startswith("#关闭所有裂界") else raw[len("#关闭裂界"):].strip()
-            g, ok, msg = rift.admin_close(g, now, name)
-        if ok:
-            await self.db.save_rift(g)
-            await self._adm_note(event, msg)
+        async with self._rift_lock:
+            g = await self.db.get_rift()
+            if raw.startswith("#开启裂界"):
+                plane = raw[len("#开启裂界"):].strip()
+                g, opened_rift, msg = rift.admin_open(
+                    g, now, _random.Random(int(now)), plane)
+                ok = opened_rift is not None
+            else:
+                name = "" if raw.startswith("#关闭所有裂界") else raw[len("#关闭裂界"):].strip()
+                g, ok, msg = rift.admin_close(g, now, name)
+            if ok:
+                await self.db.save_rift(g)
+                await self._adm_note(event, msg)
         yield event.plain_result(msg)
 
     @filter.command(CMD_RIFT, "裂界副本", alias={"#裂界探索"})
@@ -19636,16 +19689,24 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         now = time.time()
-        g = await self._rift_ensure(now)
-        note = await self._rift_settle(g, doc, now)
-        ok, msg = rift.join(g, doc, now)
+        notice = None
+        async with self._rift_lock:
+            g, notice = await self._rift_ensure_locked(now)
+            note = await self._rift_settle(g, doc, now)
+            ok, msg = rift.join(g, doc, now)
+            if not ok:
+                response = (note + "\n" if note else "") + msg
+            else:
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_rift(g)
+                response = (note + "\n" if note else "") + msg
+        if notice:
+            await self._push_to_subscribers("game", notice)
         if not ok:
-            yield event.plain_result((note + "\n" if note else "") + msg)
+            yield event.plain_result(response)
             return
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            await self.db.save_rift(g)
-        async for r in self._smart(event, (note + "\n" if note else "") + msg, "进入裂界"):
+        async for r in self._smart(event, response, "进入裂界"):
             yield r
 
     async def _rift_explore(self, event: AstrMessageEvent, route: str):
@@ -19657,21 +19718,24 @@ class ZhutianPlugin(Star):
             return
         import random as _random
         now = time.time()
-        g = await self.db.get_rift()
-        note = await self._rift_settle(g, doc, now)
-        st = self._stats(doc)
-        hp_cur, _hp_max = self._hp_pair(doc)
-        stats = {"atk": st.atk, "defense": st.defense, "hp": st.hp, "bao": st.bao, "hp_cur": hp_cur}
-        ok, msg = rift.explore(
-            g, doc, route, stats, _random.Random(f"{doc.uid}:rift:{now}"), now
-        )
+        async with self._rift_lock:
+            g = await self.db.get_rift()
+            note = await self._rift_settle(g, doc, now)
+            st = self._stats(doc)
+            hp_cur, _hp_max = self._hp_pair(doc)
+            stats = {"atk": st.atk, "defense": st.defense, "hp": st.hp, "bao": st.bao, "hp_cur": hp_cur}
+            ok, msg = rift.explore(
+                g, doc, route, stats, _random.Random(f"{doc.uid}:rift:{now}"), now
+            )
+            response = (note + "\n" if note else "") + msg
+            if ok:
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_rift(g)
         if not ok:
-            yield event.plain_result((note + "\n" if note else "") + msg)
+            yield event.plain_result(response)
             return
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            await self.db.save_rift(g)
-        async for r in self._smart(event, (note + "\n" if note else "") + msg, f"裂界{route}"):
+        async for r in self._smart(event, response, f"裂界{route}"):
             yield r
 
     @filter.command(CMD_RIFT_STABLE, "裂界稳阵")
@@ -19697,14 +19761,16 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        g = await self.db.get_rift()
-        ok, msg = rift.withdraw(g, doc, time.time())
+        async with self._rift_lock:
+            g = await self.db.get_rift()
+            ok, msg = rift.withdraw(g, doc, time.time())
+            if ok:
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    await self.db.save_rift(g)
         if not ok:
             yield event.plain_result(msg)
             return
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            await self.db.save_rift(g)
         async for r in self._smart(event, msg, "撤离裂界"):
             yield r
 

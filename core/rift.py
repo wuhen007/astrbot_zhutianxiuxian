@@ -79,6 +79,11 @@ def ensure(g: Mapping | None, now: float, rng: Any) -> tuple[dict, dict, bool]:
     if isinstance(rift, Mapping) and float(rift.get("expires_at", 0) or 0) > now \
             and int(state.get("window", -1)) == win:
         return state, dict(rift), False
+    # 管理员手动开启的裂界以真实结束时间为准，不能因为跨过固定窗口边界
+    # 就被后台轮询提前替换。到期后下一次 ensure 才会创建新的自动窗口。
+    if isinstance(rift, Mapping) and float(rift.get("expires_at", 0) or 0) > now \
+            and str(rift.get("id") or "").startswith("rift-manual-"):
+        return state, dict(rift), False
 
     if isinstance(rift, Mapping):
         state["history"] = (list(state["history"]) + [
