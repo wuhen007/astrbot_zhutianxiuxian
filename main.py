@@ -19746,7 +19746,7 @@ class ZhutianPlugin(Star):
                 if source >= int(item.get("cost", 0) or 0):
                     actions.append((f"换·{name}", f"{CMD_RIFT_EXCHANGE} {name}"))
 
-        if not _qq_input_buttons_ready(event) or not _uk_avail():
+        if not _uk_avail():
             return
         explanation = self._rift_explanation(state, doc, now)
         for start in range(0, len(actions), 15):
