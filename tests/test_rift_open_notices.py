@@ -55,12 +55,16 @@ def _load_plugin_main():
 
 
 class _Event:
-    def __init__(self, text: str = ""):
+    def __init__(self, text: str = "", platform_name: str = ""):
         self.text = text
+        self.platform_name = platform_name
         self.is_admin = True
 
     def get_message_str(self):
         return self.text
+
+    def get_platform_name(self):
+        return self.platform_name
 
     def plain_result(self, text):
         return str(text)
@@ -161,6 +165,23 @@ class RiftNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("仙界", notice)
         self.assertIn("12,34", notice)
         self.assertIn("1 小时 30 分", notice)
+
+    async def test_qq_official_rift_controls_render_for_enter_reply(self):
+        now = 1_700_000_123.0
+        state, opened, _message = self.rift.ensure({}, now, __import__("random").Random(2))
+        await self.db.save_rift(state)
+        doc = self.PlayerDoc(uid="rift-controls", name="裂界行者")
+        event = _Event("#进入裂界", platform_name="qq_official")
+        self.host._kb = lambda _event, text, *rows: (text, rows)
+
+        with patch.object(self.main, "_uk_avail", return_value=True), \
+                patch.object(self.main.time, "time", return_value=now):
+            replies = [reply async for reply in self.host._rift_controls(
+                event, doc, "handle_rift_enter")]
+
+        self.assertEqual(len(replies), 1)
+        self.assertIn(opened["name"], replies[0][0])
+        self.assertTrue(replies[0][1], "QQ 官方裂界回复应包含可用的填入式按钮行")
 
     async def test_unexpired_manual_rift_survives_fixed_window_boundary(self):
         import random
