@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 from collections.abc import Mapping
 from datetime import date
 import time
@@ -110,16 +111,31 @@ def merge_legacy_proficiency(ext: dict[str, Any]) -> None:
         ext["prof_daily"] = old_daily
 
 
-def create_player(uid: str, name: str, level_table: list[dict]) -> PlayerDoc:
-    """从境界表生成初始玩家：固定从第 0 境开始，属性取表内基础值。"""
+def create_player(
+    uid: str,
+    name: str,
+    level_table: list[dict],
+    linggen_table: list[dict] | None = None,
+    rng: random.Random | None = None,
+) -> PlayerDoc:
+    """创建初始玩家：从第 0 境开始，并按原版概率生成初始灵根。"""
     entry = level_table[0] if level_table else {}
+    ext = {
+        "base_attack": entry.get("基础攻击", 0),
+        "base_defense": entry.get("基础防御", 0),
+        "base_hp": entry.get("基础血量", 0),
+    }
+    if linggen_table:
+        # 延迟导入避免 player 与灵根纯函数模块之间形成导入环。
+        from . import linggen
+
+        ext["linggen"] = linggen.roll(linggen_table, rng or random.Random())
     return PlayerDoc(
         uid=uid,
         name=name,
         realm_index=0,
         stones=100,
-        ext={"base_attack": entry.get("基础攻击", 0), "base_defense": entry.get("基础防御", 0),
-             "base_hp": entry.get("基础血量", 0)},
+        ext=ext,
     )
 
 

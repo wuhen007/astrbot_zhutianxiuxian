@@ -106,7 +106,7 @@ def status_text(doc: Any) -> str:
     lines = ["【血脉·体质】"]
     if not line:
         lines.append("当前灵根不是圣体 / 霸体 / 妖体，无法走体质觉醒线。")
-        lines.append("（可服天命轮回丹重新洗炼灵根）")
+        lines.append("（可使用洗根水重新洗炼灵根）")
         return "\n".join(lines)
     lines.append(f"体质：{LINE_LABEL.get(line, line)}｜觉醒：{stage}/2 阶"
                  + ("（大成）" if stage >= 2 else ""))

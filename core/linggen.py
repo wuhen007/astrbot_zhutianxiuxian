@@ -1,9 +1,7 @@
-"""灵根（天资）系统：洗炼重摇 + 修炼效率（纯函数，无 IO）。
+"""灵根系统：原版分类概率抽取、洗髓与修炼效率（纯函数，无 IO）。
 
-数据源：item/灵根列表.json（原版 139 条，含 伪灵根/真灵根/变异灵根/体质/神体 等）。
-- 稀有度加权：w = 1/3^(r-1)，同稀有度内均匀；稀有度越高越难洗出。
-- eff 字段 = 修炼效率倍率（闭关出关修为 ×eff）；无灵根视为 ×1.0。
-- 灵根条目以快照形式存入 ext["linggen"]（id/name/type/eff），表变更不影响老玩家。
+抽取先按原版灵根类别概率选类型，再在该类型的条目中等概率选取；内容表
+没有抽中类别时的类型则按原版规则回退到伪灵根。灵根快照存入 ext["linggen"]。
 """
 
 from __future__ import annotations
@@ -13,11 +11,23 @@ from collections.abc import Mapping, Sequence
 
 from .player import PlayerDoc
 
-RARITY_BASE = 3.0  # 每高一阶稀有度，权重 ÷3
-
-
-def _weight(rarity: int) -> float:
-    return 1.0 / (RARITY_BASE ** max(0, int(rarity) - 1))
+TYPE_PROBABILITIES = {
+    "大道体": 0.00001,
+    "至尊体": 0.0001,
+    "圣体": 0.0009,
+    "霸体": 0.0010,
+    "神王体": 0.0011,
+    "道胎": 0.0012,
+    "神体": 0.002,
+    "妖体": 0.005,
+    "天灵根": 0.08,
+    "变异灵根": 0.05,
+    "体质": 0.2,
+    "真灵根": 0.29,
+    "伪灵根": 0.36869,
+}
+TYPE_ORDER = tuple(TYPE_PROBABILITIES)
+FALLBACK_TYPE = "伪灵根"
 
 
 def snapshot(entry: Mapping) -> dict:
@@ -64,12 +74,28 @@ def orb_of(snap: Mapping | None) -> float:
 
 
 def roll(entries: Sequence[Mapping], rng: random.Random) -> dict:
-    """按稀有度加权随机抽一条灵根，返回快照。"""
+    """按原版的类别概率抽取，再在同类灵根中等概率选一条。"""
     pool = [e for e in entries if isinstance(e, Mapping) and e.get("name")]
     if not pool:
         return {}
-    weights = [_weight(e.get("稀有度", 1) or 1) for e in pool]
-    return snapshot(rng.choices(pool, weights=weights, k=1)[0])
+
+    category_roll = rng.random()
+    cumulative = 0.0
+    selected_type = FALLBACK_TYPE
+    for talent_type in TYPE_ORDER:
+        cumulative += TYPE_PROBABILITIES[talent_type]
+        if category_roll < cumulative:
+            selected_type = talent_type
+            break
+
+    candidates = [e for e in pool if str(e.get("type") or "") == selected_type]
+    if not candidates and selected_type != FALLBACK_TYPE:
+        candidates = [e for e in pool if str(e.get("type") or "") == FALLBACK_TYPE]
+    # 原版内容始终包含伪灵根；对不完整的本地表做安全兜底，避免空列表抽取。
+    if not candidates:
+        candidates = pool
+    index = min(int(rng.random() * len(candidates)), len(candidates) - 1)
+    return snapshot(candidates[index])
 
 
 def eff_of(doc: PlayerDoc) -> float:
@@ -88,17 +114,20 @@ def eff_of(doc: PlayerDoc) -> float:
 
 
 def refine(
-    doc: PlayerDoc, entries: Sequence[Mapping], rng: random.Random
+    doc: PlayerDoc, entries: Sequence[Mapping], rng: random.Random, quantity: int = 1
 ) -> tuple[dict | None, dict, PlayerDoc]:
-    """天资洗炼：重摇灵根（与旧条目相同则再摇一次兜底）。
+    """洗髓重摇灵根；每瓶独立抽取，最终以最后一次结果替换旧灵根。
 
     返回 (旧快照或 None, 新快照, 新 doc)。洗炼不消耗状态，仅改 ext["linggen"]。
     """
     d = doc.model_copy(deep=True)  # ext 深拷贝，避免共享 dict 污染原档案
     old = d.ext.get("linggen") if isinstance(d.ext.get("linggen"), Mapping) else None
-    new = roll(entries, rng)
-    if old and new and old.get("id") == new.get("id"):
+    new: dict = {}
+    for _ in range(max(1, int(quantity))):
         new = roll(entries, rng)
+    if new and old:
+        # 灵根觉醒是玩家已投入的成长进度，洗髓更换灵根时继续保留。
+        new["awaken"] = awaken_level(old)
     d.ext["linggen"] = new
     return (dict(old) if old else None), new, d
 
@@ -171,7 +200,7 @@ def awaken(doc: PlayerDoc, now: float | None = None) -> tuple[bool, str, PlayerD
     """#灵根觉醒：消耗灵石抬一档觉醒，四维 +25%。"""
     snap = doc.ext.get("linggen")
     if not isinstance(snap, Mapping):
-        return False, "你尚未洗炼灵根，何谈觉醒（先去 #洗炼灵根）。", doc
+        return False, "当前尚无灵根，无法觉醒；可先使用 #使用 洗根水 洗髓。", doc
     if int(doc.realm_index) < AWAKEN_REALM:
         return False, f"觉醒需第 {AWAKEN_REALM + 1} 境以上（当前第 {int(doc.realm_index) + 1} 境）。", doc
     level = awaken_level(snap)

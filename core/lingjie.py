@@ -81,10 +81,13 @@ def is_milestone(years: Any) -> bool:
 
 
 def parse_coordinate(text: str) -> tuple[int, int] | None:
-    """`#前往 12,34` / `#探索 12，34` → (12, 34)。"""
+    """解析灵界裂缝入口坐标，如 `#前往裂缝 12,34` → (12, 34)。"""
     import re
 
-    m = re.match(r"^#(?:前往|探索)\s*(\d{1,3})\s*[,，]\s*(\d{1,3})$", (text or "").strip())
+    m = re.match(
+        r"^#(?:前往裂缝|前往|探索灵界裂缝|探索)\s*(\d{1,3})\s*[,，]\s*(\d{1,3})$",
+        (text or "").strip(),
+    )
     if not m:
         return None
     x, y = int(m.group(1)), int(m.group(2))

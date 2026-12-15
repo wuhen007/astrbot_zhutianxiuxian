@@ -338,12 +338,36 @@ async def main():
         {"id": 2, "name": "真灵根", "type": "真灵根", "eff": 0.2, "稀有度": 2},
         {"id": 3, "name": "天灵根", "type": "天灵根", "eff": 1.0, "稀有度": 7},
     ]
-    rng_lg = _random.Random(11)
-    draws = [lg_mod.roll(lg_pool, rng_lg)["name"] for _ in range(4000)]
-    # 权重 1 : 1/3 : 1/729 → 伪灵根约 74%，天灵根约 0.1%
-    assert draws.count("伪灵根") > draws.count("真灵根") > 0, (draws.count("伪灵根"), draws.count("真灵根"))
-    assert draws.count("伪灵根") > 2000
-    assert draws.count("天灵根") <= 30, draws.count("天灵根")
+    class _SeqRandomLg:
+        def __init__(self, values):
+            self.values = iter(values)
+            self.calls = 0
+
+        def random(self):
+            self.calls += 1
+            return next(self.values)
+
+    full_lg_pool = [
+        {"id": i, "name": talent_type, "type": talent_type, "eff": 0.1}
+        for i, talent_type in enumerate(lg_mod.TYPE_ORDER, 1)
+    ]
+    category_cases = (
+        (0.000005, "大道体"), (0.00006, "至尊体"), (0.00056, "圣体"),
+        (0.00151, "霸体"), (0.00256, "神王体"), (0.00371, "道胎"),
+        (0.00531, "神体"), (0.00881, "妖体"), (0.05131, "天灵根"),
+        (0.11631, "变异灵根"), (0.24131, "体质"), (0.48631, "真灵根"),
+        (0.815655, "伪灵根"),
+    )
+    for category_roll, expected_type in category_cases:
+        assert lg_mod.roll(full_lg_pool, _SeqRandomLg([category_roll, 0.0]))["type"] == expected_type
+    # 抽中的类别在内容表缺失时按原版回退到伪灵根。
+    assert lg_mod.roll([lg_pool[0]], _SeqRandomLg([0.00006, 0.0]))["type"] == "伪灵根"
+    # 同类型条目按索引随机均匀选取，不再叠加稀有度权重。
+    two_true_roots = [lg_pool[1], {**lg_pool[1], "id": 22, "name": "真灵根乙", "稀有度": 10}]
+    assert lg_mod.roll(two_true_roots, _SeqRandomLg([0.5, 0.75]))["id"] == 22
+
+    fresh = create_player("lg-new", "新道友", [], lg_pool, _random.Random(5))
+    assert fresh.ext["linggen"]["name"]
 
     plain = PlayerDoc(uid="lg0")
     assert lg_mod.eff_of(plain) == 0.0, "未洗炼效率加成应为 0（原版加法项语义）"
@@ -354,15 +378,45 @@ async def main():
     # 效率等式（对齐 player_efficiency）：1 + 灵根eff + 其它 —— 伪灵根 0.1 → ×1.1
     assert abs((1 + lg_mod.eff_of(d_lg)) - (1 + float(new["eff"]))) < 1e-9
 
-    # 天命轮回丹（type=天资洗炼，无数值字段）→ 触发洗炼并消耗
+    # 批量洗髓每瓶独立抽取，最终取最后一次；即使结果与旧灵根相同也不额外抽取。
+    class _CountingRootRng:
+        def __init__(self):
+            self.calls = 0
+
+        def random(self):
+            self.calls += 1
+            return 0.9 if self.calls % 2 else 0.0
+
+    awakened = plain.model_copy(deep=True)
+    awakened.ext["linggen"] = {**lg_mod.snapshot(lg_pool[0]), "awaken": 2}
+    batch_rng = _CountingRootRng()
+    old_batch, new_batch, batch_doc = lg_mod.refine(awakened, lg_pool, batch_rng, quantity=3)
+    assert old_batch and new_batch["id"] == lg_pool[0]["id"]
+    assert batch_rng.calls == 6, batch_rng.calls
+    assert batch_doc.ext["linggen"]["awaken"] == 2
+
+    # 天命轮回丹提升天资，不改变灵根；药量按当前天资等级对齐原版。
     destiny = {"name": "天命轮回丹", "class": "丹药", "type": "天资洗炼", "desc": "蕴含天道轮回之力"}
+    aptitude_doc = PlayerDoc(uid="apt", ext={
+        "aptitude": "平庸之资",
+        "linggen": lg_mod.snapshot(lg_pool[0]),
+    })
     ok, msg, d_use, consume = items_mod.use_item(
-        plain, destiny, 1, 1000, linggen_table=lg_pool, rng=_random.Random(9))
-    assert ok and consume and d_use.ext["linggen"], msg
-    assert "天资洗炼" in msg, msg
-    # 无灵根表注入时不误触发、不消耗
-    ok2, msg2, _, consume2 = items_mod.use_item(plain, destiny, 1)
-    assert not ok2 and not consume2, msg2
+        aptitude_doc, destiny, 60, 1000, linggen_table=lg_pool, rng=_random.Random(9))
+    assert ok and consume == 60 and d_use.ext["aptitude"] == "超凡资质", msg
+    assert d_use.ext["linggen"] == aptitude_doc.ext["linggen"], msg
+    # 药量不足时不提升天资、不扣丹。
+    ok2, msg2, _, consume2 = items_mod.use_item(aptitude_doc, destiny, 1, rng=_random.Random(9))
+    assert not ok2 and not consume2 and "需 60 颗" in msg2, msg2
+
+    # 洗根水（type=洗髓）按批次数量逐瓶重抽。
+    wash_water = {"name": "洗根水", "class": "道具", "type": "洗髓"}
+    wash_rng = _CountingRootRng()
+    ok, msg, washed, consume = items_mod.use_item(
+        plain, wash_water, 3, linggen_table=lg_pool, rng=wash_rng)
+    assert ok and consume == 3 and wash_rng.calls == 6, (msg, consume, wash_rng.calls)
+    assert washed.ext["linggen"]["name"] == "伪灵根", msg
+    assert "洗髓 3 次" in msg, msg
     # 神心丹 linggen=1 同效
     shenxin = {"name": "神心丹", "class": "丹药", "type": "灵根", "linggen": 1}
     ok, msg, d3, _ = items_mod.use_item(
@@ -2174,7 +2228,8 @@ async def main():
     print("authority ok")
 
     # 16s. 战斗引擎骨架（W1-1）：薄壳等价 + 效果槽 + 技能注册表
-    from core.combat import Fighter, run_1v1, skills as cskills  # noqa: E402
+    from core.combat import Fighter, run_1v1, run_team_battle, skills as cskills  # noqa: E402
+    assert callable(run_team_battle), "法身时间长河所需的组队战斗函数必须由 core.combat 导出"
 
     ua = battle_mod.Unit("甲", 5000, 2000, 50000, 0.3)
     ub = battle_mod.Unit("乙", 4000, 2500, 45000, 0.2)
@@ -10563,13 +10618,27 @@ async def main():
                    "ys.enter", "iw.upgrade", "iw.put_all", "mem.advance",
                    "mem.sim", "rs.start", "rs.choose"):
         assert f'"{act340}": (' in src340, f"W34 路由缺 {act340}"
-    # 按钮挂载点（面板正文后追加按钮消息）
+    # 按钮挂载点（面板正文后追加按钮消息；元神允许逐条回复使用输入式按钮）
     for mark340 in ("【至尊之路·下一步】", "【岁云·下一步】", "【花粉路·下一步】",
                     "【自身之道·下一步】", "【证道·下一步】", "【帝关·下一步】",
                     "【诡异祭礼·迎战】", "【若陀龙王·下一步】", "【人傀·下一步】",
-                    "【元神·下一步】", "【内景地·下一步】", "【记忆命途·下一步】",
+                    "【内景地·下一步】", "【记忆命途·下一步】",
                     "【无尽轮回·抉择】"):
         assert mark340 in src340, f"W34 按钮缺 {mark340}"
+    if "【元神·下一步】" not in src340:
+        ys_start = src340.find("async def _yuanshen_controls")
+        ys_end = src340.find("# ---- W8-B2b", ys_start)
+        ys_controls = src340[ys_start:ys_end] if ys_start >= 0 and ys_end > ys_start else ""
+        assert ys_controls and '"ys.input"' in ys_controls, "元神回复需挂载填入指令按钮"
+        assert "max_columns = 3" in ys_controls, "元神按钮每排最多 3 个"
+        ys_handlers = [line.strip().split("(", 1)[0].removeprefix("async def ")
+                       for line in src340.splitlines()
+                       if line.startswith("    async def handle_ys_")]
+        assert ys_handlers, "未找到元神玩法处理函数"
+        for handler in ys_handlers:
+            pos = src340.find(f"async def {handler}")
+            assert "@_yuanshen_ui_response" in src340[max(0, pos - 400):pos], (
+                f"元神玩法回复未挂载按钮：{handler}")
     # 公开玩法按钮（不绑发起者）
     for pub340 in ("ss.small", "ss.big", "dr.join", "dr.fight", "ip.rank"):
         assert f'"{pub340}"' in src340.split("routes = {")[0], f"W34 公开按钮缺 {pub340}"

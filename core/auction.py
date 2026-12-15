@@ -421,7 +421,8 @@ def switch(w: dict[str, Any], action: str, inner: bool, gid: str,
     return True, f"【{label}】已全服关闭，当前官方拍品作废。", {}
 
 
-def panel(w: dict[str, Any], kind: str, now: float) -> str:
+def panel(w: dict[str, Any], kind: str, now: float,
+          pools: Mapping[str, Any] | None = None) -> str:
     lot = w.get(kind)
     label = LABELS[kind]
     if not isinstance(lot, dict):
@@ -434,9 +435,15 @@ def panel(w: dict[str, Any], kind: str, now: float) -> str:
     left = max(0.0, INTERVAL_SECONDS - (now - float(lot.get("bid_ts") or 0)))
     bidder = str(lot.get("bidder") or "0")
     who = "无人出价" if bidder == "0" else ("神秘 NPC" if bidder == "-1" else bidder)
+    description = str(lot.get("desc") or "")
+    if not description:
+        source = next((row for row in (pools or {}).get(kind, [])
+                       if isinstance(row, Mapping)
+                       and str(row.get("name") or "") == str(lot.get("name") or "")), None)
+        description = str((source or {}).get("desc") or lot.get("class") or "")
     return "\n".join([
         f"【{label}】{lot['name']}×{int(lot.get('amount') or 1)}",
-        lot.get("desc") or lot.get("class") or "",
+        description,
         f"起拍 {int(lot['start']):,}｜当前 {int(lot['price']):,} {currency_of(kind)}",
         f"最高：{who}｜剩 {int(left)} 秒（每次出价重置）",
         f"下一次至少 {min_raise(int(lot['price'])):,} {currency_of(kind)}",

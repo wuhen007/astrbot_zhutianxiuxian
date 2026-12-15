@@ -17,6 +17,7 @@ from . import plane_travel_rules
 
 import copy
 import math
+import random as _random
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -968,12 +969,12 @@ def begin_travel(doc: Any, target: str, data: Mapping, now: float,
     special_destination = target in {
         "仙域", FOREIGN_REALM, TIME_RIVER_PLANE, "上苍之上", "永恒未知之地",
         "厄土高原", *HIGH_DIMENSIONS.keys(), "彼岸世界", "复活地球", "试炼宇宙", "剑与魔法",
-    }
+    } or target in SHENGXU_PLANES
     if (token_available and not special_destination and not q.get("instant")
             and not q.get("suiyun_instant") and not emperor_free_travel(doc, src, target)):
         from . import plane_relay
         return plane_relay._begin_token_travel(
-            doc, st, target, now, random.Random(f"{getattr(doc, 'uid', '')}:portal:{now}"))
+            doc, st, target, now, _random.Random(f"{getattr(doc, 'uid', '')}:portal:{now}"))
     if not q.get("enough_base", True):
         return False, ("【肉身横渡·承载不足】普通穿梭要求练气和炼体都达到地仙阶段。"
                        f"当前练气第 {doc.realm_index + 1} 境／炼体第 {doc.physique_index + 1} 境。")
@@ -996,12 +997,11 @@ def begin_travel(doc: Any, target: str, data: Mapping, now: float,
             return False, f"横渡【{target}】需寿元 {lifespan_cost:,}（当前 {lifespan_now:,}）。"
 
     from . import plane_relay
-    import random
     quoted_minutes = float(q["minutes"] or 0)
     travel_minutes, travel_notes, travel_protected, time_multiplier = (
         plane_relay.apply_travel_time_modifiers(
             doc, st, max(0, math.ceil(quoted_minutes)), now,
-            random.Random(f"{getattr(doc, 'uid', '')}:travel:{now}"), src, target)
+            _random.Random(f"{getattr(doc, 'uid', '')}:travel:{now}"), src, target)
     )
 
     doc.exp = int(doc.exp) - q["exp"]
@@ -1266,7 +1266,7 @@ def plane_text(doc: Any, data: Mapping, realm_names: Sequence[str], now: float,
         lines.append(f"· {p}（Lv{LEVELS[p]:g}）{mark}")
     lines.append("")
     lines.append("记忆：#记坐标 位面｜#求购位面线索 位面｜#探索位面线索｜#穿梭 位面")
-    lines.append("高维：#刻画坐标 位面 x,y 可越过「坐标未知」，但仍受维度壁垒限制")
+    lines.append(f"传送阵：#刻画坐标 位面名（需先记下该位面坐标，消耗 {MARK_COST:,} 灵石）")
     return "\n".join(lines)
 
 

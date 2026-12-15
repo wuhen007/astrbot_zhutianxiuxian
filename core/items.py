@@ -201,6 +201,79 @@ def sell(doc, item: dict[str, Any], qty: int) -> tuple[bool, str, Any]:
     return True, f"【纳戒·出售】出售「{item['name']}」×{qty}，获得 {total} 灵石，当前 {d.stones}。", d
 
 
+def _store_aptitude(doc, name: str) -> None:
+    """Persist the canonical aptitude and keep legacy-backed snapshots in sync."""
+    from . import activity as _activity
+
+    description = _activity.APTITUDE_DESCRIPTIONS.get(name, "")
+    doc.ext["aptitude"] = name
+    doc.ext["aptitude_description"] = description
+
+    legacy = doc.ext.get("legacy_source")
+    if isinstance(legacy, dict):
+        legacy["天资等级"] = name
+        legacy["天资评价"] = description
+
+    root = doc.ext.get("linggen")
+    if isinstance(root, dict) and "资质" in root:
+        root["资质"] = name
+
+    daotreasure = doc.ext.get("daotreasure")
+    daotreasure = daotreasure if isinstance(daotreasure, dict) else {}
+    doc.ext["daotreasure"] = {**daotreasure, "aptitude": name, "summon_aptitude": name}
+
+    try:
+        root_eff = float(root.get("eff", 0) or 0) if isinstance(root, dict) else 0.0
+    except (TypeError, ValueError):
+        root_eff = 0.0
+    if root_eff < 300:
+        doc.ext["aptitude_wudao_bonus"] = _activity.APTITUDE_WUDAO_BONUS.get(name, 0.0)
+
+
+def _use_aptitude_pill(doc, qty: int, rng: Any) -> tuple[bool, str, Any, int]:
+    """天命轮回丹按原版规则提升天资等级，不触碰灵根快照。"""
+    from . import activity as _activity
+
+    current = _activity.aptitude_of(doc)
+    if current == "岁云":
+        current = "无演无尽"
+    elif current == "生而愚痴":
+        current = "生而痴傻"
+
+    sequence = _activity.APTITUDE_SEQUENCE
+    if current == "无化如是":
+        return False, "「无化如是」受天道禁锢，天命轮回丹无法改变此天资；本次未消耗。", doc, 0
+
+    if current == "生而痴傻":
+        if int(qty) < 1:
+            return False, "此天资尝试洗炼需 1 颗天命轮回丹。", doc, 0
+        d = doc.model_copy(deep=True)
+        if rng is not None and rng.random() < 0.01:
+            target = "天弃之人"
+            _store_aptitude(d, target)
+            return True, f"奇迹突破：天资「{current}」→「{target}」；消耗 1 颗天命轮回丹。", d, 1
+        return True, "天资「生而痴傻」受到先天禁锢，未能改变；消耗 1 颗天命轮回丹。", d, 1
+
+    try:
+        rank = sequence.index(current)
+    except ValueError:
+        rank = sequence.index("平庸之资")
+        current = "平庸之资"
+    if rank >= sequence.index("万古无双"):
+        return False, f"天资「{current}」已达当前可洗炼上限；本次未消耗。", doc, 0
+
+    # 原版按当前等级计算药量；天弃之人以下为 1 颗，之后每阶增加 20 颗。
+    required = 1 if rank < 2 else 20 * (rank - 1)
+    if int(qty) < required:
+        return False, (f"天资「{current}」提升至下一阶需 {required} 颗天命轮回丹；"
+                       f"请发送 #使用 天命轮回丹*{required}。本次未消耗。"), doc, 0
+
+    target = sequence[rank + 1]
+    d = doc.model_copy(deep=True)
+    _store_aptitude(d, target)
+    return True, f"天资提升：「{current}」→「{target}」；消耗 {required} 颗天命轮回丹。", d, required
+
+
 def use_item(
     doc,
     item: dict[str, Any],
@@ -209,14 +282,15 @@ def use_item(
     linggen_table: list[dict[str, Any]] | None = None,
     rng: Any = None,
     now: float | None = None,
-) -> tuple[bool, str, Any, bool]:
-    """使用物品。返回 (ok, msg, doc, 是否消耗)。
+) -> tuple[bool, str, Any, bool | int]:
+    """使用物品。返回 (ok, msg, doc, 消耗数量；False 表示不消耗)。
 
     多字段叠加结算（原版丹药可能同时带多种字段）：
     - exp    修为增进（累计制，直接入账）
     - xueqi  血气打熬：气血上限永久 +值（累计存 ext["xueqi"]，聚合时并入血量）
     - HP/HPp 气血回复（固定值 / 上限比例），需调用方传聚合后 max_hp
-    - linggen / type=天资洗炼  天资洗炼：重摇灵根（如 天命轮回丹、神心丹）
+    - type=洗髓 / linggen  灵根洗髓：按数量逐瓶抽取（洗根水、神心丹）
+    - type=天资洗炼  提升天资等级（天命轮回丹），不改变灵根
     - type=闭关/凝仙/炼神/仙缘/神赐/魔道值/入魔  品质丹 buff（ext["buffs"]，次数消耗制）
     - type=器灵/锻造上限  炼器天赋提升 / 下次开炉扩容（需已评测炼器师）
     - potential/heart/wudao/xingyun/道心  直投累计字段
@@ -237,6 +311,7 @@ def use_item(
     # 写 ext["xueqi"]/["hp"] 会污染调用方档案（纯函数性）。
     d = doc.model_copy(deep=True)
     parts: list[str] = []
+    consume_qty = int(qty)
 
     # 1) 修为
     if item.get("exp"):
@@ -280,19 +355,31 @@ def use_item(
             d.ext["hp"] = cur + healed
             parts.append(f"气血回复 {healed} 点（当前 {int(d.ext['hp'])} / {max_hp}）")
 
-    # 4) 天资洗炼（重摇灵根）
+    # 4) 天资与灵根分开处理：天命轮回丹提升天资等级，洗根水才重抽灵根。
+    t = str(item.get("type") or "")
+    if t == "天资洗炼":
+        ok, aptitude_msg, d, consume_qty = _use_aptitude_pill(d, qty, rng)
+        if not ok:
+            return False, aptitude_msg, doc, False
+        parts.append(aptitude_msg)
+
     try:
         ling = float(item.get("linggen") or 0)
     except (TypeError, ValueError):
         ling = 0.0
-    if (ling > 0 or item.get("type") == "天资洗炼") and linggen_table and rng is not None:
+    if t == "洗髓" or ling > 0:
+        if not linggen_table or rng is None:
+            return False, "当前无法进行灵根洗髓（缺少灵根数据或随机源）；本次未消耗物品。", doc, False
+        if name == "一大袋洗根水":
+            return False, "「一大袋洗根水」应先拆袋兑换为洗根水；本次未消耗物品。", doc, False
         from . import linggen as _lg
 
-        old, new, d = _lg.refine(d, linggen_table, rng)
-        parts.append(f"天资洗炼：{_lg.describe(old) if old else '未洗炼'} → {_lg.describe(new)}")
+        old, new, d = _lg.refine(d, linggen_table, rng, quantity=qty)
+        if not new:
+            return False, "当前灵根数据为空，无法洗髓；本次未消耗物品。", doc, False
+        parts.append(f"灵根洗髓 {qty} 次：{_lg.describe(old) if old else '原无灵根'} → {_lg.describe(new)}")
 
     # 5) 品质丹 buff（原版 dy 存档体系，次数消耗制）
-    t = str(item.get("type") or "")
     buffs = dict(d.ext.get("buffs") or {})
     if t == "闭关" and float(item.get("biguan") or 0) > 0:
         buffs["biguan"] = {"times": int(qty), "bonus": float(item["biguan"])}
@@ -409,4 +496,4 @@ def use_item(
     rarity_note = (f"【{RARITY_LABELS.get(rarity_of(item), '凡')}品·稀有度 {rarity_of(item)}/10】"
                    if item.get("class") == "丹药" else "")
     msg = f"服下「{name}」{rarity_note}×{qty}：" + "；".join(parts) + "。"
-    return True, msg, d, True
+    return True, msg, d, consume_qty
