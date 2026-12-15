@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 PER_PAGE = 12
 
@@ -62,23 +63,69 @@ def where_to_get(
     recipes: Sequence[Mapping],
     shop_names: set[str],
     drop_pool_names: set[str],
+    *,
+    forge_recipes: Sequence[Mapping] = (),
+    extra_sources: Sequence[tuple[str, Any]] = (),
+    box_rows: Sequence[Mapping] = (),
 ) -> list[str]:
-    """物品来源反查：炼丹/锻造配方材料、商店货架、秘境掉落。返回来源描述列表。"""
+    """反查实际接入的物品来源，并把配置了但未接通的盒子奖池单独标明。"""
     outs: list[str] = []
+    def add(source: str) -> None:
+        if source and source not in outs:
+            outs.append(source)
     for r in recipes:
+        if not isinstance(r, Mapping):
+            continue
         for m in r.get("materials") or []:
-            if str(m.get("name")) == item_name:
-                outs.append(f"炼丹材料：「{r['name']}」配方需要")
+            if isinstance(m, Mapping) and str(m.get("name") or "") == item_name:
+                add(f"炼丹材料：「{r.get('name') or '未命名丹方'}」配方需要")
                 break
-    for r in recipes:
-        pass
     if item_name in shop_names:
-        outs.append("坊市：#商店 有售")
+        add("坊市：#商店 有售")
     if item_name in drop_pool_names:
-        outs.append("秘境：#降临秘境 / #秘境寻宝 可得")
+        add("秘境探索：#秘境寻宝 随机掉落")
+        add("沉迷秘境：#沉迷秘境 结算掉落")
     # 产物流：该物品是某配方产物
     for r in recipes:
-        if r.get("name") == item_name:
-            outs.append("炼丹产物：可直接 #炼丹")
+        if isinstance(r, Mapping) and str(r.get("name") or "") == item_name:
+            add("炼丹产物：可直接 #炼丹")
             break
+    for r in forge_recipes:
+        if not isinstance(r, Mapping):
+            continue
+        for material in r.get("materials") or []:
+            if isinstance(material, Mapping) and str(material.get("name") or "") == item_name:
+                add(f"锻造材料：「{r.get('name') or '未命名图纸'}」图纸需要")
+                break
+        if str(r.get("name") or "") == item_name:
+            add("锻造产物：可查看 #锻造图纸 并使用 #锻造 制作")
+    for label, rows in extra_sources:
+        if _has_named_item(rows, item_name):
+            add(label)
+    for box in box_rows:
+        if not isinstance(box, Mapping) or not isinstance(box.get("contents"), list):
+            continue
+        box_name = str(box.get("name") or "未命名盒子")
+        for outcome in box["contents"]:
+            if not isinstance(outcome, Mapping):
+                continue
+            items = outcome.get("items")
+            if not isinstance(items, list) or not any(
+                    isinstance(item, Mapping) and str(item.get("name") or "") == item_name
+                    for item in items):
+                continue
+            try:
+                rate = float(outcome.get("rate") or 0)
+            except (TypeError, ValueError):
+                rate = 0.0
+            chance = f"，该奖项档概率约 {rate:.0%}" if rate > 0 else ""
+            add(f"盒子配置奖池：「{box_name}」{chance}（当前通用开盒未接通）")
     return outs or ["暂无已知渠道：可试试 #商店 搜索或向道友收购。"]
+
+
+def _has_named_item(rows: Any, item_name: str) -> bool:
+    if isinstance(rows, Mapping):
+        return str(rows.get("name") or "") == item_name
+    if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+        return any(_has_named_item(row, item_name) for row in rows)
+    return False

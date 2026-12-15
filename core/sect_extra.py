@@ -240,6 +240,12 @@ def _beast_reward_pool(beast: str, preferred: bool,
     return result
 
 
+def beast_reward_pool(beast: str, preferred: bool,
+                      pools: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """公开神兽实际奖池过滤器，供来源查询复用；保留原私有入口兼容旧调用。"""
+    return _beast_reward_pool(beast, preferred, pools)
+
+
 def beast_bless(doc: PlayerDoc, s: dict[str, Any], fund: int, now: float,
                 rng: random.Random, reward_pools: Mapping[str, Any] | None = None,
                 ) -> tuple[bool, str, dict[str, int], int]:

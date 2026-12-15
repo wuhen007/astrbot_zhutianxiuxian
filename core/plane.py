@@ -969,7 +969,7 @@ def begin_travel(doc: Any, target: str, data: Mapping, now: float,
     special_destination = target in {
         "仙域", FOREIGN_REALM, TIME_RIVER_PLANE, "上苍之上", "永恒未知之地",
         "厄土高原", *HIGH_DIMENSIONS.keys(), "彼岸世界", "复活地球", "试炼宇宙", "剑与魔法",
-    }
+    } or target in SHENGXU_PLANES
     if (token_available and not special_destination and not q.get("instant")
             and not q.get("suiyun_instant") and not emperor_free_travel(doc, src, target)):
         from . import plane_relay

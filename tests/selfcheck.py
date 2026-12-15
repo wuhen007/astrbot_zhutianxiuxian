@@ -10563,13 +10563,27 @@ async def main():
                    "ys.enter", "iw.upgrade", "iw.put_all", "mem.advance",
                    "mem.sim", "rs.start", "rs.choose"):
         assert f'"{act340}": (' in src340, f"W34 路由缺 {act340}"
-    # 按钮挂载点（面板正文后追加按钮消息）
+    # 按钮挂载点（面板正文后追加按钮消息；元神允许逐条回复使用输入式按钮）
     for mark340 in ("【至尊之路·下一步】", "【岁云·下一步】", "【花粉路·下一步】",
                     "【自身之道·下一步】", "【证道·下一步】", "【帝关·下一步】",
                     "【诡异祭礼·迎战】", "【若陀龙王·下一步】", "【人傀·下一步】",
-                    "【元神·下一步】", "【内景地·下一步】", "【记忆命途·下一步】",
+                    "【内景地·下一步】", "【记忆命途·下一步】",
                     "【无尽轮回·抉择】"):
         assert mark340 in src340, f"W34 按钮缺 {mark340}"
+    if "【元神·下一步】" not in src340:
+        ys_start = src340.find("async def _yuanshen_controls")
+        ys_end = src340.find("# ---- W8-B2b", ys_start)
+        ys_controls = src340[ys_start:ys_end] if ys_start >= 0 and ys_end > ys_start else ""
+        assert ys_controls and '"ys.input"' in ys_controls, "元神回复需挂载填入指令按钮"
+        assert "max_columns = 3" in ys_controls, "元神按钮每排最多 3 个"
+        ys_handlers = [line.strip().split("(", 1)[0].removeprefix("async def ")
+                       for line in src340.splitlines()
+                       if line.startswith("    async def handle_ys_")]
+        assert ys_handlers, "未找到元神玩法处理函数"
+        for handler in ys_handlers:
+            pos = src340.find(f"async def {handler}")
+            assert "@_yuanshen_ui_response" in src340[max(0, pos - 400):pos], (
+                f"元神玩法回复未挂载按钮：{handler}")
     # 公开玩法按钮（不绑发起者）
     for pub340 in ("ss.small", "ss.big", "dr.join", "dr.fight", "ip.rank"):
         assert f'"{pub340}"' in src340.split("routes = {")[0], f"W34 公开按钮缺 {pub340}"

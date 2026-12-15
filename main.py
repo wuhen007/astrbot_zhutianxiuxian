@@ -28289,7 +28289,7 @@ class ZhutianPlugin(Star):
 
     async def _recipe_overview(self, event: AstrMessageEvent, title: str, recipes: list, mode_map: dict | None, cmd: str, note: str = ""):
         """配方总览（对齐原版 #丹药配方/#符道配方 出图）。"""
-        groups = []
+        items = []
         for r in recipes:
             name = r.get("name", "?")
             mats = "+".join(
@@ -28299,8 +28299,11 @@ class ZhutianPlugin(Star):
             status = "✅开放" if mode else "未开放"
             out = {"direct": "直接产出", "quality": "凡品/极品/仙品"}.get(mode or "", "—")
             head = f"{name}（需{lock}级·{status}）" if lock else f"{name}（{status}）"
-            groups.append({"group": head, "list": [
-                {"title": mats or "（无材料）", "desc": f"产物形态：{out}"}]})
+            items.append({"title": head,
+                          "desc": f"材料：{mats or '（无材料）'}｜产物：{out}"})
+        # 每个配方各自建组会让单个卡片独占一行；放到同一组后，catalog 的
+        # long-content 网格会按两列排布，手机上仍可完整阅读材料清单。
+        groups = [{"group": "配方一览", "list": items}] if items else []
         data = {"title": title, "groups": groups}
         if self.render_on:
             png = await render.render_panel("catalog", data, self.panel_dir)
@@ -29250,11 +29253,66 @@ class ZhutianPlugin(Star):
         if not item_name:
             yield event.plain_result(f"格式：{CMD_WHERE} 物品名")
             return
+        extra_sources: list[tuple[str, Any]] = [
+            ("每日抽奖：#每日抽奖", self.content.table("item/每日抽奖列表")),
+            ("周年常驻奖池：#遣虎 / #十遣虎 / #百遣虎",
+             self.content.table("item/常驻")),
+            ("周年限定奖池：#遣龙 / #十遣龙 / #百遣龙",
+             self.content.table("item/限定")),
+        ]
+        extra_sources.extend((
+            ("星阁外场拍品池（随机轮换）：#星阁拍卖行", self._xg_pools.get("official", [])),
+            ("星阁内场拍品池（随机轮换）：#星阁内场拍卖行", self._xg_pools.get("inner", [])),
+        ))
+
+        # 鱼王奖励直接由 fishing.py 的实际奖池结算，不依赖盒子列表里的空 contents。
+        bait_names = fish_mod.baits()
+        for label, pool in (
+            (f"鱼王讨伐奖励：{CMD_FK_FIGHT}", fish_mod.FISH_KING_KILL_POOL),
+            (f"鱼王宝箱：{CMD_FK_CHEST}", fish_mod.FISH_KING_CHEST_POOL),
+        ):
+            rows = []
+            for reward in pool:
+                if reward.get("special") == "bait":
+                    rows.extend({"name": name} for name in bait_names)
+                elif reward.get("name"):
+                    rows.append(reward)
+            extra_sources.append((label, rows))
+
+        # 与神兽赐福结算共用同一奖池过滤逻辑，避免把不可能抽到的条目报成来源。
+        sect_reward_pools = {
+            "danyao": self.content.table("item/丹药列表") or [],
+            "gongfa": self.content.table("item/功法列表") or [],
+            "equipment": self.content.table("item/装备列表") or [],
+            "qilin": self.content.table("Timelimit/麒麟") or [],
+            "qinglong": self.content.table("Timelimit/青龙") or [],
+            "xuanwu": self.content.table("Timelimit/玄武朱雀白虎") or [],
+        }
+        for beast_name in ("麒麟", "青龙", "玄武", "朱雀", "白虎"):
+            rows = [
+                *se_mod.beast_reward_pool(beast_name, False, sect_reward_pools),
+                *se_mod.beast_reward_pool(beast_name, True, sect_reward_pools),
+            ]
+            extra_sources.append((f"宗门神兽赐福（{beast_name}，#神兽赐福）", rows))
+
+        # 各秘境表有独立 one/two/three 掉落档；来源名称与寻宝实际查表范围一致。
+        for _kind, table_path in dungeon.TABLES.items():
+            for place in self.content.table(table_path) or []:
+                if not isinstance(place, Mapping) or not place.get("name"):
+                    continue
+                pool = dungeon.pool_of(place)
+                if pool:
+                    extra_sources.append((
+                        f"副本「{place['name']}」：#秘境寻宝", pool))
+
         sources = catalog.where_to_get(
             item_name,
             self.recipes,
             {e.get("name") for e in self.shop_stock if isinstance(e, dict)},
             {e.get("name") for e in self.drop_pool if isinstance(e, dict)},
+            forge_recipes=self.forge_recipes,
+            extra_sources=extra_sources,
+            box_rows=self.content.table("item/盒子列表") or [],
         )
         known = self.item_index.get(item_name)
         head = f"「{item_name}」" + (
@@ -32489,6 +32547,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        # AstrBot 的普通 str 参数只取一个空格分隔参数。该指令需要“类型 + 多字道名”，
+        # 因而从完整消息中取指令尾部，避免“攻伐 杀伐剑道”被截成“攻伐”。
+        raw = str(getattr(event, "message_str", "") or "").strip()
+        if raw.startswith(CMD_OW_CREATE):
+            arg = raw[len(CMD_OW_CREATE):].strip()
         parts = (arg or "").strip().split()
         typ = parts[0] if parts else ""
         name = parts[1] if len(parts) > 1 else ""
@@ -36837,7 +36900,7 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_XG_SHOW, "查看玩家外场拍卖")
     async def handle_xg_show(self, event: AstrMessageEvent):
         async for r in self._xg_dispatch(event, "玩家拍卖场",
-                lambda d, i, w, t, r: (True, xg_mod.panel(w, "player", t), {})):
+                lambda d, i, w, t, r: (True, xg_mod.panel(w, "player", t, self._xg_pools), {})):
             yield r
 
     @filter.command(CMD_XG_BID, "玩家外场竞价")
@@ -36849,7 +36912,7 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_XG_HALL, "官方星阁拍品")
     async def handle_xg_hall(self, event: AstrMessageEvent):
         async for r in self._xg_dispatch(event, "星阁拍卖行",
-                lambda d, i, w, t, r: (True, xg_mod.panel(w, "official", t), {})):
+                lambda d, i, w, t, r: (True, xg_mod.panel(w, "official", t, self._xg_pools), {})):
             yield r
 
     @filter.command(CMD_XG_OFFICIAL_BID, "星阁官方外场出价")
@@ -36885,13 +36948,13 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_XG_INNER_SHOW, "查看星阁内场拍卖")
     async def handle_xg_inner_show(self, event: AstrMessageEvent):
         async for r in self._xg_dispatch(event, "星阁内场",
-                lambda d, i, w, t, r: (True, xg_mod.panel(w, "inner", t), {})):
+                lambda d, i, w, t, r: (True, xg_mod.panel(w, "inner", t, self._xg_pools), {})):
             yield r
 
     @filter.command(CMD_XG_INNER_HALL, "星阁内场拍卖行")
     async def handle_xg_inner_hall(self, event: AstrMessageEvent):
         async for r in self._xg_dispatch(event, "星阁内场拍卖行",
-                lambda d, i, w, t, r: (True, xg_mod.panel(w, "inner", t), {})):
+                lambda d, i, w, t, r: (True, xg_mod.panel(w, "inner", t, self._xg_pools), {})):
             yield r
 
     @filter.command(CMD_XG_INNER_BID, "星阁内场出价（源石）", alias={CMD_XG_INNER_BID_ALIAS})
