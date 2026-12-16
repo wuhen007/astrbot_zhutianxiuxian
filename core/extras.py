@@ -441,7 +441,7 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
         text, changed = guard_xianjing(doc, now)
     elif cmd == "#献祭魂与血":
         text, changed = sacrifice(doc)
-    elif cmd == "#更新公告" or cmd == "#公告网页" or cmd == "#更新内容":
+    elif cmd == "#更新公告" or cmd == "#公告网页":
         text = "--- 更新公告 ---\n" + "\n".join(f"· {x}" for x in CHANGELOG)
     elif cmd == "#查看日志":
         text = "--- 更新日志 ---\n" + "\n".join(f"· {x}" for x in CHANGELOG)

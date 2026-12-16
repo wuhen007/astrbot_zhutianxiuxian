@@ -330,7 +330,7 @@ EXTRA_ALIASES = {
     "#职业帮助", "#诸天帮助", "#活动帮助", "#无尽轮回帮助",
     "#灵根帮助", "#查看日志", "#传音给作者",
     "#命格图鉴", "#合成图鉴", "#兑换码图鉴", "#成就图鉴",
-    "#位面天骄图鉴", "#更新公告", "#公告网页", "#更新内容",
+    "#位面天骄图鉴", "#更新公告", "#公告网页",
     "#修仙游玩说明", "#修仙引导", "#开始修仙", "#怎么玩修仙", "#传音状态",
     "#练气境界", "#炼体境界", "#我的练气",
     "#修仙助手", "#打散雷劫",
@@ -24354,7 +24354,7 @@ class ZhutianPlugin(Star):
             return "0,0"
         return position
 
-    def _osw_is_resident(doc: PlayerDoc) -> bool:
+    def _osw_is_resident(self, doc: PlayerDoc) -> bool:
         session = doc.ext.get("other_shore_session")
         plane_state = doc.ext.get("plane")
         return bool(isinstance(session, Mapping) and session.get("active")
@@ -25097,7 +25097,7 @@ class ZhutianPlugin(Star):
             ) or "—",
             "坐标为六边形 (q, r)；在沧澜界内用 #前往 坐标 移动，踏足后 #贡献探索 可建道标。",
         ]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     # ---- 真世界主链（原版 OtherShoreWorld 真世界层） ----
@@ -26507,7 +26507,7 @@ class ZhutianPlugin(Star):
             if expedition_lines:
                 lines.append("营地防线：")
                 lines.extend(expedition_lines)
-            async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+            async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
                 yield r
         doc, err = await self._require_player(event)
         if not err and doc:
@@ -26533,7 +26533,7 @@ class ZhutianPlugin(Star):
             f"当前坐标 {center['q']},{center['r']}（中心星，初始道标锚定）",
             "在沧澜界内可用 #前往 坐标 移动，坐标为六边形 (q, r)。",
         ]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     @filter.command(CMD_OSW_OBSERVE, "观测彼岸星图")
@@ -26554,7 +26554,7 @@ class ZhutianPlugin(Star):
         await self._osw_save(new_state)
         lines = ["--- 沧澜星图观测 ---",
                  f"已观测半径 {range_} 内的沧澜星，可踏足观测到的星辰。"]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     @filter.command(CMD_OSW_GOTO, "前往星辰")
@@ -26703,7 +26703,7 @@ class ZhutianPlugin(Star):
             f"【沧澜界·贡献】已贡献探索度 {amount} 至「{star.get('name')}」，当前贡献 {new_state['states'][star['id']].get('contribution')}。",
             "达成「建立道标」阈值后可 #建立道标，完成后可 #完成大星。",
         ]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     @filter.command(CMD_OSW_ANCHOR, "建立道标")
@@ -26749,7 +26749,7 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(doc.model_dump())
                 await self.db.save_other_shore(new_state)
         lines = [f"【沧澜界·道标】已为「{star.get('name')}」建立道标（需贡献达阈值 {star.get('anchorRequirement')}）。"]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     @filter.command(CMD_OSW_CLEAR, "完成大星")
@@ -26798,7 +26798,7 @@ class ZhutianPlugin(Star):
                                           for k, v in osf.CLEAR_BUNDLE.items()))
                     if st_osf["clears"] == 1:
                         lines.append("【真世界开启】完成首颗大星，可铸【三宝归墟法】等真世界至宝。")
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     # ---- W7-5a：彼岸大道至宝（三层位面 / 四配方 / 24 小时开炉） ----
@@ -26889,7 +26889,7 @@ class ZhutianPlugin(Star):
         lines = [
             f"最近星辰「{best.get('name')}」（{best.get('phase')}），距离中心 {other_shore_world.get_other_shore_hex_distance(center, coord)}。",
         ]
-        async for r in self._smart(event, "\\n".join(lines), "彼岸世界"):
+        async for r in self._smart(event, "\n".join(lines), "彼岸世界"):
             yield r
 
     # ---- 灵界裂缝（凡间限时副本） ----
