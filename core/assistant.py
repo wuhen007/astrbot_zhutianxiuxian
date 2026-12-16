@@ -27,7 +27,7 @@ def advice(doc: PlayerDoc, era_name: str = "天命时代",
     if ri + 1 >= 26 and int(ext.get("potential", 0) or 0) < 4:
         lines.append((88, "🟡 仙道潜力偏低（<4）——每日任务 / 剧情支线可补。"))
     if float(ext.get("shouyuan", 9999) or 9999) < 200:
-        lines.append((85, "🟡 寿元不足 200 年——#服用寿命丹 或 #供奉神石。"))
+        lines.append((85, "🟡 寿元不足 200 年——#使用 寿命丹，或 #供奉神石。"))
 
     # 额外体系
     if ri >= 31 and pi >= 41 and not extra_name:

@@ -250,7 +250,7 @@ def assistant(doc: PlayerDoc, now: float | None = None, daily: Any = None,
         lines.append(f"渡劫冷却：剩约 {left} 分")
         urgent.append("#打散雷劫 花 5000 灵石清冷却，立刻再渡劫")
     if sy <= 100:
-        urgent.append("寿元将尽：优先服【寿命丹】或 #渡劫 延寿")
+        urgent.append("寿元将尽：优先 #使用 寿命丹，或 #渡劫 延寿")
     if r < 5:
         plan = ["#修仙签到 领修为与秘境之匙", "#突破 / #炼体突破 推境界"]
     elif r < 16:
@@ -455,7 +455,7 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
     elif cmd == "#传音状态":
         note = str(doc.ext.get("author_msg") or "")
         text = ("--- 传音状态 ---\n"
-                + (f"最近一次传音：{note}\n（记录于你的存档，作者查看档案可见）" if note
+                + (f"最近一次传音：{note}\n（本地存档保留记录；是否送达以发送回执为准）" if note
                    else "尚无传音记录；#传音给作者 内容 可留言。"))
     elif cmd == "#传音给作者":
         msg = (arg or "").strip()
@@ -463,7 +463,7 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
             text = "格式：#传音给作者 内容"
         else:
             doc.ext["author_msg"] = msg[-200:]
-            text = "留言已记录（存于你的存档 ext.author_msg），作者查看档案可见。"
+            text = "传音内容已记入本地存档，正在通过机器人私聊作者。"
             changed = True
     else:
         text = f"「{cmd}」本移植暂未提供（详见 #帮助）。"

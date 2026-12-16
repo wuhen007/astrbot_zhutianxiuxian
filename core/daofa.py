@@ -1,8 +1,8 @@
 """道法仙术订阅体系（W6-2，对齐原版 XiuxianData.js / AdminSuper.js / UserStart.js）。
 
 shortcut: 原版三体系 extraCultivationLevelSum 用常数 2；原版 6 种令简化为本移植
-道具表实际存在的「遣龙令/遣虎令」；到期用读时惰性判定（无 0 点 cron）；
-开卡道具（日/周/月卡）与自动任务全套未移植。
+道具表实际存在的「遣龙令/遣虎令」；订阅到期用读时惰性判定（无 0 点 cron）；
+订阅卡时长按道具表移植，自动任务仍按首条指令惰性补领。
 """
 from __future__ import annotations
 
@@ -16,6 +16,12 @@ FLAG = 2
 SUBSCRIBE_MS = 30 * 86400 * 1000      # 原版 2592000000 毫秒 = 30 天
 EXTRA_SUM = 2                          # shortcut: getExtraCultivationLevelSum 默认值
 GIFT_ITEMS = ("遣龙令", "遣虎令", "灵品秘境结算卡")
+SUBSCRIPTION_CARD_DAYS = {
+    "道法仙术一日卡": 1,
+    "道法仙术三日卡": 3,
+    "道法仙术周卡": 7,
+    "道法仙术月卡": 30,
+}
 
 
 def expire_if_needed(doc: PlayerDoc, now: float | None = None) -> PlayerDoc:
@@ -48,6 +54,31 @@ def open_for(doc: PlayerDoc, now: float) -> tuple[bool, str]:
     d.ext.setdefault("daofa_days", 0)
     return True, (f"【道法仙术·开通】已为 {d.name or d.uid} 开通道法仙术 30 天"
                   f"（累计剩余 {remaining_days(d, now):.1f} 天）。")
+
+
+def consume_subscription_card(
+    doc: PlayerDoc, item_name: str, now: float
+) -> tuple[bool, str, PlayerDoc]:
+    """Activate/extend the subscription duration provided by a consumable card."""
+    days = SUBSCRIPTION_CARD_DAYS.get(str(item_name or "").strip())
+    if not days:
+        return False, "这不是可消耗的道法仙术卡。", doc
+    d = expire_if_needed(doc.model_copy(deep=True), now)
+    try:
+        current_end = float(d.ext.get("daofaxianshu_endtime", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        current_end = 0.0
+    now_ms = now * 1000
+    base = max(now_ms, current_end) if current_end > now_ms else now_ms
+    end = base + days * 86400 * 1000
+    d.ext["daofaxianshu"] = FLAG
+    d.ext["daofaxianshu_endtime"] = end
+    d.ext.setdefault("daofa_days", 0)
+    remaining = (end - now_ms) / 86400000
+    return True, (
+        f"已消耗「{item_name}」，道法仙术生效 {days} 天；"
+        f"当前累计剩余 {remaining:.1f} 天。"
+    ), d
 
 
 def gift(doc: PlayerDoc, now: float, mult: float = 1.0) -> tuple[bool, str, PlayerDoc, dict[str, int]]:

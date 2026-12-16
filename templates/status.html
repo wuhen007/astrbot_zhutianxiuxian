@@ -49,6 +49,13 @@
       {{ ui.card("暴击", bao if bao else "—") }}
     </div>
 
+    {{ ui.head("已学功法") }}
+    {% if gongfa %}
+      {{ ui.chips(gongfa) }}
+    {% else %}
+      <div class="EMPTY">尚未学习功法。</div>
+    {% endif %}
+
     {{ ui.head("装 备") }}
     {% if equips %}
       {% for e in equips %}{{ ui.line(e.slot, e.name, e.meta, "g", false, e.enh) }}{% endfor %}

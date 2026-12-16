@@ -5,6 +5,12 @@
     "default": [],
     "hint": "可选填写旧式切磋技能的 name/cd/pr/last/msg，以覆盖内置移植设计值；pr 需在 0~1，cd/last 需为非负整数。"
   },
+  "AUTHOR_CONTACT_ID": {
+    "description": "作者收件账号",
+    "type": "string",
+    "default": "",
+    "hint": "填写作者 QQ 号或 QQ 官方机器人的用户 OpenID。消息会通过触发指令的同一机器人平台私聊发送；留空时传音不会发送。"
+  },
   "ACCESS_CONTROL": {
     "description": "访问控制",
     "type": "object",

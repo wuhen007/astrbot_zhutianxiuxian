@@ -52,6 +52,8 @@ from .core import source_duel as source_duel_mod
 from .core import plane_encounters as plane_enc_mod
 from .core import dark_revolt_schedule as dark_schedule_mod
 from .core import forbidden_event as fe_mod
+from .core import meditate_heal as meditate_heal_mod
+from .core.command_args import command_tail, named_arguments
 
 PLUGIN_DIR = Path(__file__).parent
 PLUGIN_NAME = "astrbot_zhutianxiuxian"
@@ -222,12 +224,12 @@ class _TDBMissingTicket(Exception):
 
 
 @asynccontextmanager
-async def _db_transaction_if_needed(db: DataBase):
+async def _db_transaction_if_needed(db: DataBase, *, immediate: bool = False):
     """Join the current task's transaction or create a new transaction boundary."""
     if db._db_owner is asyncio.current_task():
         yield
     else:
-        async with db.transaction():
+        async with db.transaction(immediate=immediate):
             yield
 
 
@@ -333,7 +335,7 @@ EXTRA_ALIASES = {
     "#位面天骄图鉴", "#更新公告", "#公告网页",
     "#修仙游玩说明", "#修仙引导", "#开始修仙", "#怎么玩修仙", "#传音状态",
     "#练气境界", "#炼体境界", "#我的练气",
-    "#修仙助手", "#打散雷劫",
+    "#打散雷劫",
     "#灵市帮助", "#副本掉落", "#去", "#探索仙府",
     "#禁地", "#仙境", "#下界八域", "#九天十地",
     "#镇守仙境", "#献祭魂与血",
@@ -1223,6 +1225,7 @@ CMD_AT_ON = "#开启自动任务"
 CMD_AT_OFF = "#关闭自动任务"
 CMD_AT_STATUS = "#自动任务状态"
 CMD_AT_RECORD = "#签到记录"
+CMD_DAOFA_CARD_USE = "#消耗道法仙术一日卡"
 CMD_REDEEM_LIST = "#兑换码图鉴"
 CMD_REDEEM = "#兑换码兑换"
 CMD_EG_ZHUANG = "#打桩"
@@ -2054,6 +2057,7 @@ class ZhutianPlugin(Star):
         self._world_action_task = asyncio.create_task(self._world_action_loop())
         self._mojie_task = asyncio.create_task(self._mojie_tick_loop())
         self._world_boss_task = asyncio.create_task(self._world_boss_loop())
+        self._meditate_heal_task = asyncio.create_task(self._meditate_heal_loop())
         await self._recover_world_action_deadlines()
         self._other_shore_task = asyncio.create_task(self._other_shore_loop())
         await self._recover_mijing_guardian_attempts()
@@ -2287,6 +2291,13 @@ class ZhutianPlugin(Star):
         if task:
             task.cancel()
             await task
+        task = getattr(self, '_meditate_heal_task', None)
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         task = getattr(self, '_other_shore_task', None)
         if task:
             task.cancel()
@@ -2348,15 +2359,62 @@ class ZhutianPlugin(Star):
         except Exception as exc:
             logger.warning(f"[zhutian] 群推送发送失败 {platform_id}/{group_id} ({category}): {exc}")
 
-    async def _push_to_user(self, platform_id: str, user_id: str, text: str) -> None:
+    async def _push_to_user(self, platform_id: str, user_id: str, text: str) -> bool:
         if not platform_id or not user_id or (not text):
-            return
+            return False
         from astrbot.api.event import MessageChain
         from astrbot.api.message_components import Plain
         try:
-            await self.context.send_message(f'{platform_id}:FriendMessage:{user_id}', MessageChain(chain=[Plain(text)]))
+            result = await self.context.send_message(
+                f'{platform_id}:FriendMessage:{user_id}',
+                MessageChain(chain=[Plain(text)]),
+            )
+            return result is not False
         except Exception as exc:
             logger.warning(f'[zhutian] 私聊延迟结算发送失败 {platform_id}/{user_id}: {exc}')
+            return False
+
+    async def _notify_meditate_heal(self, session: Mapping[str, Any], text: str) -> bool:
+        platform_id = str(session.get("platform_id") or "")
+        group_id = str(session.get("group_id") or "")
+        user_id = str(session.get("user_id") or "")
+        if not platform_id or not text:
+            return False
+        if group_id:
+            categories = await self.db.qq_group_categories(platform_id, group_id) or []
+            if "game" not in categories:
+                return False
+            can_push = await self._qq_group_can_push(platform_id, group_id)
+            if can_push is False:
+                return False
+            from astrbot.api.event import MessageChain
+            from astrbot.api.message_components import Plain
+            try:
+                self._remember_qq_group_scene(platform_id, group_id)
+                result = await self.context.send_message(
+                    f"{platform_id}:GroupMessage:{group_id}",
+                    MessageChain(chain=[Plain(text)]),
+                )
+                return result is not False
+            except Exception as exc:
+                logger.warning(f"[zhutian] 打坐疗伤群通知发送失败 {platform_id}/{group_id}: {exc}")
+                return False
+        return await self._push_to_user(platform_id, user_id, text)
+
+    async def _interrupt_meditate_heal(self, uid: str, now: float) -> str:
+        """Settle completed healing intervals and clear a meditation session atomically."""
+        async with _db_transaction_if_needed(self.db, immediate=True):
+            raw = await self.db.get_player(uid)
+            if not raw:
+                return ""
+            doc = PlayerDoc(**raw)
+            if not meditate_heal_mod.session_of(doc):
+                return ""
+            changed, message, _ended = meditate_heal_mod.settle(
+                doc, now, *self._hp_pair(doc), interrupt=True)
+            if changed:
+                await self.db.save_player(doc.model_dump())
+            return message
 
     async def _notify_addiction_result(self, rec: Mapping[str, Any], text: str) -> bool:
         """Send an automatic Secret Place settlement to the session that started it."""
@@ -3514,6 +3572,19 @@ class ZhutianPlugin(Star):
         doc = await self._find_player(event)
         if not doc:
             return None, f"道友尚未踏入仙途，请发送「{CMD_START}」。"
+        command = (event.get_message_str() or "").strip().split(maxsplit=1)
+        if command and command[0] != CMD_MEDITATE_HEAL:
+            interruption = await self._interrupt_meditate_heal(uid, now)
+            if interruption:
+                try:
+                    from astrbot.api.event import MessageChain
+                    from astrbot.api.message_components import Plain
+                    await event.send(MessageChain(chain=[Plain(interruption)]))
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 打坐疗伤中断提示发送失败 {uid}: {exc}")
+            # 中断结算已独立提交；即使提示发送失败，也必须使用结算后的档案，
+            # 避免后续命令继续保存旧状态并恢复疗伤会话或覆盖回血结果。
+            doc = await self._find_player(event) or doc
         if doc.ext.get("banned"):
             # W8-F1 天牢：限时封禁到期自动赦免（#封禁修仙 无 jail_until，仍是永久封禁）
             try:
@@ -4042,6 +4113,67 @@ class ZhutianPlugin(Star):
         except asyncio.CancelledError:
             pass
 
+    async def _meditate_heal_loop(self) -> None:
+        """Settle elapsed 10-minute healing intervals for persistent meditation sessions."""
+        try:
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    now = time.time()
+                    candidates = []
+                    for row in await self.db.all_players():
+                        try:
+                            if meditate_heal_mod.session_of(PlayerDoc(**row)):
+                                candidates.append(str(row.get("uid") or ""))
+                        except Exception as exc:
+                            logger.warning(f"[zhutian] 打坐疗伤玩家状态读取失败：{exc}")
+                    for uid in candidates:
+                        message = ""
+                        session: dict[str, Any] | None = None
+                        async with self._pl_lock(uid):
+                            raw = await self.db.get_player(uid)
+                            if not raw:
+                                continue
+                            doc = PlayerDoc(**raw)
+                            session = meditate_heal_mod.session_of(doc)
+                            if not session:
+                                continue
+                            changed, message, _ended = meditate_heal_mod.settle(
+                                doc, now, *self._hp_pair(doc), interrupt=False)
+                            if not changed:
+                                continue
+                            async with self.db.transaction():
+                                await self.db.save_player(doc.model_dump())
+                        if message and session:
+                            await self._notify_meditate_heal(session, message)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 打坐疗伤周期扫描失败：{exc}")
+        except asyncio.CancelledError:
+            pass
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def interrupt_meditate_heal(self, event: AstrMessageEvent):
+        """Any other game command settles completed periods and interrupts meditation."""
+        raw_message = (event.get_message_str() or "").strip()
+        if (not self._allowed(event) or not raw_message.startswith("#")
+                or raw_message.split(maxsplit=1)[0] == CMD_MEDITATE_HEAL):
+            return
+        uid = str(event.get_sender_id() or "")
+        if not uid:
+            return
+        message = ""
+        async with self._pl_lock(uid):
+            message = await self._interrupt_meditate_heal(uid, time.time())
+        if message:
+            try:
+                from astrbot.api.event import MessageChain
+                from astrbot.api.message_components import Plain
+                await event.send(MessageChain(chain=[Plain(message)]))
+            except Exception as exc:
+                logger.warning(f"[zhutian] 打坐疗伤中断提示发送失败 {uid}: {exc}")
+
     async def _mojie_tick_loop(self) -> None:
         try:
             while True:
@@ -4166,6 +4298,17 @@ class ZhutianPlugin(Star):
             legacy_source = {}
         declaration = str(doc.ext.get("declaration", legacy_source.get("宣言", "")) or "")
         gender = profile_mod.gender_label(doc.ext.get("sex", legacy_source.get("sex", 0)))
+        raw_gongfa = doc.ext.get("gongfa")
+        gongfa_source = (sorted(raw_gongfa, key=lambda value: str(value))
+                         if isinstance(raw_gongfa, set)
+                         else raw_gongfa if isinstance(raw_gongfa, (list, tuple)) else ())
+        learned_gongfa = []
+        seen_gongfa = set()
+        for raw_name in gongfa_source:
+            name = str(raw_name or "").strip()
+            if name and name not in seen_gongfa:
+                learned_gongfa.append(name)
+                seen_gongfa.add(name)
         data = {
             "name": doc.name or "无名道友",
             "gender": gender,
@@ -4184,6 +4327,7 @@ class ZhutianPlugin(Star):
             "bao": f"{st.bao:.0%}" if st.bao else "",
             "set_lines": list(st.set_lines),
             "equips": equips,
+            "gongfa": learned_gongfa,
             "footer": "状态面板",
         }
         lg = doc.ext.get("linggen")
@@ -4205,6 +4349,7 @@ class ZhutianPlugin(Star):
         ]
         if data["linggen"]:
             lines.append(f"灵根：{data['linggen']}")
+        lines.append("已学功法：" + ("、".join(learned_gongfa) if learned_gongfa else "尚未学习"))
         if equips:
             lines.append("装备：" + "、".join(f"[{e['slot']}]{e['name']}{e['enh']}" for e in equips))
         state_note = ""
@@ -5014,12 +5159,12 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result(f"已丢弃「{item_name}」×{quantity}。本次丢弃无灵石返还。")
 
-    @filter.command(CMD_SHOP, "坊市货架")
+    @filter.command(CMD_SHOP, "坊市货架", alias={"#坊市"})
     async def handle_shop(self, event: AstrMessageEvent, page: str = "1"):
         if not self._allowed(event):
             return
         markup = float(self._val("SHOP_BUY_MARKUP", 1.2))
-        page_items, pages, cur = items.shop_page(self.shop_stock, int(page or 1), 10, markup)
+        page_items, pages, cur = items.shop_page(self.shop_stock, int(page or 1), 45, markup)
         if self.render_on and page_items:
             shop_data = {
                 "title": "坊市", "sub": "商品列表", "footer": "诸天修仙",
@@ -9113,8 +9258,9 @@ class ZhutianPlugin(Star):
         """W6-3：补齐 help.json 里有指令无玩法的条目（帮助页/图鉴/境界/天骄/副本）。"""
         if not self._allowed(event):
             return
-        raw = (event.get_message_str() or "").strip()
+        raw = self._msg_of(event).strip()
         cmd = raw.split()[0] if raw else CMD_EXTRA_MAIN
+        arg = command_tail(raw, (cmd,), arg)
         if cmd == "#职业帮助":
             match = re.match(r"^#职业帮助(?:\s+(.*))?$", self._msg_of(event).strip())
             target = (match.group(1) if match else "") or ""
@@ -9151,6 +9297,21 @@ class ZhutianPlugin(Star):
                 await self.db.save_player(doc.model_dump())
                 if items:
                     await self.db.add_items(doc.uid, items)
+        if cmd == "#传音给作者" and changed:
+            author_id = str(self.config.get("AUTHOR_CONTACT_ID", "") or "").strip()
+            if not author_id:
+                text = "传音已记录，但作者收件账号尚未配置，当前没有发送。"
+            else:
+                platform_id = str(event.get_platform_id() or "")
+                group_id = str(event.get_group_id() or "")
+                sender_name = str(doc.name or "无名道友")
+                body = (arg or "").strip()[-200:]
+                payload = f"【玩家传音】{sender_name}（{doc.uid}）\n{body}"
+                if group_id:
+                    payload += f"\n来源群聊：{group_id}"
+                sent = await self._push_to_user(platform_id, author_id, payload)
+                text = ("已通过机器人私聊发送给作者。" if sent
+                        else "传音发送失败：机器人无法向作者账号发送私聊，请检查 QQ 号/OpenID 和机器人平台。")
         # 长帮助页走 Playwright 出图（与 #修仙帮助 主页一致），短文本回退原文
         async for r in self._smart(event, text, cmd.lstrip("#") or "帮助"):
             yield r
@@ -9474,10 +9635,10 @@ class ZhutianPlugin(Star):
                 return
 
             hp_cur, hp_max = self._hp_pair(doc)
-            busy = str(doc.state or "") != "空闲"
+            # 世界锁已串行化妖王战斗；玩家通用活动状态不代表正在与妖王交战。
             allowed, reason = boss.original_world_entry_allowed(
                 int(doc.realm_index) + 1, hp_cur, hp_max, int(b["health"]),
-                int(b["health_max"]), active=bool(b["alive"]), busy=busy)
+                int(b["health_max"]), active=bool(b["alive"]))
             if not allowed:
                 yield event.plain_result(reason)
                 return
@@ -27360,23 +27521,27 @@ class ZhutianPlugin(Star):
         if hp_cur >= hp_max:
             yield event.plain_result("气血正满，无需打坐疗伤。")
             return
-        now = time.time()
-        cooldown = 5 * 60
-        last_at = float(doc.ext.get("meditate_heal_last_at", 0) or 0)
-        remaining = cooldown - max(0.0, now - last_at)
-        if remaining > 0:
-            minutes = max(1, math.ceil(remaining / 60))
-            yield event.plain_result(f"打坐调息尚未完成，请再静候 {minutes} 分钟后恢复一次。")
+        session = meditate_heal_mod.session_of(doc)
+        if session:
+            settled_at = float(session.get("settled_at", session.get("started_at", time.time())) or time.time())
+            remaining = max(0, meditate_heal_mod.INTERVAL_SECONDS - int(time.time() - settled_at))
+            yield event.plain_result(
+                f"正在持续打坐疗伤；下次恢复还需 {math.ceil(remaining / 60)} 分钟。"
+                "发送其他指令会先结算已完成周期，再中断打坐。"
+            )
             return
-        amount = max(1, math.ceil(hp_max * 0.02))
-        restored = min(hp_max - hp_cur, amount)
-        d = doc.model_copy(deep=True)
-        d.ext["hp"] = hp_cur + restored
-        d.ext["meditate_heal_last_at"] = now
-        await self.db.save_player(d.model_dump())
+        now = time.time()
+        ok, message = meditate_heal_mod.start(
+            doc, now, str(event.get_platform_id() or ""),
+            str(event.get_sender_id() or ""), str(event.get_group_id() or ""),
+        )
+        if not ok:
+            yield event.plain_result(message)
+            return
+        async with self.db.transaction():
+            await self.db.save_player(doc.model_dump())
         yield event.plain_result(
-            f"静坐调息，气血缓缓恢复 {restored:,} 点（{hp_cur + restored:,} / {hp_max:,}）。"
-            f"每 5 分钟可恢复一次，发送「{CMD_MEDITATE_HEAL}」继续疗伤。"
+            message + f"当前气血 {hp_cur:,}/{hp_max:,}；每 10 分钟恢复上限气血的 4%。"
         )
 
     # ---- 秘境 ----
@@ -28631,7 +28796,8 @@ class ZhutianPlugin(Star):
     def _learner_aptitude(self, doc: PlayerDoc) -> str:
         return ac_mod.aptitude_of(doc)
 
-    @filter.command(CMD_TEACH_GONGFA, "传授功法@玩家（带功法名单传，不带传全部可授）")
+    @filter.command(CMD_TEACH_GONGFA, "传授功法@玩家（带功法名单传，不带传全部可授）",
+                    alias={"#传授全部功法"})
     @_serialized_player_command
     async def handle_teach_gongfa(self, event: AstrMessageEvent, arg: str = ""):
         """原版 teachGongfa/teachAllGongfa：老师授学，学员扣潜力+灵石、判定领悟。"""
@@ -28673,7 +28839,11 @@ class ZhutianPlugin(Star):
         learner_known = {str(x) for x in (learner.ext.get("gongfa") or [])}
         known = set(learned) & learner_known
         teachable = [g for g in learned if g not in learner_known]
-        arg_names = [a for a in re.split(r"[\s,，、]+", (arg or "").strip()) if a and not a.startswith("@")]
+        # 从原消息取完整命令尾部；AstrBot 的默认 str 参数可能只带首个 token。
+        # @ 目标由 _at_target 单独解析，过滤各平台常见的文本/组件标记后再识别功法名。
+        arg_names = named_arguments(
+            self._msg_of(event), (CMD_TEACH_GONGFA, "#传授全部功法"), arg,
+            known_names=learned)
         want = [n for n in arg_names if n in learned] if arg_names else teachable
         if not want:
             yield event.plain_result("对方已会你所会的全部功法，或指定的功法你未掌握。")
@@ -30208,7 +30378,7 @@ class ZhutianPlugin(Star):
         "宝石图鉴": "item/宝石",
     }
     SHOP_STYLE_CATALOGS = frozenset({
-        "丹药楼", "装备楼", "功法楼", "道具楼", "锻造材料楼",
+        "丹药楼", "装备楼", "功法楼", "道具楼", "仙宠楼", "锻造材料楼",
     })
     SHOP_STYLE_CATALOG_PAGE_SIZE = 45
 
@@ -36092,6 +36262,57 @@ class ZhutianPlugin(Star):
 
     # ------------------------------------------------ W21-F1/F2：自动化 + 彩蛋
 
+    @filter.command(
+        CMD_DAOFA_CARD_USE,
+        "消耗道法仙术卡并开通对应时长",
+        alias={"#消耗道法仙术三日卡", "#消耗道法仙术周卡", "#消耗道法仙术月卡"},
+    )
+    @_serialized_player_command
+    async def handle_daofa_subscription_card(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        raw_message = (event.get_message_str() or "").strip()
+        card_commands = {
+            "#消耗道法仙术一日卡": "道法仙术一日卡",
+            "#消耗道法仙术三日卡": "道法仙术三日卡",
+            "#消耗道法仙术周卡": "道法仙术周卡",
+            "#消耗道法仙术月卡": "道法仙术月卡",
+        }
+        item_name = next(
+            (name for command, name in card_commands.items()
+             if raw_message.split(maxsplit=1)[0] == command),
+            "",
+        )
+        if not item_name:
+            yield event.plain_result("请指定要消耗的道法仙术卡。")
+            return
+
+        result_text = ""
+        async with self.db.transaction(immediate=True):
+            latest = await self.db.get_player(doc.uid)
+            if not latest:
+                result_text = f"道友尚未踏入仙途，请发送「{CMD_START}」。"
+            else:
+                fresh = PlayerDoc(**latest)
+                inventory = await self.db.get_inventory(fresh.uid)
+                if int(inventory.get(item_name, 0) or 0) < 1:
+                    result_text = f"纳戒中没有「{item_name}」，未消耗道具。"
+                else:
+                    ok, message, updated = daofa.consume_subscription_card(
+                        fresh, item_name, time.time())
+                    if not ok:
+                        result_text = message
+                    elif not await self.db.remove_item(fresh.uid, item_name, 1):
+                        result_text = "卡片数量已变化，本次没有开通；请重新查看纳戒。"
+                    else:
+                        await self.db.save_player(updated.model_dump())
+                        result_text = message
+        yield event.plain_result(result_text)
+
     @filter.command(CMD_AT_ON, "开启自动任务（道法仙术专享）")
     async def handle_at_on(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -37123,6 +37344,41 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_XT_CATALOG, "23 件先天至宝图鉴 / 单件详情（别名 #先天至宝图鉴）", alias={CMD_XT_CATALOG_ALIAS})
     async def handle_xt_catalog(self, event: AstrMessageEvent, arg: str = ""):
         name = self._xt_clean(arg)
+        if not name:
+            if not self._allowed(event):
+                return
+            _doc, err = await self._require_player(event)
+            if err:
+                yield event.plain_result(err)
+                return
+
+            rows = []
+            for treasure_name, info in xt_mod.CATALOG.items():
+                authorities = info.get("auth") or ()
+                authority_text = "、".join(authorities) if authorities else "无主动权柄"
+                rows.append({
+                    "title": treasure_name,
+                    "desc": (
+                        f"{info.get('title') or '先天至宝'}｜被动：{info.get('passive') or '无'}"
+                        f"｜权柄：{authority_text}"
+                    ),
+                })
+
+            if self.render_on:
+                png = await render.render_panel("catalog", {
+                    "title": "诸天修仙 · 先天至宝图鉴",
+                    "groups": [{
+                        "group": f"先天至宝｜共 {len(rows)} 件｜一人同时只可执掌 1 件",
+                        "list": rows,
+                    }],
+                    "footer": "详情：#至宝图鉴 名称｜获取：#至宝择主 名称｜规则：#至宝规则",
+                }, self.panel_dir)
+                if png:
+                    yield event.image_result(str(png))
+                    return
+            yield event.plain_result(xt_mod.catalog())
+            return
+
         async for r in self._xt_text(event, "先天至宝图鉴",
                                      lambda d, w, t: xt_mod.catalog(name)):
             yield r
@@ -41146,9 +41402,19 @@ class ZhutianPlugin(Star):
             _uk_btn("tjge.wheel", "🎡 创造命运仙轮×1", a1="1", uid=uid),
             _uk_btn("tjfl.view", "🏯 天机符楼", uid="", style="secondary"),
         ], fallback="#天机阁兑换 天机符楼邀请函 / #创造命运仙轮*1 / #天机符楼", timeout=600)
-        # W35：长商品表出图，按钮气泡跟随（交互事件自动降级文本）
-        async for r in self._smart(event, tjge_mod.list_text(), "天机阁"):
-            yield r
+        # 商品目录用网格卡片；组件按钮继续单独展示操作入口。
+        rows = tjge_mod.ge_catalog_data()
+        png = await render.render_panel("shop", {
+            "title": "天机阁", "shop_heading": "天机阁 · 代币商店",
+            "banner_subtitle": f"共 {len(rows)} 件｜仙兽玉 / 命运仙轮",
+            "rows": rows,
+            "hint_text": "兑换：#天机阁兑换 物品*数量｜制作：#创造命运仙轮*N",
+        }, self.panel_dir) if self.render_on else None
+        if png:
+            yield event.image_result(str(png))
+        else:
+            async for r in self._smart(event, tjge_mod.list_text(), "天机阁"):
+                yield r
         yield self._kb_next(event, "【天机阁·操作】", row, "兑换：#天机阁兑换 物品*数量")
 
     @filter.command(CMD_TJGE_EXCHANGE, "天机阁兑换 物品*数量")
@@ -41220,9 +41486,19 @@ class ZhutianPlugin(Star):
             _uk_btn("tjge.buy", "🎫 兑换符楼邀请函", a1="天机符楼邀请函",
                     uid=uid, style="primary"),
         ], fallback="#天机阁 / #天机阁兑换 天机符楼邀请函", timeout=600)
-        # W35：商品表出图，按钮气泡跟随
-        async for r in self._smart(event, text, "天机符楼"):
-            yield r
+        # 商品目录使用与其他楼一致的网格卡片。
+        rows = tjge_mod.fulou_catalog_data(world)
+        png = await render.render_panel("shop", {
+            "title": "天机符楼", "shop_heading": "天机符楼 · 限购商店",
+            "banner_subtitle": f"共 {len(rows)} 件｜持邀请函进入",
+            "rows": rows,
+            "hint_text": "全服每日限购｜兑换：#天机符楼兑换 物品*数量",
+        }, self.panel_dir) if self.render_on else None
+        if png:
+            yield event.image_result(str(png))
+        else:
+            async for r in self._smart(event, text, "天机符楼"):
+                yield r
         yield self._kb_next(event, "【天机符楼·操作】", row, "兑换：#天机符楼兑换 物品*数量")
 
     @filter.command(CMD_TJFL_EXCHANGE, "天机符楼兑换 物品*数量")

@@ -95,6 +95,24 @@ def list_text() -> str:
     return "\n".join(lines)
 
 
+def ge_catalog_data() -> list[dict[str, str]]:
+    """Grid-card rows for the full token shop catalog."""
+    rows = []
+    for item in ge_list():
+        price = int(item.get("出售价", 0) or 0)
+        tokens = [str(item.get("daibi") or "仙兽玉")]
+        second = str(item.get("daibi2") or "")
+        if second and second not in tokens:
+            tokens.append(second)
+        rows.append({
+            "name": str(item.get("name") or "未知商品"),
+            "cls": str(item.get("class") or "物品"),
+            "typ": str(item.get("type") or ""),
+            "price_label": " / ".join(f"{token} ×{price:,}" for token in tokens),
+        })
+    return rows
+
+
 def fulou_text(world: Mapping) -> str:
     rows = fulou_list()
     if not rows:
@@ -111,6 +129,28 @@ def fulou_text(world: Mapping) -> str:
                      f"｜{daibi} {price:,}{tail}")
     lines += ["", "兑换：#天机符楼兑换 物品*数量"]
     return "\n".join(lines)
+
+
+def fulou_catalog_data(world: Mapping) -> list[dict[str, str]]:
+    """Grid-card rows for the invitation-gated talisman shop."""
+    bought = _bought_today(world)
+    rows = []
+    for item in fulou_list():
+        name = str(item.get("name") or "未知商品")
+        limit = int(item.get("每日限购", 0) or 0)
+        used = int(bought.get(name, 0) or 0)
+        daibi = str(item.get("daibi") or "")
+        price = _price(item)
+        label = f"{daibi} ×{price:,}"
+        if limit:
+            label += f"｜今日余 {max(0, limit - used)}/{limit}"
+        rows.append({
+            "name": name,
+            "cls": str(item.get("class") or "物品"),
+            "typ": str(item.get("type") or ""),
+            "price_label": label,
+        })
+    return rows
 
 
 def _today_key(now: float | None = None) -> str:
