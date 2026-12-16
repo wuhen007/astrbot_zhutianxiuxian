@@ -27,6 +27,10 @@ shortcut：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import re
 import time
@@ -448,15 +452,15 @@ def quench(doc: Any, part: str, mat: str, count: int, inv: Mapping[str, int],
         d["spirit"]["mood"] = min(MOOD_MAX, max(0, int(d["spirit"]["mood"] or 0) + mood))
         omen_lines.append(o[4])
     if used == 0:
-        return _no(f"淬炼值已达【{level_name(part, lv)}】上限 {cap:,}，先 #升华本命{_ascend_cmd(part)}。")
+        return _no(f"淬炼值已达【{level_name(part, lv)}】上限 {_format_game_number(cap)}，先 #升华本命{_ascend_cmd(part)}。")
     commit(doc, st, part, d)
     nxt = caps[lv] if lv < len(caps) else cap
     from collections import Counter
     summary = "、".join(f"{k}×{v}" for k, v in Counter(omen_lines).items())
     return _ok(f"【淬炼·{level_name(part, lv)}】投入「{mat}」×{used}\n"
                f"异象：{summary}\n"
-               f"淬炼值 +{gained:,}（{d['quench']:,}/{nxt:,}）｜"
-               f"三维提升至 {int(d['atk']):,}/{int(d['def']):,}/{int(d['hp']):,}\n"
+               f"淬炼值 +{_format_game_number(gained)}（{_format_game_number(d['quench'])}/{_format_game_number(nxt)}）｜"
+               f"三维提升至 {_format_game_number(int(d['atk']))}/{_format_game_number(int(d['def']))}/{_format_game_number(int(d['hp']))}\n"
                f"（数值按原版 ÷1000 折算进实际战力）",
                {mat: -used})
 
@@ -475,7 +479,7 @@ def ascend(doc: Any, part: str) -> tuple[bool, str, dict[str, int]]:
         return _no(f"本命{part}已臻【{lvls[-1]}】，道器圆满。")
     cap = caps[lv]
     if int(d["quench"] or 0) < cap:
-        return _no(f"淬炼值不足：{int(d['quench'] or 0):,}/{cap:,}，继续 #淬炼{_quench_cmd(part)}。")
+        return _no(f"淬炼值不足：{_format_game_number(int(d['quench'] or 0))}/{_format_game_number(cap)}，继续 #淬炼{_quench_cmd(part)}。")
     nxt = lvls[lv + 1]
     if nxt in FINAL_GATE[part] and not complete(d):
         return _no(f"❌ 终境升华条件不足：【{nxt}】需三魂 {CORE_CAP}/{CORE_CAP}、"
@@ -490,8 +494,8 @@ def ascend(doc: Any, part: str) -> tuple[bool, str, dict[str, int]]:
     d["ult_success"] = 0
     commit(doc, st, part, d)
     return _ok(f"🎉 【升华成功】{old} → {nxt}\n"
-               f"三维 ×1.35｜耐久上限 {d['dura_max']:,}（已回满）｜"
-               f"下一档淬炼需求 {caps[lv + 1]:,}｜终极强化计数已重置")
+               f"三维 ×1.35｜耐久上限 {_format_game_number(d['dura_max'])}（已回满）｜"
+               f"下一档淬炼需求 {_format_game_number(caps[lv + 1])}｜终极强化计数已重置")
 
 
 # ── 5. 六类镶嵌（BM:1501-1564 / 997-1055）──────────────────────────────────
@@ -675,7 +679,7 @@ def set_gender(doc: Any, part: str, gender: str) -> tuple[bool, str, dict[str, i
     _add_law(d, law)
     _refresh_talent(d)
     commit(doc, st, part, d)
-    return _ok(f"性别设定为【{gender}】｜觉醒加成：攻 {atk:,} / 防 {dfn:,} / 血 {hp:,}"
+    return _ok(f"性别设定为【{gender}】｜觉醒加成：攻 {_format_game_number(atk)} / 防 {_format_game_number(dfn)} / 血 {_format_game_number(hp)}"
                f"（÷1000 折算入战力）\n"
                f"天赋：【{sp['talent'] or '未醒'}】｜现在可 #{SPIRIT[part]}状态 / #磨合{SPIRIT[part]}")
 
@@ -698,7 +702,7 @@ def spirit_status(doc: Any, part: str) -> str:
              f"魂魄：三魂 {len(d['core'])}/{CORE_CAP}（{'、'.join(d['core']) or '空'}）",
              f"　　　七魄 {len(d['aux'])}/{AUX_CAP}（{'、'.join(d['aux']) or '空'}）",
              f"天赋：{sp['talent'] or '未醒'}｜魂魄特性：{'魂魄圆满' if complete(d) else '未满'}",
-             f"觉醒加成：攻 {int(sp['atk']):,} / 防 {int(sp['def']):,} / 血 {int(sp['hp']):,}"]
+             f"觉醒加成：攻 {_format_game_number(int(sp['atk']))} / 防 {_format_game_number(int(sp['def']))} / 血 {_format_game_number(int(sp['hp']))}"]
     return "\n".join(lines)
 
 
@@ -770,7 +774,7 @@ def resonance(doc: Any, part: str, now: float | None = None) -> tuple[bool, str,
     commit(doc, st, part, d)
     return _ok(f"【{'剑' if part == '武器' else '护' if part == '护具' else '宝'}境共鸣成功】\n"
                f"魂魄共鸣 ×{sm:.2f}｜契合共鸣 ×{fit:.2f}｜天赋「{tname or '无'}」\n"
-               f"临时三维 +{bonus['atk']:,}/{bonus['def']:,}/{bonus['hp']:,}（1 小时内进战斗乘区）")
+               f"临时三维 +{_format_game_number(bonus['atk'])}/{_format_game_number(bonus['def'])}/{_format_game_number(bonus['hp'])}（1 小时内进战斗乘区）")
 
 
 def sheath(doc: Any, on: bool) -> tuple[bool, str, dict[str, int]]:
@@ -859,7 +863,7 @@ def spirit_battle(doc: Any, part: str, rng: random.Random) -> tuple[bool, str, d
         b = ours * 0.12 * (0.8 + rng.random() * 0.4)
         hp_b -= a
         hp_a -= b
-        log.append(f"第{turn}回合：{sp['name']} 斩 {a:,.0f}｜受 {b:,.0f}")
+        log.append(f"第{turn}回合：{sp['name']} 斩 {_format_game_number(a, precision=0)}｜受 {_format_game_number(b, precision=0)}")
         if hp_b <= 0:
             break
     win = hp_b <= 0 and hp_a > 0
@@ -946,7 +950,7 @@ def panel(doc: Any, now: float | None = None) -> str:
     st = state_of(doc)
     a, f, h, bao = bonus(doc)
     lines = ["≡≡≡ 本命法宝 ≡≡≡",
-             f"实际加成（÷1000 折算）：攻 {int(a):,} · 防 {int(f):,} · 血 {int(h):,} · 暴击 +{bao:.1%}"]
+             f"实际加成（÷1000 折算）：攻 {_format_game_number(int(a))} · 防 {_format_game_number(int(f))} · 血 {_format_game_number(int(h))} · 暴击 +{bao:.1%}"]
     for part in PARTS:
         d = st[part]
         if not int(d["refined"] or 0):
@@ -958,11 +962,11 @@ def panel(doc: Any, now: float | None = None) -> str:
         left = max(0, float(d["resonance_until"] or 0) - now)
         lines.append(
             f"【{part}·{level_name(part, lv)}】三魂 {len(d['core'])}/{CORE_CAP} "
-            f"七魄 {len(d['aux'])}/{AUX_CAP}｜淬炼 {int(d['quench'] or 0):,}/{cap:,}｜"
-            f"耐久 {int(d['durability'] or 0):,}/{int(d['dura_max'] or 0):,}")
+            f"七魄 {len(d['aux'])}/{AUX_CAP}｜淬炼 {_format_game_number(int(d['quench'] or 0))}/{_format_game_number(cap)}｜"
+            f"耐久 {_format_game_number(int(d['durability'] or 0))}/{_format_game_number(int(d['dura_max'] or 0))}")
         reso_txt = ("剩 %d 分钟" % (left / 60)) if left > 0 else "未激活"
-        lines.append(f"　三维 {int(d['atk']):,}/{int(d['def']):,}/{int(d['hp']):,}｜"
-                     f"法则 {int(d['law'] or 0):,}｜暴击 +{float(d['bao'] or 0):.1%}｜"
+        lines.append(f"　三维 {_format_game_number(int(d['atk']))}/{_format_game_number(int(d['def']))}/{_format_game_number(int(d['hp']))}｜"
+                     f"法则 {_format_game_number(int(d['law'] or 0))}｜暴击 +{float(d['bao'] or 0):.1%}｜"
                      f"共鸣 {reso_txt}")
         sp = d["spirit"]
         if sp.get("name"):

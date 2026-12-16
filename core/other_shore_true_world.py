@@ -21,6 +21,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import hashlib
 import time
 from collections.abc import Mapping
@@ -286,7 +290,7 @@ def explore(doc: Any, now: float, rng: Any) -> tuple[bool, str]:
                    "sector": f"{q},{r}", "at": float(now)}
     save(doc, st)
     lines.append(f"【遭遇】{tier['name']}（{tier['realm']}）自扇区深处逼近！")
-    lines.append(f"血量 {tier['hp']:,}｜攻 {tier['atk']:,}｜防 {tier['def']:,}")
+    lines.append(f"血量 {_format_game_number(tier['hp'])}｜攻 {_format_game_number(tier['atk'])}｜防 {_format_game_number(tier['def'])}")
     lines.append("#迎战真世界敌群 展开决战。")
     return True, "\n".join(lines)
 
@@ -370,7 +374,7 @@ def panel(doc: Any, now: float) -> str:
              f"待领战果：{len(st.get('pending') or [])} 份"]
     if enemy:
         tier = TIER_BY_ID[str(enemy["tier"])]
-        lines.append(f"当前敌群：{tier['name']}｜{int(enemy['hp']):,}/{int(enemy['max']):,}")
+        lines.append(f"当前敌群：{tier['name']}｜{_format_game_number(int(enemy['hp']))}/{_format_game_number(int(enemy['max']))}")
     lines.append("动作：#观测真世界 q,r｜#前往真世界 q,r｜#探索真世界｜#迎战真世界敌群｜"
                  "#领取真世界战果｜#返回沧澜界")
     return "\n".join(lines)

@@ -6,6 +6,10 @@ shortcut: 原版三体系 extraCultivationLevelSum 用常数 2；原版 6 种令
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any
 
@@ -109,7 +113,7 @@ def gift(doc: PlayerDoc, now: float, mult: float = 1.0) -> tuple[bool, str, Play
     if bonus_box:
         items["超越宝盒"] = 5
     lines = ["道法赐福：",
-             f"连续第 {days} 天｜修为 +{amount:,}｜血气 +{amount:,}",
+             f"连续第 {days} 天｜修为 +{_format_game_number(amount)}｜血气 +{_format_game_number(amount)}",
              f"遣龙令/遣虎令/灵品秘境结算卡 各 ×{tickets}｜位面传送阵 ×1"]
     if bonus_box:
         lines.append("满 7 天轮回：超越宝盒 ×5")
@@ -152,7 +156,7 @@ def buy_card(doc: PlayerDoc, tier: str, now: float) -> tuple[bool, str, PlayerDo
         return False, f"没有「{tier}」这种卡（可选：{'、'.join(CARDS)}）。", doc
     price = int(cfg["price"])
     if int(doc.stones) < price:
-        return False, f"{tier}需 {price:,} 灵石（当前 {int(doc.stones):,}）。", doc
+        return False, f"{tier}需 {_format_game_number(price)} 灵石（当前 {_format_game_number(int(doc.stones))}）。", doc
     d = doc.model_copy(deep=True)
     d.stones -= price
     cur = d.ext.get("daofa_card") if isinstance(d.ext.get("daofa_card"), dict) else {}
@@ -161,7 +165,7 @@ def buy_card(doc: PlayerDoc, tier: str, now: float) -> tuple[bool, str, PlayerDo
     left = (base + int(cfg["days"]) * 86400 - now) / 86400
     return True, (f"购得【{tier}】×{int(cfg['days'])} 天：秘境出金档 +{cfg['loot']}、"
                   f"签到灵石 +{cfg['sign']:.0%}、天骄冷却 -{cfg['tianjiao_cd']:.0%}"
-                  f"（剩余 {left:.1f} 天，花费 {price:,} 灵石）。"), d
+                  f"（剩余 {left:.1f} 天，花费 {_format_game_number(price)} 灵石）。"), d
 
 
 def card_bonus(doc: PlayerDoc, now: float) -> dict:

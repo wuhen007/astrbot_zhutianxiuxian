@@ -18,6 +18,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import hashlib
 import math
 import random
@@ -304,7 +308,7 @@ def debt_lines(res: Mapping[str, Any]) -> list[str]:
         return lines
     lines.append(f"【时间长河·因果雷罚】因果债已过 {BACKLASH_THRESHOLD}，"
                  f"连续降下 {back['bolts']} 道雷劫。")
-    lines.append(f"每道雷劫造成血量上限 120% 的伤害：{back['damage_per_bolt']:,} 点。")
+    lines.append(f"每道雷劫造成血量上限 120% 的伤害：{_format_game_number(back['damage_per_bolt'])} 点。")
     if back.get("killed"):
         lines.append("你被因果雷罚击杀，道伤 +2；12 小时内不得再次支取时间线。")
     return lines
@@ -684,7 +688,7 @@ def compensation_text(rows: Sequence[Mapping[str, Any]]) -> str:
         else:
             lines.append(f"· {r.get('name', r.get('uid'))}"
                          f"（{r.get('relation', '因果关联')}）："
-                         f"血气 -{r.get('damage', 0):,}、道伤 +{r.get('wound', 0)}")
+                         f"血气 -{_format_game_number(r.get('damage', 0))}、道伤 +{r.get('wound', 0)}")
     return "\n".join(lines)
 
 

@@ -1,6 +1,10 @@
 """Persistent 10-minute meditation healing sessions."""
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 from typing import Any
 
@@ -73,13 +77,13 @@ def settle(
             state["settled_at"] = settled_at + intervals * INTERVAL_SECONDS
             if current >= maximum:
                 ext.pop(EXT_KEY, None)
-                lines.append(f"打坐疗伤完成 {intervals} 个周期，气血恢复 {restored:,} 点，现已回满。")
+                lines.append(f"打坐疗伤完成 {intervals} 个周期，气血恢复 {_format_game_number(restored)} 点，现已回满。")
                 if interrupt:
                     lines.append("收到新的操作，打坐疗伤已中断。")
                 ended = True
             else:
                 ext[EXT_KEY] = state
-                lines.append(f"打坐疗伤完成 {intervals} 个周期，气血恢复 {restored:,} 点（{current:,}/{maximum:,}）。")
+                lines.append(f"打坐疗伤完成 {intervals} 个周期，气血恢复 {_format_game_number(restored)} 点（{_format_game_number(current)}/{_format_game_number(maximum)}）。")
                 ended = False
         else:
             ended = False

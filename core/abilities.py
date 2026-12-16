@@ -21,6 +21,10 @@ rng 约定：只用 rng.random()。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import math
 import time
@@ -107,7 +111,7 @@ def batch_heal(doc: Any, inv: Mapping[str, int], item_lookup: Callable[[str], di
         return False, last_msg or "气血已满（或丹药均已失效），无需回血。", {}
     detail = "、".join(f"{n}×{q}" for n, q in used.items())
     hp_now = int(float((getattr(doc, "ext", {}) or {}).get("hp", 0) or 0))
-    return True, (f"【一键回血】消耗 {detail}。\n{last_msg}\n当前气血 {hp_now:,}/{max_hp:,}"), used
+    return True, (f"【一键回血】消耗 {detail}。\n{last_msg}\n当前气血 {_format_game_number(hp_now)}/{_format_game_number(max_hp)}"), used
 
 
 def _use_once(doc: Any, item_def: dict, qty: int, max_hp: int,
@@ -195,7 +199,7 @@ def emperor_title_set(doc: Any, st: Mapping, title: str) -> tuple[bool, str]:
 
 def mojie_gate(doc: Any, s: Mapping) -> str | None:
     if int(getattr(doc, "exp", 0) or 0) < MOJIE_EXP_COST:
-        return f"【堕入魔界·修为不足】需修为 {MOJIE_EXP_COST:,}。"
+        return f"【堕入魔界·修为不足】需修为 {_format_game_number(MOJIE_EXP_COST)}。"
     root = getattr(doc, "ext", {}).get("linggen") or {}
     is_motou = isinstance(root, Mapping) and str(root.get("type") or "") in {"魔头", "天魔"}
     if float(s.get("modao", 0) or 0) < MOJIE_MODEAO_COST and not is_motou:
@@ -414,7 +418,7 @@ def settle_mojie_tick(doc: Any, s: dict, now: float, rng: random.Random,
     doc.ext["modao"] = float(s.get("modao", 0) or 0)
     item = str(row.get("name")) if row else "未发现机缘"
     result = (f"【魔界历练·第 {action['ticks_completed']} 轮】{tier}｜{item}｜"
-              f"修为 +{exp_gain:,}｜气血 +{blood_gain:,}；"
+              f"修为 +{_format_game_number(exp_gain)}｜气血 +{_format_game_number(blood_gain)}；"
               + ("十轮历练已结束，已离开魔界。" if finished else f"剩余历练 {remaining - 1}/10。"))
     for name, quantity in loot.items():
         inventory_delta[name] = inventory_delta.get(name, 0) + quantity
@@ -445,5 +449,5 @@ def mojie_run(doc: Any, s: dict, rng: Callable[[], float]) -> tuple[str, int]:
     return "\n".join([
         "【魔界·历练归来】",
         "血月之下厮杀一宿，魔气淬体，收获颇丰！", "",
-        f"修为 +{exp_gain:,}｜灵石 +{stones_gain:,}｜魔道值 +5",
+        f"修为 +{_format_game_number(exp_gain)}｜灵石 +{_format_game_number(stones_gain)}｜魔道值 +5",
         f"当前魔道值：{float(s['modao']):.0f}"]), stones_gain

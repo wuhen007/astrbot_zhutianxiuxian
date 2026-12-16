@@ -8,6 +8,10 @@ shortcut：梭哈/连庄/媚娘台词部分删减；金银坊记录字段 ext["j
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -56,7 +60,7 @@ def bet(doc: PlayerDoc, side: str, amount: int | None, now: float | None = None,
     amount = int(amount or DEFAULT_BET)
     amount = max(1_000, min(MAX_BET, amount))
     if int(getattr(doc, "stones", 0) or 0) < amount:
-        return False, f"本钱不够：需灵石 {amount:,}（现有 {int(getattr(doc, 'stones', 0) or 0):,}）。"
+        return False, f"本钱不够：需灵石 {_format_game_number(amount)}（现有 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}）。"
     d1, d2 = int(rng.random() * 6) + 1, int(rng.random() * 6) + 1
     total = d1 + d2
     st["last"] = now
@@ -65,7 +69,7 @@ def bet(doc: PlayerDoc, side: str, amount: int | None, now: float | None = None,
         doc.stones = int(getattr(doc, "stones", 0) or 0) - amount
         save(doc, st)
         return True, (f"【金银坊】媚娘掷出 {d1}·{d2} —— 围骰！庄家通吃。\n"
-                      f"灵石 -{amount:,}（围骰不认大小）")
+                      f"灵石 -{_format_game_number(amount)}（围骰不认大小）")
     result = "大" if total >= 8 else ("小" if total <= 6 else "七")
     if result == side:
         win = int(amount * 0.9)
@@ -73,8 +77,8 @@ def bet(doc: PlayerDoc, side: str, amount: int | None, now: float | None = None,
         st["wins"] = int(st["wins"]) + 1
         save(doc, st)
         return True, (f"【金银坊】媚娘掷出 {d1}·{d2} —— {total} 点，{result}！\n"
-                      f"你赢了：灵石 +{win:,}（战绩 {st['wins']}/{st['rounds']}）")
+                      f"你赢了：灵石 +{_format_game_number(win)}（战绩 {st['wins']}/{st['rounds']}）")
     doc.stones = int(getattr(doc, "stones", 0) or 0) - amount
     save(doc, st)
     return True, (f"【金银坊】媚娘掷出 {d1}·{d2} —— {total} 点，{result}。\n"
-                  f"灵石 -{amount:,}（战绩 {st['wins']}/{st['rounds']}）")
+                  f"灵石 -{_format_game_number(amount)}（战绩 {st['wins']}/{st['rounds']}）")

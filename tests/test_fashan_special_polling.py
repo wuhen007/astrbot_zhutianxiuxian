@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from core import dungeon, fashan
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
 
 
 class _FakeDB:
@@ -73,7 +74,8 @@ def _load_settle_due():
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         *methods,
     ], type_ignores=[])
-    env = {"PlayerDoc": PlayerDoc, "dungeon": dungeon, "fashan": fashan,
+    env = {"_format_game_number": _format_game_number,
+           "PlayerDoc": PlayerDoc, "dungeon": dungeon, "fashan": fashan,
            "random": random, "time": time,
            "AsyncExitStack": __import__("contextlib").AsyncExitStack,
            "logger": __import__("logging").getLogger("test-fashan-poll")}
@@ -112,6 +114,9 @@ def _host(docs):
     async def _settle_dark(_uid, _now):
         return False
 
+    async def _deliver_addiction_notification(_uid, *, clear=False):
+        return True
+
     async def _push(category, text):
         pushed.append((category, text))
 
@@ -134,6 +139,7 @@ def _host(docs):
         _pl_lock=_lock,
         _settle_fashan_special=_settle_special,
         _settle_ordinary_addiction=_settle_ordinary,
+        _deliver_addiction_notification=_deliver_addiction_notification,
         _settle_dark_suppression=_settle_dark,
         _settle_player_dungeon_action=_settle_legacy,
         _push_to_subscribers=_push,

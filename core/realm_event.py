@@ -31,6 +31,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 import random
 from copy import deepcopy
@@ -509,7 +513,7 @@ def join(ev: dict, uid: str, name: str, doc: Any, now: float) -> tuple[bool, str
     msg = (f"【{EVENT_NAMES.get(kind, '未知事件')} · 参与成功】\n"
            f"{OUTCOMES.get(kind, '你亲历这场位面大事件，并从中有所收获。')}\n"
            f"事件地点：{e['plane']} › {e['location']}（{e['x']}, {e['y']}）\n"
-           f"获得修为 {reward:,}｜血气 {reward:,}｜当前参与 {len(e['participants'])} 人")
+           f"获得修为 {_format_game_number(reward)}｜血气 {_format_game_number(reward)}｜当前参与 {len(e['participants'])} 人")
     return True, msg, reward
 
 

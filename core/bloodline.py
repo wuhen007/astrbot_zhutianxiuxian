@@ -18,6 +18,10 @@ shortcut：原版霸体/妖体的小成要吃【不灭霸血】/【天妖真血�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -163,6 +167,6 @@ def awaken(doc: Any, table: Sequence[Mapping], expect: str = "") -> tuple[bool, 
         f"【{row['row']}·觉醒】\n"
         f"血气冲霄，{LINE_LABEL.get(line, line)}由凡入圣！\n"
         f"灵根已换为【{snap.get('name')}】：修炼效率 ×{float(snap.get('eff', 1)):g}\n"
-        f"四维：攻 +{atk:.0%}｜防 +{dfn:.0%}｜血 +{hp:.0%}｜生命本源 +{origin:,.0f} 气血\n"
+        f"四维：攻 +{atk:.0%}｜防 +{dfn:.0%}｜血 +{hp:.0%}｜生命本源 +{_format_game_number(origin, precision=0)} 气血\n"
         f"觉醒 {st['stage']}/2 阶。"
     )

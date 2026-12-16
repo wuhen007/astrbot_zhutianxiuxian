@@ -13,6 +13,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import random
@@ -205,14 +209,14 @@ def status_text(team: Mapping, members: Sequence[Mapping], now: float) -> str:
         hp = max(0, int(team.get("hp", 0) or 0))
         hp_max = max(1, int(team.get("hp_max", 1) or 1))
         pct = round(hp * 100 / hp_max, 1)
-        lines.append(f"Boss 血量：{hp:,} / {hp_max:,}（{pct}%）")
-        lines.append(f"奖池：{int(team.get('reward', 0) or 0):,} 灵石")
+        lines.append(f"Boss 血量：{_format_game_number(hp)} / {_format_game_number(hp_max)}（{pct}%）")
+        lines.append(f"奖池：{_format_game_number(int(team.get('reward', 0) or 0))} 灵石")
     lines.append(f"成员：{len(members)}/{MAX_MEMBERS}")
     for m in members:
         tag = "（队长）" if m.get("uid") == team.get("leader_uid") else ""
         hits = hits_today(m, now)
         lines.append(
-            f"· {m.get('name')}{tag}｜伤害 {int(m.get('dmg', 0) or 0):,}｜今日出手 {hits}/{HITS_PER_MEMBER}"
+            f"· {m.get('name')}{tag}｜伤害 {_format_game_number(int(m.get('dmg', 0) or 0))}｜今日出手 {hits}/{HITS_PER_MEMBER}"
         )
     if str(team.get("status")) == "recruiting":
         lines.append(f"加入：#加入讨伐队伍 {team.get('code')}")

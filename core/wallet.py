@@ -13,6 +13,10 @@ exclusive_set / occupation_extra / wudao 九个模块里的同名私有助手。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from typing import Any
 
 from .player import PlayerDoc
@@ -41,8 +45,8 @@ def set_xueqi(doc: Any, value: int) -> None:
 def pay_exp_xq(doc: PlayerDoc, amount: int) -> str | None:
     """修为与血气同额扣费；不足返回错误文案，足则扣并返回 None。"""
     if int(getattr(doc, "exp", 0) or 0) < amount or xueqi(doc) < amount:
-        return (f"需修为与血气各 {amount:,}（当前 "
-                f"{int(getattr(doc, 'exp', 0) or 0):,} / {xueqi(doc):,}）。")
+        return (f"需修为与血气各 {_format_game_number(amount)}（当前 "
+                f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(xueqi(doc))}）。")
     doc.exp = int(getattr(doc, "exp", 0) or 0) - amount
     set_xueqi(doc, xueqi(doc) - amount)
     return None

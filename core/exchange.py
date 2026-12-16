@@ -8,6 +8,10 @@ shortcut: 原版装备按品级/背包序号上架，本移植库存按名字记
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -93,7 +97,7 @@ def sell(w: dict[str, Any], doc: Any, inv: Mapping[str, int], arg: str,
     lot = {"id": _next_id(w), "uid": str(doc.uid), "name": str(getattr(doc, "name", "") or ""),
            "item": name, "qty": qty, "price": price, "ts": now}
     w["stalls"].append(lot)
-    return (True, f"已上架【{name}】×{qty}，单价 {price:,}，#选购 {lot['id']} 可直接买。",
+    return (True, f"已上架【{name}】×{qty}，单价 {_format_game_number(price)}，#选购 {lot['id']} 可直接买。",
             {name: qty}, [])
 
 
@@ -135,11 +139,11 @@ def buy(w: dict[str, Any], doc: Any, arg: str,
             return False, "数量必须大于 0。", {}, {}
         cost = want * int(lot["price"])
         if int(getattr(doc, "stones", 0) or 0) < cost:
-            return False, f"灵石不足：需 {cost:,}，现有 {int(getattr(doc, 'stones', 0) or 0):,}。", {}, {}
+            return False, f"灵石不足：需 {_format_game_number(cost)}，现有 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}。", {}, {}
         lot["qty"] = qty - want
         if lot["qty"] <= 0:
             w["stalls"].pop(i)
-        return (True, f"购得【{lot['item']}】×{want}，共 {cost:,} 灵石（卖家 #{lot['uid']}）。",
+        return (True, f"购得【{lot['item']}】×{want}，共 {_format_game_number(cost)} 灵石（卖家 #{lot['uid']}）。",
                 {lot["item"]: want}, {"stones": cost, "seller": lot["uid"]})
     return False, f"没有编号 {idx} 的挂单。", {}, {}
 
@@ -159,11 +163,11 @@ def publish(w: dict[str, Any], doc: Any, arg: str,
     if qty <= 0 or reward <= 0:
         return False, "数量与赏金都必须大于 0。", 0
     if int(getattr(doc, "stones", 0) or 0) < reward:
-        return False, f"灵石不足：赏金需 {reward:,}。", 0
+        return False, f"灵石不足：赏金需 {_format_game_number(reward)}。", 0
     lot = {"id": _next_id(w), "uid": str(doc.uid), "name": str(getattr(doc, "name", "") or ""),
            "item": name, "qty": qty, "reward": reward, "ts": now}
     w["wanted"].append(lot)
-    return (True, f"已发布委托【{name}】×{qty}，赏金 {reward:,}（已托管）。", reward)
+    return (True, f"已发布委托【{name}】×{qty}，赏金 {_format_game_number(reward)}（已托管）。", reward)
 
 
 def cancel(w: dict[str, Any], doc: Any, arg: str) -> tuple[bool, str, int]:
@@ -178,7 +182,7 @@ def cancel(w: dict[str, Any], doc: Any, arg: str) -> tuple[bool, str, int]:
         if str(lot.get("uid")) != str(doc.uid):
             return False, "这不是你的委托。", 0
         w["wanted"].pop(i)
-        return True, f"已撤销委托【{lot['item']}】×{lot['qty']}，赏金 {int(lot['reward']):,} 已退回。", int(lot["reward"])
+        return True, f"已撤销委托【{lot['item']}】×{lot['qty']}，赏金 {_format_game_number(int(lot['reward']))} 已退回。", int(lot["reward"])
     return False, f"没有编号 {idx} 的委托。", 0
 
 
@@ -197,16 +201,16 @@ def accept(w: dict[str, Any], doc: Any, inv: Mapping[str, int], arg: str) -> tup
         if int(inv.get(item, 0) or 0) < qty:
             return False, f"你只有 {int(inv.get(item, 0) or 0)} 个「{item}」，需要 {qty} 个。", {}, 0, ""
         w["wanted"].pop(i)
-        return (True, f"已接取并交付【{item}】×{qty}，赏金 {int(lot['reward']):,} 已入账。",
+        return (True, f"已接取并交付【{item}】×{qty}，赏金 {_format_game_number(int(lot['reward']))} 已入账。",
                 {item: qty}, int(lot["reward"]), str(lot["uid"]))
     return False, f"没有编号 {idx} 的委托。", {}, 0, ""
 
 
 def _fmt(lot: Mapping[str, Any], kind: str) -> str:
     if kind == "stalls":
-        return (f"#{lot['id']} 【{lot['item']}】×{lot['qty']} · 单价 {int(lot['price']):,}"
+        return (f"#{lot['id']} 【{lot['item']}】×{lot['qty']} · 单价 {_format_game_number(int(lot['price']))}"
                 f" · {lot.get('name') or lot['uid'][:6]}")
-    return (f"#{lot['id']} 【{lot['item']}】×{lot['qty']} · 赏金 {int(lot['reward']):,}"
+    return (f"#{lot['id']} 【{lot['item']}】×{lot['qty']} · 赏金 {_format_game_number(int(lot['reward']))}"
             f" · {lot.get('name') or lot['uid'][:6]}")
 
 

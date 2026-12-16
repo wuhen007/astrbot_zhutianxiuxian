@@ -1,5 +1,9 @@
 """Restart-safe #洗劫 state machine ported from the pinned original JS snapshot."""
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import json
 import random
@@ -257,7 +261,7 @@ class XijieService:
                 price = _int(shop.get("price")) * max(1, _int(shop.get("Grade"), 1))
                 loot = "、".join(str(row.get("name") or "未知") for row in (shop.get("one") or [])[:4])
                 guard = "（戒备中）" if _int(shop.get("state")) == 1 else ""
-                lines.append(f"· {shop['name']}（{shop.get('Grade', 1)} 档｜强化费 {price:,}）{guard}｜可掠：{loot}…")
+                lines.append(f"· {shop['name']}（{shop.get('Grade', 1)} 档｜强化费 {_format_game_number(price)}）{guard}｜可掠：{loot}…")
             lines.append("#探查 地点（0.3×价格）｜#洗劫 地点（2h CD，战斗定胜负）")
             if changed:
                 await self._save(state)
@@ -311,7 +315,7 @@ class XijieService:
                 cost = int(_int(shop.get("price")) * .3)
                 if uid != "3196383818" and doc.stones < cost:
                     await self._save(state)
-                    return False, f"打探消息需要 {cost:,} 灵石，家底不足。"
+                    return False, f"打探消息需要 {_format_game_number(cost)} 灵石，家底不足。"
                 if uid != "3196383818":
                     doc.stones -= cost
                 loot = [x for x in (shop.get("one") or []) if isinstance(x, Mapping) and _int(x.get("数量")) > 0]
@@ -319,8 +323,8 @@ class XijieService:
                 await self.db.save_player(doc.model_dump())
                 await self._save(state)
                 guard = adventure.raid_guard_preview(_int(shop.get("Grade"), 1))
-                return True, (f"你花 {cost:,} 灵石买通了 {shop['name']} 的账房……\n"
-                              f"传闻库中藏着：{preview} 等。\n守卫实力约 {shop.get('Grade', 1)} 档（血 {guard['hp']:,}）。\n"
+                return True, (f"你花 {_format_game_number(cost)} 灵石买通了 {shop['name']} 的账房……\n"
+                              f"传闻库中藏着：{preview} 等。\n守卫实力约 {shop.get('Grade', 1)} 档（血 {_format_game_number(guard['hp'])}）。\n"
                               f"#洗劫 {shop['name']} 干一票大的！")
 
     async def start(self, uid: str, place_name: str, platform_id: str = "",
@@ -385,7 +389,7 @@ class XijieService:
                 grade = min(3, max(1, _int(place.get("Grade"), 1)))
                 fee = _int(place.get("price")) * grade
                 if doc.stones < fee:
-                    return False, f"洗劫前需花 {fee:,} 灵石强化防备，家底不足。"
+                    return False, f"洗劫前需花 {_format_game_number(fee)} 灵石强化防备，家底不足。"
                 doc.stones -= fee
                 doc.ext["modao"] = _number(doc.ext.get("modao")) + MODAO_PER_GRADE * grade
                 if not isinstance(doc.ext.get("linggen"), Mapping):
@@ -436,7 +440,7 @@ class XijieService:
                 await self.db.save_player(doc.model_dump())
                 await self._save(state)
                 bonus_pct = int((buff - buff / (1 + grade * GUARD_DEFENSE_HP_GRADE_RATE)) * 100)
-                text = (f"你消费了 {fee:,} 灵石，防御力和生命值提高了 {bonus_pct}%。")
+                text = (f"你消费了 {_format_game_number(fee)} 灵石，防御力和生命值提高了 {bonus_pct}%。")
                 if notices:
                     text += "\n" + "\n".join(notices)
                 return True, text + f"\n开始前往{name}，约 10 分钟后遭遇守卫，祝你好运！"
@@ -697,7 +701,7 @@ class XijieService:
                            "guard_name": guard.name, "guard_log": battle_log[-4:]})
             self._set_action(doc, action)
             return [f"【洗劫战报】{player['name']}悄悄靠近{guard.name}，经过一番战斗击败守卫，"
-                    f"剩余 {player['current_hp']:,} 气血，开始搜刮。\n"
+                    f"剩余 {_format_game_number(player['current_hp'])} 气血，开始搜刮。\n"
                     + "\n".join(battle_log[-4:])
                     + f"\n约 5 分钟后开始追逃。{'生效阵法：' + '、'.join(formations) if formations else ''}"]
 
@@ -789,8 +793,8 @@ class XijieService:
         player["current_hp"] = max(0, _int(player["current_hp"]) - damage)
         action["tries_left"] = max(0, _int(action.get("tries_left")) - 1)
         action["tries_used"] = _int(action.get("tries_used")) + 1
-        text = (f"{npc.get('name', '万仙盟追兵')}{flavor}，受到 {damage:,} 点伤害，"
-                f"剩余气血 {player['current_hp']:,}。")
+        text = (f"{npc.get('name', '万仙盟追兵')}{flavor}，受到 {_format_game_number(damage)} 点伤害，"
+                f"剩余气血 {_format_game_number(player['current_hp'])}。")
         action.setdefault("pursuit_log", []).append(text)
         if player["current_hp"] <= 0:
             if player.get("ideal_escape"):

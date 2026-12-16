@@ -19,6 +19,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import json
@@ -334,7 +338,7 @@ def do_cast(doc: Any, now: float, world_year: int, plane: str, bait: str | None,
     set_state(doc, st)
     if event:
         lines.append(f"{PLANE_EVENTS.get(plane, EVENT)['title']}（#垂钓奇遇 查看）。")
-    lines.append(f"基础海钓：修为 +{bonus_exp:,}｜血气 +{bonus_xueqi:,}｜愿鳞已入纳戒；珍宝倍率 ×{multiplier}。")
+    lines.append(f"基础海钓：修为 +{_format_game_number(bonus_exp)}｜血气 +{_format_game_number(bonus_xueqi)}｜愿鳞已入纳戒；珍宝倍率 ×{multiplier}。")
     return True, "\n".join(lines), items, res
 
 
@@ -704,7 +708,7 @@ def fk_spawn(world: dict, group_id: str, owner_id: str, owner_name: str, plane: 
     state["member_team"][owner_id] = team_id
     world["fish_king"] = state
     return team, (f"【诸天召王·{plane}】{owner_name}垂钓因果牵引【{team['name']}】现世！\n"
-                  f"讨伐队伍编号：{team_id}｜本体血量：{health:,}\n"
+                  f"讨伐队伍编号：{team_id}｜本体血量：{_format_game_number(health)}\n"
                   f"发送「#加入鱼王讨伐 {team_id}」并使用「#讨伐鱼王」；队伍最多 {FISH_KING_MAX_MEMBERS} 人。")
 
 
@@ -765,7 +769,7 @@ def fk_list(world: Mapping, avg_hp: float = 0, group_id: str = "") -> str:
             return "本群当前没有鱼王讨伐；鱼王因果可由垂钓引动，或由修仙管理员召唤。"
         members = team.get("members") or []
         return (f"【{team.get('owner_name', '垂钓者')}的{team.get('name')}讨伐队伍】编号 {team.get('team_id')}\n"
-                f"位面：{team.get('plane')}｜血量 {int(team.get('health', 0)):,}/{int(team.get('health_max', 0)):,}\n"
+                f"位面：{team.get('plane')}｜血量 {_format_game_number(int(team.get('health', 0)))}/{_format_game_number(int(team.get('health_max', 0)))}\n"
                 f"队员：{'、'.join(str(m.get('name') or m.get('id')) for m in members)}（{len(members)}/{FISH_KING_MAX_MEMBERS}）\n"
                 "出手：#讨伐鱼王｜伤害榜：#鱼王榜｜离队：#退出鱼王讨伐")
     lines = ["【活跃鱼王讨伐】"]
@@ -776,7 +780,7 @@ def fk_list(world: Mapping, avg_hp: float = 0, group_id: str = "") -> str:
         return "当前没有正在讨伐的鱼王。钓起鱼王后将在本群创建讨伐队。"
     for team in teams:
         lines.append(f"编号 {team.get('team_id')}｜{team.get('group_id')}群｜{team.get('owner_name')}的{team.get('name')}｜"
-                     f"{int(team.get('health', 0)):,}/{int(team.get('health_max', 0)):,}｜队员 {len(team.get('members') or [])}/{FISH_KING_MAX_MEMBERS}")
+                     f"{_format_game_number(int(team.get('health', 0)))}/{_format_game_number(int(team.get('health_max', 0)))}｜队员 {len(team.get('members') or [])}/{FISH_KING_MAX_MEMBERS}")
     return "\n".join(lines)
 
 
@@ -786,7 +790,7 @@ def fk_status(world: Mapping, plane: str, avg_hp: float, group_id: str = "") -> 
         return "本群当前没有该位面的鱼王讨伐。"
     pct = 0 if row["health_max"] <= 0 else int(100 * row["health"] / row["health_max"])
     return (f"【{row.get('owner_name', '垂钓者')}的{row['name']}】{plane}\n"
-            f"气血：{int(row['health']):,}/{int(row['health_max']):,}（{pct}%）\n"
+            f"气血：{_format_game_number(int(row['health']))}/{_format_game_number(int(row['health_max']))}（{pct}%）\n"
             f"队伍：{row.get('team_id', '?')}｜成员 {len(row.get('members') or [])}/{FISH_KING_MAX_MEMBERS}")
 
 
@@ -923,9 +927,9 @@ def fk_resolve_battle(world: dict, team_id: str, uid: str, won: bool, bonus_dama
         assignments, relics = fk_kill_rewards(row, rng)
         payload.update({"assignments": assignments, "relics": relics, "owner_id": str(row.get("owner_id") or "")})
     fk_put(world, row, str(row.get("group_id") or ""))
-    result = (f"你{'击败' if won else '不敌'}【{row['name']}·潮汐化身】，为鱼王本体造成 {damage:,} 伤害。"
-              f"{f'【{rescue}救场】额外削去 {rescue_damage:,}。' if rescue else ''}"
-              f"鱼王本体剩余 {int(row['health']):,}/{health_max:,}。")
+    result = (f"你{'击败' if won else '不敌'}【{row['name']}·潮汐化身】，为鱼王本体造成 {_format_game_number(damage)} 伤害。"
+              f"{f'【{rescue}救场】额外削去 {_format_game_number(rescue_damage)}。' if rescue else ''}"
+              f"鱼王本体剩余 {_format_game_number(int(row['health']))}/{_format_game_number(health_max)}。")
     if killed:
         result += " 鱼王气息断绝，队伍击杀奖励已生成。"
     return True, result, payload
@@ -958,7 +962,7 @@ def fk_rank(world: Mapping, plane: str = "", avg_hp: float = 0, group_id: str = 
     rows = sorted((row.get("damage") or {}).items(), key=lambda kv: -int(kv[1]))
     members = {str(m.get("id")): str(m.get("name") or m.get("id")) for m in row.get("members", [])}
     lines = [f"【{row.get('name', '鱼王')}·伤害榜】队伍 {row.get('team_id', '?')}"]
-    lines.extend(f"{i}. {members.get(str(uid), str(uid))}｜{int(dmg):,}"
+    lines.extend(f"{i}. {members.get(str(uid), str(uid))}｜{_format_game_number(int(dmg))}"
                  for i, (uid, dmg) in enumerate(rows[:10], 1))
     return "\n".join(lines)
 

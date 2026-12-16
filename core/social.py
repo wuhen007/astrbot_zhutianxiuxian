@@ -17,6 +17,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any
 from collections.abc import Mapping
@@ -114,8 +118,8 @@ def send(world: dict, sender_uid: str, sender_name: str, per: int, count: int,
     total = per * count
     fee = total * FEE_RATE // 1
     if stones_have < total + fee:
-        return False, (f"灵石不足：需 {total + fee:,}（红包 {total:,} + 运输费 {fee:,}），"
-                       f"持有 {stones_have:,}。"), 0
+        return False, (f"灵石不足：需 {_format_game_number(total + fee)}（红包 {_format_game_number(total)} + 运输费 {_format_game_number(fee)}），"
+                       f"持有 {_format_game_number(stones_have)}。"), 0
     wall = wall_of(world)
     # 退回到期旧红包（同 sender 只挂一份，旧未领部分先退回）
     old = wall.pop(str(sender_uid), None)
@@ -124,10 +128,10 @@ def send(world: dict, sender_uid: str, sender_name: str, per: int, count: int,
         refund = int(old["per"]) * int(old["left"])
     wall[str(sender_uid)] = {"per": per, "left": count, "name": str(sender_name),
                              "at": now_ms}
-    text = (f"【全服公告】{sender_name} 发了 {count} 个 {per:,} 灵石的红包！"
-            f"（运输费 {fee:,}）\n抢红包：#抢红包 @他")
+    text = (f"【全服公告】{sender_name} 发了 {count} 个 {_format_game_number(per)} 灵石的红包！"
+            f"（运输费 {_format_game_number(fee)}）\n抢红包：#抢红包 @他")
     if refund > 0:
-        text = f"（旧红包未领 {refund:,} 灵石已退回）\n" + text
+        text = f"（旧红包未领 {_format_game_number(refund)} 灵石已退回）\n" + text
     return True, text, total + fee - refund
 
 
@@ -149,7 +153,7 @@ def grab(world: dict, sender_uid: str, grabber_uid: str, grabber_name: str,
     if left <= 0:
         del wall[str(sender_uid)]
     tail = ("红包已抢空！" if left <= 0 else f"还剩 {left} 份。")
-    return True, (f"【抢红包】{grabber_name} 抢到 {per:,} 灵石！{tail}"), per
+    return True, (f"【抢红包】{grabber_name} 抢到 {_format_game_number(per)} 灵石！{tail}"), per
 
 
 def wall_text(world: dict, now_ms: float) -> str:
@@ -160,7 +164,7 @@ def wall_text(world: dict, now_ms: float) -> str:
     lines = [f"【红包墙】{len(alive)} 份在挂（24h 未领完自动退回）：", ""]
     for u, r in alive.items():
         remain_h = max(0, int((EXPIRE_MS - (now_ms - float(r.get("at", 0) or 0))) / 3600000))
-        lines.append(f"· {r.get('name') or u}：单份 {int(r['per']):,} × 剩 {r['left']} 份"
+        lines.append(f"· {r.get('name') or u}：单份 {_format_game_number(int(r['per']))} × 剩 {r['left']} 份"
                      f"（{remain_h}h 后退回）——#抢红包 @TA")
     return "\n".join(lines)
 

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Mapping
 from typing import Any
 
@@ -65,13 +69,13 @@ def plan(doc: PlayerDoc, recipe: Mapping[str, Any], inventory: Mapping[str, int]
         if resource == "灵石":
             balance = int(updated.stones)
             if balance < cost:
-                return False, f"灵石不足：需要 {cost:,}，当前 {balance:,}。", doc, {}, {}
+                return False, f"灵石不足：需要 {_format_game_number(cost)}，当前 {_format_game_number(balance)}。", doc, {}, {}
             updated.stones = balance - cost
         elif resource == "源石":
             wallet = yuanshi.system_of(updated)
             balance = int(wallet.get("amount", 0) or 0)
             if balance < cost:
-                return False, f"源石不足：需要 {cost:,}，当前 {balance:,}。", doc, {}, {}
+                return False, f"源石不足：需要 {_format_game_number(cost)}，当前 {_format_game_number(balance)}。", doc, {}, {}
             wallet["amount"] = balance - cost
             updated.ext["yuanshi"] = wallet
         else:
@@ -84,7 +88,7 @@ def plan(doc: PlayerDoc, recipe: Mapping[str, Any], inventory: Mapping[str, int]
     if amount < 1:
         return False, f"【{name}】配方产出配置无效。", doc, {}, {}
     credited = {name: amount}
-    costs = "、".join(f"{resource} -{int(value) * quantity:,}"
+    costs = "、".join(f"{resource} -{_format_game_number(int(value) * quantity)}"
                       for resource, value in (recipe.get("costs") or {}).items()
                       if int(value) * quantity)
     suffix = f"（{costs}）" if costs else ""

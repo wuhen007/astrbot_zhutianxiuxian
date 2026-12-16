@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import time
 from collections.abc import Mapping
@@ -166,8 +170,8 @@ def begin(doc: Any, item_name: str, quote_result: Mapping[str, Any],
     doc.state = ACTION_STATE
     doc.state_start = now
     return True, (f"【造化万物·起炉】将造化「{action['item']}」×{action['amount']}，"
-                  f"预计耗时 {minutes:,} 分钟；已预扣现世承受力 "
-                  f"{action['bearing_cost']:,}。完成后再次发送「#造化万物」领取。")
+                  f"预计耗时 {_format_game_number(minutes)} 分钟；已预扣现世承受力 "
+                  f"{_format_game_number(action['bearing_cost'])}。完成后再次发送「#造化万物」领取。")
 
 
 def claim(doc: Any, now: float | None = None) -> dict[str, Any] | None:

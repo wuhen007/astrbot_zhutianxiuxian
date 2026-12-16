@@ -14,6 +14,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any, Mapping
 
@@ -82,7 +86,7 @@ def cost_gap(stones: int, inv: Mapping, items: Mapping[str, int], stones_cost: i
         if have < qty:
             return f"还需 {name}×{qty}（现有 {have}）。"
     if int(stones) < stones_cost:
-        return f"还需灵石 {stones_cost:,}（现有 {int(stones):,}）。"
+        return f"还需灵石 {_format_game_number(stones_cost)}（现有 {_format_game_number(int(stones))}）。"
     return ""
 
 
@@ -115,7 +119,7 @@ def craft(s: dict, now: float, owner_stats: Mapping | None = None) -> tuple[bool
     s["remains"] = None
     p = s["puppet"]
     return True, (f"【人傀炼成】{p['name']} 的遗蜕化作人傀，耐久 {DURABILITY_MAX}。"
-                  f"三维 {p['atk']:,}/{p['def']:,}/{p['hp']:,}（遗蜕 ×30%，不超主人 35%）。")
+                  f"三维 {_format_game_number(p['atk'])}/{_format_game_number(p['def'])}/{_format_game_number(p['hp'])}（遗蜕 ×30%，不超主人 35%）。")
 
 
 def repair(s: dict) -> tuple[bool, str]:
@@ -232,7 +236,7 @@ def panel_lines(s: Mapping, now: float) -> list[str]:
     p = s.get("puppet")
     if isinstance(p, dict):
         lines.append(f"人傀：{p.get('name')}｜灵根 {p.get('root')}｜功法 {p.get('gongfa')}")
-        lines.append(f"三维 {int(p.get('atk', 0)):,}/{int(p.get('def', 0)):,}/{int(p.get('hp', 0)):,}"
+        lines.append(f"三维 {_format_game_number(int(p.get('atk', 0)))}/{_format_game_number(int(p.get('def', 0)))}/{_format_game_number(int(p.get('hp', 0)))}"
                      f"｜耐久 {int(p.get('durability', 0))}/{DURABILITY_MAX}")
         if float(s.get("puppet_until", 0) or 0) > now:
             lines.append(f"出战中：三维 +{PUPPET_BONUS:.0%}，约 {_hours_left(s['puppet_until'], now)} 小时")
@@ -257,8 +261,8 @@ def panel_lines(s: Mapping, now: float) -> list[str]:
 def rules_text() -> str:
     return "\n".join([
         "--- 人傀 · 外来道果 规则 ---",
-        f"炼制：待炼遗蜕 + 阴魂木×3 + 神魂结晶×1 + 灵石 {CRAFT_STONES:,}，三维取遗蜕 ×30%，耐久 100。",
-        f"修复：阴魂木×1 + 灵石 {REPAIR_STONES:,}，耐久 +{REPAIR_GAIN}（上限 100）。",
+        f"炼制：待炼遗蜕 + 阴魂木×3 + 神魂结晶×1 + 灵石 {_format_game_number(CRAFT_STONES)}，三维取遗蜕 ×30%，耐久 100。",
+        f"修复：阴魂木×1 + 灵石 {_format_game_number(REPAIR_STONES)}，耐久 +{REPAIR_GAIN}（上限 100）。",
         f"驱使：耐久 ≥{SUMMON_MIN_DURABILITY}，每日一次，扣 {SUMMON_DURABILITY_COST} 耐久，"
         f"6 小时内三维 +{PUPPET_BONUS:.0%}。",
         f"道果：「#处置 夺果」（目标境界 ≥{MIN_TARGET_REALM}）得待炼道果 →「#炼化道果」+{FRUIT_BONUS:.0%} 全属性、"

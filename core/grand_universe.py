@@ -10,6 +10,10 @@ shortcut:
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Mapping
 from typing import Any
 
@@ -141,9 +145,9 @@ def ascend(doc: Any, name: str, now: float) -> tuple[bool, str, dict[str, Any] |
         exp = int(getattr(doc, "exp", 0) or 0)
         if exp < ASCEND_EXP:
             return False, (f"升格需 {ERA_COST} 点纪元积累（当前 {era}），"
-                           f"或 {ASCEND_EXP:,} 修为（当前 {exp:,}）。"), None
+                           f"或 {_format_game_number(ASCEND_EXP)} 修为（当前 {_format_game_number(exp)}）。"), None
         doc.exp = exp - ASCEND_EXP
-        cost_note = f"修为 -{ASCEND_EXP:,}（纪元积累不足 {ERA_COST}）"
+        cost_note = f"修为 -{_format_game_number(ASCEND_EXP)}（纪元积累不足 {ERA_COST}）"
     st = _new_state(name, now)
     ext[EXT_KEY] = st
     return True, (f"【界门洞开】「{name}」自小世界升格为大宇宙（{cost_note}）。\n"
@@ -172,8 +176,8 @@ def refine_aura(st: dict[str, Any], inv: Mapping[str, int], item_name: str,
     per = aura_of_item(item_index.get(name))
     gain = per * qty
     st["aura"] = int(st.get("aura", 0) or 0) + gain
-    return True, (f"【万物归源】炼化 {name}×{qty}，得宇宙灵韵 {gain:,}"
-                  f"（当前 {int(st['aura']):,}）。"), {name: qty}, gain
+    return True, (f"【万物归源】炼化 {name}×{qty}，得宇宙灵韵 {_format_game_number(gain)}"
+                  f"（当前 {_format_game_number(int(st['aura']))}）。"), {name: qty}, gain
 
 
 def improve_law(doc: Any, st: dict[str, Any], times: int) -> tuple[bool, str, dict[str, int]]:
@@ -191,19 +195,19 @@ def improve_law(doc: Any, st: dict[str, Any], times: int) -> tuple[bool, str, di
     have_exp = int(getattr(doc, "exp", 0) or 0)
     have_aura = int(st.get("aura", 0) or 0)
     if have_pot < need_pot:
-        return False, f"潜力不足：升 {cur}→{target} 需 {need_pot:,}，现有 {have_pot:,}。", {}
+        return False, f"潜力不足：升 {cur}→{target} 需 {_format_game_number(need_pot)}，现有 {_format_game_number(have_pot)}。", {}
     if have_exp < need_exp:
-        return False, f"修为不足：需 {need_exp:,}，现有 {have_exp:,}。", {}
+        return False, f"修为不足：需 {_format_game_number(need_exp)}，现有 {_format_game_number(have_exp)}。", {}
     if have_aura < need_aura:
-        return False, f"灵韵不足：需 {need_aura:,}，现有 {have_aura:,}（#炼化宇宙灵韵 提纯）。", {}
+        return False, f"灵韵不足：需 {_format_game_number(need_aura)}，现有 {_format_game_number(have_aura)}（#炼化宇宙灵韵 提纯）。", {}
     ext["potential"] = have_pot - need_pot
     doc.exp = have_exp - need_exp
     st["aura"] = have_aura - need_aura
     st["level"] = target
     stage = law_stage(target)
     return True, (f"【大宇宙·法则升华】{stage_name(cur)} → {stage[1]}（承载 {stage[2]}）。\n"
-                  f"耗潜力 {need_pot:,}、修为 {need_exp:,}、灵韵 {need_aura:,}"
-                  f"（余灵韵 {int(st['aura']):,}）。"), {
+                  f"耗潜力 {_format_game_number(need_pot)}、修为 {_format_game_number(need_exp)}、灵韵 {_format_game_number(need_aura)}"
+                  f"（余灵韵 {_format_game_number(int(st['aura']))}）。"), {
         "potential": need_pot, "exp": need_exp, "aura": need_aura}
 
 
@@ -226,10 +230,10 @@ def panel(doc: Any, st: Mapping[str, Any], now: float) -> str:
     nxt = law_stage(level + 1) if level < LAW_MAX else None
     lines = [f"【大宇宙·{st.get('name') or '无名'}】",
              f"法则：{stage[1]}（{level}/{LAW_MAX}）｜承载上限：{stage[2]}",
-             f"灵韵：{int(st.get('aura', 0) or 0):,}｜秘境：{len(st.get('dungeons') or [])}/{MAX_DUNGEONS}",
+             f"灵韵：{_format_game_number(int(st.get('aura', 0) or 0))}｜秘境：{len(st.get('dungeons') or [])}/{MAX_DUNGEONS}",
              f"接引：{'对外开放' if st.get('open', True) else '封闭'}"]
     if nxt:
-        lines.append(f"下一阶：{nxt[1]}（{nxt[2]}）需潜力 {nxt[4]:,}、修为 {nxt[5]:,}、灵韵 {nxt[6]:,}")
+        lines.append(f"下一阶：{nxt[1]}（{nxt[2]}）需潜力 {_format_game_number(nxt[4])}、修为 {_format_game_number(nxt[5])}、灵韵 {_format_game_number(nxt[6])}")
         lines.append("提升：#完善宇宙法则*1（可连升，最多 5 阶）")
     else:
         lines.append("法则已至帝光诸天，诸天之上再无可升。")
@@ -320,7 +324,7 @@ def derive_dungeon(doc: Any, st: dict[str, Any], name: str) -> tuple[bool, str, 
     if missing:
         labels = {"cultivation": "修为", "blood": "血气", "sourceStone": "源石", "aura": "灵韵"}
         return False, "演绎代价不足：" + "、".join(
-            f"{labels[k]}需 {cost[k]:,}（有 {have[k]:,}）" for k in missing), {}
+            f"{labels[k]}需 {_format_game_number(cost[k])}（有 {_format_game_number(have[k])}）" for k in missing), {}
     doc.exp = have["cultivation"] - cost["cultivation"]
     ext["xueqi"] = have["blood"] - cost["blood"]
     ext["yuanshi"] = have["sourceStone"] - cost["sourceStone"]
@@ -335,8 +339,8 @@ def derive_dungeon(doc: Any, st: dict[str, Any], name: str) -> tuple[bool, str, 
     })
     tail = "（路尽级权能减免至 35%）" if mult < 1 else "（准仙帝强行演绎，承受完整开天代价）"
     return True, (f"【演绎万物轮回】\n你截取一缕宇宙可能，将「{title}」由虚化实{tail}。\n"
-                  f"耗修为 {cost['cultivation']:,}、血气 {cost['blood']:,}、"
-                  f"源石 {cost['sourceStone']:,}、灵韵 {cost['aura']:,}。"), {}
+                  f"耗修为 {_format_game_number(cost['cultivation'])}、血气 {_format_game_number(cost['blood'])}、"
+                  f"源石 {_format_game_number(cost['sourceStone'])}、灵韵 {_format_game_number(cost['aura'])}。"), {}
 
 
 def edit_dungeon(st: dict[str, Any], name: str, field: str, value: str) -> tuple[bool, str]:
@@ -355,7 +359,7 @@ def edit_dungeon(st: dict[str, Any], name: str, field: str, value: str) -> tuple
 
 def dungeon_panel(st: Mapping[str, Any]) -> str:
     rows = _dungeons(dict(st))
-    lines = [f"【宇宙秘境】{len(rows)}/{MAX_DUNGEONS} 座｜灵韵 {int(st.get('aura', 0) or 0):,}"]
+    lines = [f"【宇宙秘境】{len(rows)}/{MAX_DUNGEONS} 座｜灵韵 {_format_game_number(int(st.get('aura', 0) or 0))}"]
     if not rows:
         lines.append("尚未开辟秘境。")
     for i, dg in enumerate(rows, 1):
@@ -410,7 +414,7 @@ def enter_dungeon(doc: Any, st: dict[str, Any], name: str, now: float,
     ext["potential"] = int(float(ext.get("potential", 0) or 0)) + rewards["potential"]
     st["aura"] = int(st.get("aura", 0) or 0) + rewards["aura"]
     return True, (f"【{name}】你踏破秘境法则（成功率 {chance:.0%}）：\n"
-                  f"修为 +{rewards['exp']:,}，血气 +{rewards['xueqi']:,}，"
+                  f"修为 +{_format_game_number(rewards['exp'])}，血气 +{_format_game_number(rewards['xueqi'])}，"
                   f"潜力 +{rewards['potential']}，灵韵 +{rewards['aura']}。"), rewards
 
 

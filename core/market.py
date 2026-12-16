@@ -22,6 +22,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any
@@ -367,10 +371,10 @@ def buy(state: dict, doc: PlayerDoc, stock: dict, shares: int, now: float) -> tu
     cost = shares * price
     fee = _fee(cost)
     if doc.stones < cost + fee:
-        return False, f"灵石不足：需 {cost + fee:,}（市价 {price:,}×{shares} 张 + 手续费 {fee:,}）。"
+        return False, f"灵石不足：需 {_format_game_number(cost + fee)}（市价 {_format_game_number(price)}×{shares} 张 + 手续费 {_format_game_number(fee)}）。"
     invested = sum(h["shares"] * find_stock(state, sid)["price"] for sid, h in acc["holdings"].items())
     if invested + cost > MAX_HOLDING_COST:
-        return False, f"持仓市值上限 {MAX_HOLDING_COST:,} 灵石，当前已达 {invested:,}。"
+        return False, f"持仓市值上限 {_format_game_number(MAX_HOLDING_COST)} 灵石，当前已达 {_format_game_number(invested)}。"
     doc.stones -= cost + fee
     hold = acc["holdings"].setdefault(stock["id"], {"shares": 0, "cost": 0})
     hold["shares"] += shares
@@ -378,7 +382,7 @@ def buy(state: dict, doc: PlayerDoc, stock: dict, shares: int, now: float) -> tu
     acc["invested"] += cost
     acc["fees"] += fee
     acc["last_trade"] = now
-    return True, (f"买入「{stock['name']}」{shares:,} 张 @ {price:,}，花费 {cost + fee:,} 灵石（含手续费 {fee:,}）。\n"
+    return True, (f"买入「{stock['name']}」{_format_game_number(shares)} 张 @ {_format_game_number(price)}，花费 {_format_game_number(cost + fee)} 灵石（含手续费 {_format_game_number(fee)}）。\n"
                   f"现价涨跌：{stock['changeBps']:+.0f}bps")
 
 
@@ -407,8 +411,8 @@ def sell(state: dict, doc: PlayerDoc, stock: dict, shares: int, now: float) -> t
     acc["last_trade"] = now
     if hold["shares"] == 0:
         acc["holdings"].pop(stock["id"], None)
-    return True, (f"卖出「{stock['name']}」{shares:,} 张 @ {price:,}，回款 {gross - fee:,}（手续费 {fee:,}）。\n"
-                  f"本笔盈亏：{profit:+,} 灵石｜累计已实现：{acc['realized']:+,}")
+    return True, (f"卖出「{stock['name']}」{_format_game_number(shares)} 张 @ {_format_game_number(price)}，回款 {_format_game_number(gross - fee)}（手续费 {_format_game_number(fee)}）。\n"
+                  f"本笔盈亏：{_format_game_number(profit, sign=True)} 灵石｜累计已实现：{_format_game_number(acc['realized'], sign=True)}")
 
 
 def take_loan(state: dict, doc: PlayerDoc, amount: int, now: float) -> tuple[bool, str]:
@@ -417,16 +421,16 @@ def take_loan(state: dict, doc: PlayerDoc, amount: int, now: float) -> tuple[boo
         return False, "你已有未结清的借款（#还款 或 #债务 查看）。"
     amount = int(amount)
     if not LOAN_MIN <= amount <= LOAN_MAX:
-        return False, f"借款额度 {LOAN_MIN:,} ~ {LOAN_MAX:,} 灵石。"
+        return False, f"借款额度 {_format_game_number(LOAN_MIN)} ~ {_format_game_number(LOAN_MAX)} 灵石。"
     net_worth = doc.stones + sum(h["shares"] * find_stock(state, sid)["price"]
                                  for sid, h in account_of(doc)["holdings"].items())
     if amount > net_worth * LOAN_ASSET_MULT:
-        return False, f"借款不得超过身家（{net_worth:,}）的 2 倍。"
+        return False, f"借款不得超过身家（{_format_game_number(net_worth)}）的 2 倍。"
     doc.stones += amount
     acc["loan"] = {"principal": amount, "initialPrincipal": amount,
                    "interest": 0, "interestCharged": 0,
                    "startSlot": state["slot"], "dueSlot": state["slot"] + LOAN_TERM_TICKS}
-    return True, (f"「钱万三」拍板借你 {amount:,} 灵石——日息 {LOAN_DAILY_BPS}bps，"
+    return True, (f"「钱万三」拍板借你 {_format_game_number(amount)} 灵石——日息 {LOAN_DAILY_BPS}bps，"
                   f"7 天内连本带息 #还款，逾期利滚利，莫怪商号无情。")
 
 
@@ -479,10 +483,10 @@ def repay(state: dict, doc: PlayerDoc, amount: int | None = None) -> tuple[bool,
     if amount is None:
         owed = int(debt * 1.5) if overdue else debt
         if doc.stones < owed:
-            return False, f"还款需 {owed:,} 灵石（本金 {principal:,} + 利息 {interest:,}），当前 {doc.stones:,}。"
+            return False, f"还款需 {_format_game_number(owed)} 灵石（本金 {_format_game_number(principal)} + 利息 {_format_game_number(interest)}），当前 {_format_game_number(doc.stones)}。"
         doc.stones -= owed
         acc["loan"] = None
-        return True, (f"【钱庄·还清】还清 {owed:,} 灵石（{'逾期罚息 1.5 倍' if overdue else '按期'}）。"
+        return True, (f"【钱庄·还清】还清 {_format_game_number(owed)} 灵石（{'逾期罚息 1.5 倍' if overdue else '按期'}）。"
                       f"「钱万三」笑道：「好信誉，下次再来。」")
     pay = min(int(amount), int(doc.stones), debt)
     if pay < 1:
@@ -496,9 +500,9 @@ def repay(state: dict, doc: PlayerDoc, amount: int | None = None) -> tuple[bool,
     acc["financeCost"] = int(acc.get("financeCost", 0)) + ip
     if loan["principal"] <= 0 and loan["interest"] <= 0:
         acc["loan"] = None
-        return True, f"【钱庄·还清】已还清 {pay:,} 灵石（先息后本），「钱万三」收起借据。"
-    return True, (f"还款 {pay:,} 灵石（先息 {ip:,} / 后本 {pp:,}）。"
-                  f"剩余本金 {loan['principal']:,}、利息 {loan['interest']:,}。")
+        return True, f"【钱庄·还清】已还清 {_format_game_number(pay)} 灵石（先息后本），「钱万三」收起借据。"
+    return True, (f"还款 {_format_game_number(pay)} 灵石（先息 {_format_game_number(ip)} / 后本 {_format_game_number(pp)}）。"
+                  f"剩余本金 {_format_game_number(loan['principal'])}、利息 {_format_game_number(loan['interest'])}。")
 
 
 def portfolio(state: dict, doc: PlayerDoc) -> dict:
@@ -529,7 +533,7 @@ def text(state: dict, doc: PlayerDoc | None = None) -> str:
             lines.append(f"· {s['name']}［已摘牌］")
             continue
         pct = s["changeBps"] / 100
-        lines.append(f"· {s['name']}（{s['sector']}·{s['risk']}险）：{s['price']:,} 灵石"
+        lines.append(f"· {s['name']}（{s['sector']}·{s['risk']}险）：{_format_game_number(s['price'])} 灵石"
                      f"（{pct:+.2f}%）")
     news = state["news"][-3:]
     if news:
@@ -555,14 +559,14 @@ def account_text(state: dict, doc: PlayerDoc) -> str:
             continue
         value = h["shares"] * stock["price"]
         total_value += value
-        lines.append(f"· {stock['name']}：{h['shares']:,} 张｜成本 {h['cost']:,}｜"
-                     f"市值 {value:,}｜浮盈 {value - h['cost']:+,}")
+        lines.append(f"· {stock['name']}：{_format_game_number(h['shares'])} 张｜成本 {_format_game_number(h['cost'])}｜"
+                     f"市值 {_format_game_number(value)}｜浮盈 {_format_game_number(value - h['cost'], sign=True)}")
     if not acc["holdings"]:
         lines.append("暂无持仓。")
-    lines.append(f"已实现盈亏：{acc['realized']:+,}｜累计手续费：{acc['fees']:,}")
+    lines.append(f"已实现盈亏：{_format_game_number(acc['realized'], sign=True)}｜累计手续费：{_format_game_number(acc['fees'])}")
     if acc.get("loan"):
-        lines.append(f"借款：{acc['loan']['principal']:,}（到期 #还款）")
-    lines.append(f"持仓总市值：{total_value:,}｜灵石：{int(doc.stones):,}")
+        lines.append(f"借款：{_format_game_number(acc['loan']['principal'])}（到期 #还款）")
+    lines.append(f"持仓总市值：{_format_game_number(total_value)}｜灵石：{_format_game_number(int(doc.stones))}")
     return "\n".join(lines)
 
 
@@ -573,9 +577,9 @@ def trend_text(state: dict, value: str) -> str:
     his = stock["history"][-16:]
     spark = " ".join(str(p["price"]) for p in his)
     lines = [f"--- {stock['name']} 走势 ---",
-             f"现价：{stock['price']:,}｜今日涨跌：{stock['changeBps'] / 100:+.2f}%",
+             f"现价：{_format_game_number(stock['price'])}｜今日涨跌：{stock['changeBps'] / 100:+.2f}%",
              f"近 {len(his)} tick：{spark}",
-             f"今日成交量：{stock['volume']:,}｜净流：{stock['netVolume']:+,}"]
+             f"今日成交量：{_format_game_number(stock['volume'])}｜净流：{_format_game_number(stock['netVolume'], sign=True)}"]
     if stock.get("cycle"):
         lines.append(f"商会周期：{stock['cycle']['type']}（至第 {stock['cycle']['endSlot']} tick）")
     return "\n".join(lines)
@@ -593,7 +597,7 @@ def tip(state: dict, doc: PlayerDoc, npc_name: str | None = None,
     shortcut: 原版 adverse 立场欺骗的完整文案省略，改为 favor 决定 60%~70% 命中率。
     """
     if doc.stones < TIP_COST:
-        return False, f"打听完需 {TIP_COST:,} 灵石茶水费。"
+        return False, f"打听完需 {_format_game_number(TIP_COST)} 灵石茶水费。"
     npc = find_npc(npc_name) if npc_name else None
     if npc_name and not npc:
         return False, f"灵市没有「{npc_name}」这位人物（#灵市人物 查名单）。"
@@ -624,7 +628,7 @@ def tip(state: dict, doc: PlayerDoc, npc_name: str | None = None,
     return True, (f"「{npc['name']}·{npc['title']}」压低声音：\n"
                   f"「{stock['name']}嘛……老夫近来{lean}。」\n"
                   f"「{hint}」\n"
-                  f"（茶水费 {TIP_COST:,} 灵石；30 分钟后 #灵市追问 {npc['name']} 可核验）")
+                  f"（茶水费 {_format_game_number(TIP_COST)} 灵石；30 分钟后 #灵市追问 {npc['name']} 可核验）")
 
 
 def chat(state: dict, name: str, doc: PlayerDoc | None = None) -> str:
@@ -676,7 +680,7 @@ def audit(state: dict, doc: PlayerDoc, npc_name: str,
     cached = any(t.get("cacheId") == cache_id for t in acc["tips"])
     fee = 0 if cached else AUDIT_COST
     if fee and doc.stones < fee:
-        return False, f"查账需 {fee:,} 灵石，当前 {doc.stones:,}。"
+        return False, f"查账需 {_format_game_number(fee)} 灵石，当前 {_format_game_number(doc.stones)}。"
     if fee:
         doc.stones -= fee
         acc["intelCost"] = int(acc.get("intelCost", 0) or 0) + fee
@@ -688,18 +692,18 @@ def audit(state: dict, doc: PlayerDoc, npc_name: str,
     trades = [t for t in ns.get("trades", [])
               if not stock or t["stockId"] == stock["id"]][-4:]
     lines = [f"--- 查账 · {npc['name']} ---",
-             f"（查账费 {fee:,} 灵石{'，本时段已付免收' if cached else ''}；只披露已发生成交，不含下一步计划）"]
+             f"（查账费 {_format_game_number(fee)} 灵石{'，本时段已付免收' if cached else ''}；只披露已发生成交，不含下一步计划）"]
     if trades:
         for t in trades:
             nm = next((s["name"] for s in state["stocks"] if s["id"] == t["stockId"]), t["stockId"])
             lines.append(f"· 第 {t['slot']} tick｜{nm}｜{'买' if t['side'] == 'buy' else '卖'}"
-                         f" {t['shares']:,} 张 @ {t['price']:,}")
+                         f" {_format_game_number(t['shares'])} 张 @ {_format_game_number(t['price'])}")
     else:
         lines.append("· 暂无成交记录。")
     hold = (ns.get("holdings", {}).get(stock["id"], {}) if stock else {})
     if stock:
-        lines.append(f"· 当前持有「{stock['name']}」{int(hold.get('shares', 0)):,} 张")
-    lines.append(f"· 可用灵石 {int(ns.get('cash', 0)):,}｜历史已实现盈亏 {int(ns.get('realized', 0)):+,}")
+        lines.append(f"· 当前持有「{stock['name']}」{_format_game_number(int(hold.get('shares', 0)))} 张")
+    lines.append(f"· 可用灵石 {_format_game_number(int(ns.get('cash', 0)))}｜历史已实现盈亏 {_format_game_number(int(ns.get('realized', 0)), sign=True)}")
     return True, "\n".join(lines)
 
 
@@ -734,7 +738,7 @@ def followup(state: dict, doc: PlayerDoc, npc_name: str) -> tuple[bool, str]:
         c["wrong"] = int(c["wrong"]) + 1
         c["favor"] = max(0, int(c["favor"]) - 3)
         verdict = "未兑现（熟悉度 -3）"
-    return True, (f"追问「{npc['name']}」：当时报价 {int(t['price']):,} → 核验价 {int(point['price']):,}，"
+    return True, (f"追问「{npc['name']}」：当时报价 {_format_game_number(int(t['price']))} → 核验价 {_format_game_number(int(point['price']))}，"
                   f"方向「{'看多' if t['direction'] > 0 else '看空'}」{verdict}。")
 
 
@@ -756,8 +760,8 @@ def debt_text(state: dict, doc: PlayerDoc) -> str:
     if not ds["has"]:
         return "「钱万三」账上干净，无欠款。"
     lines = ["--- 灵市债务 ---",
-             f"本金 {ds['principal']:,}｜未付利息 {ds['interest']:,}｜合计 {ds['debt']:,}",
-             f"净资产（含持仓市值）{ds['net']:+,}"]
+             f"本金 {_format_game_number(ds['principal'])}｜未付利息 {_format_game_number(ds['interest'])}｜合计 {_format_game_number(ds['debt'])}",
+             f"净资产（含持仓市值）{_format_game_number(ds['net'], sign=True)}"]
     if ds["insolvent"]:
         lines.append("「钱万三」收起笑容：「资不抵债，先还钱再谈别的。」")
     elif ds["overdue"]:

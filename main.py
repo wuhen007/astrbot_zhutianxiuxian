@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from .infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import asyncio
 import copy
 import contextvars
@@ -3336,7 +3340,7 @@ class ZhutianPlugin(Star):
                     "收割万灵精血、打爆位面、以血气再叩成仙路。帝道规则与皇道法则降临，"
                     "低境界修士全属性削减70%。\n圣体血脉可尝试输入 #驾驭大成圣体尸骸，触发短暂叫板大帝的救场彩蛋。\n"
                     f"【黑暗动乱】斩道王者以上玩家：{count}，六位至尊分别出世。\n"
-                    f"第一阶段：{state['bosses'][0]['名号']}·共享血量 {int(state['bosses'][0]['health']):,}。\n"
+                    f"第一阶段：{state['bosses'][0]['名号']}·共享血量 {_format_game_number(int(state['bosses'][0]['health']))}。\n"
                     f"强者可「{CMD_DARK_FIGHT}」参与帝战；大帝可「{CMD_DARK_RESCUE}」，圣体可「{CMD_DARK_CORPSE}」。")
                 outbox = dark_schedule_mod.outbox_record(message, targets, now, event_id)
                 outbox["unresolved_groups"] = unresolved_groups
@@ -4019,7 +4023,7 @@ class ZhutianPlugin(Star):
         ):
             delta = int(new) - int(old)
             if delta:
-                changes.append(f"{label} {'+' if delta > 0 else ''}{delta:,}")
+                changes.append(f"{label} {'+' if delta > 0 else ''}{_format_game_number(delta)}")
         crit = float(after.bao) - float(before.bao)
         if abs(crit) >= 0.0005:
             changes.append(f"暴击率 {'+' if crit > 0 else ''}{crit * 100:.1f}%")
@@ -4097,7 +4101,7 @@ class ZhutianPlugin(Star):
                 await self.db.init_boss(round_no, health, reward)
                 await self.db.conn.execute(
                     "DELETE FROM boss_ledger WHERE boss_round = ?", (round_no,))
-        logger.info(f"[zhutian] 妖王自动苏醒：第 {round_no} 轮，{eligible_count} 名仙界修士，血量 {health:,}")
+        logger.info(f"[zhutian] 妖王自动苏醒：第 {round_no} 轮，{eligible_count} 名仙界修士，血量 {_format_game_number(health)}")
         await self._push_to_subscribers(
             "auction", f"【全服公告】妖王已经苏醒,击杀者额外获得{boss.original_world_kill_bonus() // 10_000}w灵石")
         return True
@@ -4270,7 +4274,7 @@ class ZhutianPlugin(Star):
         body_entry = cultivate.physique_entry(doc, self.content.table("Level/炼体境界"))
         power = (st.atk + st.defense * 1.1 + st.hp * 0.5) / 10000   # 原版战力公式
         if power >= 1e8:
-            power_txt = f"{power / 1e8:.2f} 亿"
+            power_txt = _format_game_number(power)
         elif power >= 1e4:
             power_txt = f"{power / 1e4:.1f} 万"
         else:
@@ -4283,7 +4287,7 @@ class ZhutianPlugin(Star):
             for key, label in (("atk", "攻"), ("def", "防"), ("HP", "血"), ("bao", "暴")):
                 f_, r_ = equipment._split(item.get(key))
                 if f_:
-                    parts.append(f"{label}+{int(f_):,}")
+                    parts.append(f"{label}+{_format_game_number(int(f_))}")
                 elif r_:
                     parts.append(f"{label}+{r_:.0%}")
             lv = int((enh.get(slot, 0) or 0))
@@ -4317,13 +4321,17 @@ class ZhutianPlugin(Star):
             "physique": body_entry.get("level", ""),
             "title": (endless.title_of(endSt).get("name") or ""),
             "power": power_txt,
-            "exp": doc.exp, "req": req,
+            "exp": _format_game_number(doc.exp, group_below=False),
+            "req": _format_game_number(req, group_below=False),
             "next": nxt["level"] if nxt else "",
             "progress": min(100.0, doc.exp / req * 100) if req else 100.0,
-            "hp_cur": hp_cur, "hp_max": hp_max,
-            "xueqi": int(float(doc.ext.get("xueqi", 0) or 0)),
-            "stones": doc.stones,
-            "atk": st.atk, "defense": st.defense, "hp": st.hp,
+            "hp_cur": _format_game_number(hp_cur, group_below=False),
+            "hp_max": _format_game_number(hp_max, group_below=False),
+            "xueqi": _format_game_number(int(float(doc.ext.get("xueqi", 0) or 0)), group_below=False),
+            "stones": _format_game_number(doc.stones, group_below=False),
+            "atk": _format_game_number(st.atk, group_below=False),
+            "defense": _format_game_number(st.defense, group_below=False),
+            "hp": _format_game_number(st.hp, group_below=False),
             "bao": f"{st.bao:.0%}" if st.bao else "",
             "set_lines": list(st.set_lines),
             "equips": equips,
@@ -4342,9 +4350,11 @@ class ZhutianPlugin(Star):
             + (f"｜称号：{data['title']}" if data["title"] else ""),
             f"战力：{data['power']}",
             f"修为：{data['exp']}" + (f" / {data['req']}（下一境 {data['next']}）" if nxt else "（已臻化境）"),
-            f"气血：{hp_cur} / {hp_max}｜血气：{data['xueqi']:,}",
-            f"灵石：{doc.stones}",
-            f"攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}"
+            f"气血：{data['hp_cur']} / {data['hp_max']}｜血气：{data['xueqi']}",
+            f"灵石：{_format_game_number(doc.stones, group_below=False)}",
+            f"攻击 {_format_game_number(st.atk, group_below=False)}"
+            f" · 防御 {_format_game_number(st.defense, group_below=False)}"
+            f" · 血量 {_format_game_number(st.hp, group_below=False)}"
             + (f" · 暴击 {st.bao:.0%}" if st.bao else ""),
         ]
         if data["linggen"]:
@@ -4382,7 +4392,7 @@ class ZhutianPlugin(Star):
             note = f"降妖中（已 {int(elapsed)} 分钟"
             note += f"，计划 {planned} 分钟" if planned else ""
             work_rate = await self._work_stones_per_min(doc, now)
-            note += f"，现在归来可得灵石 {int(floored * work_rate):,}）"
+            note += f"，现在归来可得灵石 {_format_game_number(int(floored * work_rate))}）"
             lines.append("状态：" + note)
             state_note = note
         elif doc.state == "秘境中":
@@ -4410,15 +4420,15 @@ class ZhutianPlugin(Star):
         exp = int(preview.exp) - int(doc.exp)
         blood = int(preview.ext.get("xueqi", 0) or 0) - int(doc.ext.get("xueqi", 0) or 0)
         if exp:
-            rewards.append(f"修为 +{exp:,}")
+            rewards.append(f"修为 +{cultivate.format_large_number(exp)}")
         if blood:
-            rewards.append(f"血气 +{blood:,}")
+            rewards.append(f"血气 +{cultivate.format_large_number(blood)}")
         rewards.extend(f"消耗 {name} ×{-delta}" for name, delta in deltas.items() if delta < 0)
         return "｜".join(rewards) or "无收益（闭关未满一个周期）", deltas
 
     def _help_groups(self) -> list[dict]:
         """帮助指令分组（出图与纯文本回退同源）。"""
-        groups = [{'title': '基础修炼', 'lines': [(CMD_START, '踏入仙途，创建角色'), (CMD_STATUS, '查看状态（含灵根）'), (CMD_UPDATE_NOTES, '查看最近 10 条玩法调整与修复'), (CMD_SIGN, '每日签到领灵石'), (f'{CMD_CLOSED} 120分钟', '闭关修炼（时长可省略）'), (CMD_OPEN, '出关结算（×灵根效率）'), (f'{CMD_WORK} 120分钟', '降妖赚灵石（时长可省略，气血 200+）'), (CMD_WORK_END, '降妖归来结算（×灵根效率）'), (CMD_BREAK, '境界突破'), (CMD_BODY_BREAK, '炼体突破（血气支付，失败气血逆冲）'), (CMD_BODY_MY, '炼体境界与肉身属性')]}, {'title': '灵根天资', 'lines': [(CMD_LG_AWAKEN, '觉醒灵根（0-3 阶，每阶四维 +25%）'), (CMD_CARD_BUY, '购买道法卡（日/周/月卡）'), (f'{CMD_RESCUE} @玩家', '寿元耗尽 24h 内救回（500 万灵石）'), (CMD_LINGGEN, '查看灵根（/我的灵根 同效）'), ('天命轮回丹', '按当前天资提升等级；高阶天资需要更多丹药'), ('洗根水', '每瓶重抽一次灵根；批量使用以最后结果为准'), ('神心丹', '可用于灵根重塑；不会提升天资等级'), ('#丹药效果', '查看当前生效的丹药 buff')]}, {'title': '每日任务', 'lines': [(CMD_TASK_GET, '接取/刷新今日三任务'), (CMD_TASK_MY, '查看任务进度'), (CMD_TASK_SUBMIT, '提交结算（步进奖励）'), (CMD_TASK_CLAIM, '领取终极奖励')]}, {'title': '源版帮助目录', 'lines': [(f'{CMD_HELP} 目录', '诸天/灵根/职业/活动/小世界/师徒/基础/宗门/设置/星海/周年/通用/扩展/世界')]}, {'title': '职业体系', 'lines': [(f'{CMD_JOB} 职业名', '转职（需对应转职凭证）'), (f'{CMD_JOB_SWAP} 职业名', '切换副职'), (CMD_JOB_MY, '查看主职与副职'), (f'{CMD_PLANT} 分钟', '采药（采药师，15 分钟周期）'), (CMD_PLANT_END, '结束采药结算'), (CMD_SPIRIT_FORM, '仙古境界达洞天后，消耗 2000 万修为与血气凝聚灵身'), (CMD_DEITY_FORM, '秘境六阶后，消耗 2000 万修为与血气凝聚道宫神祇'), (f'{CMD_SPIRIT_PROXY} [分钟/小时/天]', '采药师专属，最多 2 天；重启后任务保留'), ('#灵身代行采矿 [分钟/小时/天]', '采矿师专属，按境界、灵性和命格结算矿材'), ('#灵身代行狩猎 [分钟/小时/天]', '猎户专属，按境界、灵性结算野味'), ('#灵身代行寻源 [分钟/小时/天]', '源师专属，获得纳戒源石道具与凡源药'), ('#灵身代行地脉引气 [分钟/小时/天]', '源地师专属，获得上品/超品/神源石道具与地源药'), ('#灵身代行寻脉定源 [分钟/小时/天]', '源天师专属，可能觅得龙脉精华'), (CMD_SPIRIT_PROXY_END, '结算灵身采集，材料与经验在同一事务入库'), (f'{CMD_DEITY_PROXY} [分钟/小时/天]', '采药师专属，神祇倍率 55%～95%'), (f'{CMD_DEITY_MINE_PROXY} [分钟/小时/天]', '采矿师专属，神祇倍率 55%～95%'), (f'{CMD_DEITY_HUNT_PROXY} [分钟/小时/天]', '猎户专属，结算五种猎物与神祇/职业经验'), ('#神祇代行寻源 [分钟/小时/天]', '源师专属，获得纳戒源石道具与凡源药'), ('#神祇代行地脉引气 [分钟/小时/天]', '源地师专属，获得上品/超品/神源石道具与地源药'), ('#神祇代行寻脉定源 [分钟/小时/天]', '源天师专属，获得神源道具与神祇/职业经验，15% 概率获得龙脉精华'), (CMD_DEITY_PROXY_END, '结算神祇代行并晋升神祇重天'), (f'{CMD_MINE} 分钟', '采矿（采矿师，30 分钟周期）'), (CMD_MINE_END, '结束采矿结算'), (f'{CMD_MAKE} 符名 数量', '制作符箓（符师，必成）'), (f'{CMD_OCC_PRODUCE} 分钟', '产线（猎户/侠客/唤魔者/源师/源地师/源天师/阵法师）'), (CMD_OCC_PRODUCE_END, '结束产出结算（物品/源石/灵石 + 职业经验）')]}, {'title': '黑暗动乱 · 神魄', 'lines': [(f'{CMD_DARK_OPEN} / {CMD_DARK_CLOSE}', '管理员开启/关闭黑暗动乱'), (CMD_DARK_STATUS, '禁区至尊状态'), (CMD_DARK_FIGHT, '平定当前至尊（秘境第 12 境+，5 分钟 CD，六阶段共享战场）'), (CMD_DARK_RANK, '帝战贡献榜'), (CMD_DARK_RESCUE, '大帝权柄救场，护住本轮一个未毁位面（需大祭毁灭时钟活动）'), (CMD_DARK_CORPSE, '圣体血脉唤醒尸骸，获得三场帝战增援'), (CMD_FORBID_CLEANSING, '查看跨服恶性违禁品清算进度'), (CMD_FORBID_FIGHT, '持宝者迎战清算（胜得道天残响）'), (CMD_FORBID_DAO, '查看大道至宝惊鸿显化'), (CMD_FORBID_SEEK, '抵达坐标后认主大道至宝（每人一次）'), (f'{CMD_FORBID_OPEN_CLEANSING} [至宝名]', '管理员开启违禁品清算'), (f'{CMD_FORBID_OPEN_DAO} [至宝名]', '管理员开启大道至宝惊鸿'), (CMD_SHENPO, '炼神魄（锻神池，2 分钟 CD，胜则神魄+5 血气+）'), (CMD_SHENPO_ALL, f'一键炼神魄（遇败即止，每次最多连破 {SHENPO_BATCH_LIMIT} 段）'), (CMD_TOWER_RANK, '镇妖塔层数榜（前十，附神魄段数）')]}, {'title': '神界邪道', 'lines': [(CMD_OFFER, '供奉神石（进度 /200，魔道值>0 被拒）'), (f'{CMD_CANWU} 次数', '参悟神石（8 石/次得限定丹药）'), (f'{CMD_STONE} 次数', '敲开闪闪发光的石头（赌石）'), (CMD_SHENJIE, '踏入神界（供奉圆满+220 万灵石+每日 1 次）'), (CMD_SHENJIE_END, '神界归来结算'), (CMD_EVIL, '我的邪道（魔道值/业力）')]}, {'title': '小世界', 'lines': [(f'{CMD_WORLD_CREATE} 世界名', '开辟小世界（成仙+世界石×1）'), (CMD_WORLD_UP, '演化升级（1-5 级，材料逐级）'), (CMD_WORLD_MY, '查看世界总览'), (CMD_WORLD_AVATAR, '分身化入（100 万修为开启挂机）'), (CMD_WORLD_HARVEST, '收获资源与成熟作物（96h 封顶×流速）'), (f'{CMD_WORLD_PLANT} 种子名', '栽种神药（#种植指南 查看）'), (f'{CMD_WORLD_BATCH} 种子名', '一键种植'), (CMD_WORLD_WATER, '一键浇灌（生长-30 分，6h 冷却）'), (CMD_WORLD_WORKSHOP, '工坊总览（灵田/丹房/器阁/符台/矿脉 + 守卫）'), (f'{CMD_WORLD_WORKSHOP_UP} 名称', '升级工坊（灵石 + 世界石）'), (CMD_WORLD_GUARD, '募请守卫（每级偷菜成功率 -15%）'), (CMD_WORLD_RIPEN, '催熟全部在种作物（每株 800 万灵石，-24h）'), (f'{CMD_WORLD_STEAL} @某人', '潜入他人小世界偷一株成熟神药（有守卫则可能被抓）'), (f'#使用材料名创造环境', '8 道具造 8 环境（高阶神药门槛/产量加成）'), (CMD_WORLD_TEMPLE, '建立败天神殿（源石 2 万+世界石 15，每 4h 产源石/感悟）'), (CMD_WORLD_JIAOGUAN, '乾坤造化瓶全田 -25% 生长时间'), ('#使用草木精华露/岁月流金沙/掌天灵液 第N号', '单株 -25%/50%/75% 生长时间'), ('#一键浇灌草木精华露/岁月流金沙/掌天灵液', '全田 -3h/6h/12h'), (CMD_WORLD_HABITAT, '栖息地名册（仙宠/精力/工坊物资）'), (f'{CMD_WORLD_PLACE} 仙宠名', '安置纳戒仙宠入驻栖息地'), ('#分配仙宠名到工坊名', '派往灵田/丹房/器阁/符台/矿脉干活（收获时产出）'), (f'{CMD_WORLD_RECALL} 仙宠名', '召回休息（别名 #处理分配）'), (f'{CMD_WORLD_GUARD_SET} 仙宠名', '设为守卫（每只再 -15% 偷菜成功率）'), (CMD_WORLD_GUARD_UNSET, '撤下仙宠守卫'), (CMD_WORLD_TAME, '驯服野外仙兽（收获时偶遇，封灵符 50/70/90%）'), (CMD_WORLD_TOUR, '图中巡游（需执掌山河社稷图，额外结算 6h，72h CD）')]}, {'title': '师徒道侣', 'lines': [(f'{CMD_RECRUIT_ON} / {CMD_RECRUIT_OFF}', '开启/关闭收徒'), (f'{CMD_BAISHI} @师傅', '拜师（师傅须开收徒，解除后 3h CD）'), (CMD_SHITU_END, '解除师徒关系'), (f'{CMD_MY_TUDI} / {CMD_MY_SHIFU}', '我的弟子 / 我的师门'), (CMD_SHIFU_LIST, '查看收徒中的前辈'), (CMD_SHITU_TRIAL, '师徒试炼（每日 1 次，胜得积分 200+灵石）'), (CMD_SHITU_SUBMIT, '提交师徒任务（徒弟每日积分 50）'), (f'{CMD_SHITU_SHOP} / {CMD_SHITU_EX} 物品', '师徒商店与兑换'), ('结为道侣 @道友', '求婚（定情信物×1，对方 60 秒内我愿意）'), (CMD_SHUANGXIU, '双修（道侣修为+亲密度，1h CD）'), ('断绝姻缘 / #查询亲密度', '道侣解除与亲密度')]}, {'title': '锻造补充', 'lines': [(f'{CMD_RECAST} 原名 新名', '神兵重铸（重铸卡改名，穿戴同步）')]}, {'title': '管理', 'lines': [(f'{CMD_GIVE_STONES} @玩家 数量', '旧直接补发指令已停用，改用群主发放单'), (f'{CMD_VIEW_PLAYER} @玩家', '查看玩家档案（管理员）'), (f'{CMD_RESET_TASK} @玩家', '重置每日任务（管理员）'), (f'{CMD_BAN} / {CMD_UNBAN} @玩家', '打入天牢 / 赦免（管理员）')]}, {'title': '天机阁', 'lines': [('#天机阁', '天机阁商店（仙兽玉/白泽玉代币）'), ('#天机阁兑换 物品 数量', '兑换'), ('#天机符楼', '符楼商店（需邀请函，顶级灵石代币）'), ('#天机符楼兑换 物品 数量', '兑换'), ('双修彩蛋', '特定体质道侣双修可融合更高灵根（圣体道胎/终焉神魔体/混沌体）')]}, {'title': '本命帝兵', 'lines': [(f'{CMD_DB_FORGE} 仙金*帝兵名', '炼制本命帝兵（名称须含剑/鼎/枪/钟/塔等形态字）'), (CMD_DB_MY, '查看帝兵（品阶/潜力/融合/蕴养）'), (f'{CMD_DB_FUSE} 仙金名', '融合仙金提潜力（每种限一次，九金齐备解锁雷劫）'), (CMD_DB_TRIB, '雷劫洗礼进阶（需九金全融合）'), (f'{CMD_DB_NURTURE} 次数', '蕴养（修为血气各 2000 万/次，三维 +50 万）'), (f'{CMD_DB_RENAME} 新名', '更名（仍须含形态字）'), (f'{CMD_DB_INSCRIBE} 铭文', '刻写铭文（圣兵起/超凡入圣，每阶一道）')]}, {'title': '历练寻宝', 'lines': [(CMD_TOWER, '挑战当前层（胜+5 层得灵石，败罚灵石）'), (CMD_TOWER_ALL, '连打到战败或 60 层（每层回满血）'), (CMD_PET_SEND, '派仙宠寻宝（800 万灵石，120 分钟）'), (CMD_PET_COLLECT, '召回收获（每 4 分钟 1 次，最多 8 次）'), (CMD_RAID_LIST, '洗劫地点一览'), (f'{CMD_RAID_SPY} 地点', '花 0.3×价格打探收获'), (f'{CMD_RAID} 地点', '洗劫（强化费+战斗，2h CD，魔道值+）'), (f'{CMD_GIFT_FLOWER} @道侣', '赠百合花篮（亲密度 +10）'), (f'{CMD_GIFT} @道友 物品*数量', '转移可赠物品（装备和唯一物品不可赠）'), (f'{CMD_ADDICT} 地点*次数', '沉迷秘境（1-12 次，限时挂机）'), (CMD_ADDICT_CLAIM, '沉迷到点一次性结算'), (CMD_ADDICT_CLEAR, '清除沉迷记录')]}, {'title': '位面旅行', 'lines': [(CMD_PLANE, '诸天星路：当前位置/记忆坐标/11 位面航程'), (f'{CMD_PLANE_MAP} [位面]', '位面方图（区域/地点/未探灰化）'), (f'{CMD_PLANE_GO} x,y', '界内移动（首次抵达地点得灵石+修为）'), (f'{CMD_PLANE_MARK} 位面名', '消耗 5000 万灵石将已记忆的位面锚点刻入传送阵'), (CMD_PLANE_DESTROY, '管理员：抹除位面（记录来源，界门永闭）'), (CMD_PLANE_REPAIR, '管理员：修复毁灭位面'), (f'{CMD_PLANE_REMEMBER} 位面', f'记坐标（星图×1，或灵石 {plane.STAR_MAP_ALT_COST:,}）'), (CMD_PLANE_KNOWN, '坐标记忆与地点探索度'), (f'{CMD_PLANE_CLUE} 位面', f'求购线索（{plane.CLUE_COST:,} 灵石）'), (CMD_PLANE_EXPLORE, '每日一次，概率补全未记位面坐标'), (f'{CMD_PLANE_TRAVEL} 位面', '穿梭（耗修为/血气，按等级差计时）'), (CMD_PLANE_ARRIVE, '抵达落位')]}, {'title': '裂界副本', 'lines': [(CMD_RIFT, '仙界、太初星墟每 2000 世界年分别判定，持续 4 小时'), (CMD_RIFT_SIGN, '群聊每日签到，领取巡界玉符与探索奖励'), (CMD_RIFT_ENTER, '到达入口坐标并消耗巡界玉符进入'), (f'{CMD_RIFT_STABLE} / {CMD_RIFT_LOOT} / {CMD_RIFT_FORCE}', '最多三层：稳阵/寻宝/强攻，失败结算一半战利品'), (CMD_RIFT_OUT, '撤离并结算界源、修为与血气'), (CMD_RIFT_EXCHANGE, '独立查看界源兑换清单')]}, {'title': '时代与天地法则', 'lines': [(f'{CMD_ERA_SHOW} / #时代', '五时代轮转：突破成功率/消耗系数/秘境出金率/纪元进度'), (CMD_ERA_ADVANCE, '管理员跨越一个时代'), (CMD_ERA_SET, '管理员拨动世界历法：#设置时代 0-4 [年份]'), (f'{CMD_ERA_RESHAPE} 低级 中级 高级', '地仙以上改写秘境三档出金率'), (f'{CMD_ERA_SEAL} @玩家', '源天师 100 万源石镇人入神源（黄金大世自解）'), (f'{CMD_ERA_UNSEAL} @玩家', '源天师/管理员破封')]}, {'title': '千年灾劫', 'lines': [(CMD_ERA_STATUS, '纪元/灾难状态/域外灾厄与魔主一览'), (CMD_CALAMITY_LIST, '域外灾厄列表（战斗与领奖状态）'), (f'{CMD_CALAMITY_FIGHT} 编号', '讨伐域外灾厄（15 分钟冷却，胜后领取战利品）'), (CMD_CALAMITY_CLAIM, '领取域外战利品（残页/遗珍/强化道具）'), (CMD_OVERLORD_INFO, '灾厄魔主状态与贡献榜'), (f'{CMD_OVERLORD_FIGHT} [1-100]', '讨伐魔主（单次最多 100 层）'), (CMD_OVERLORD_CONTRIB, '魔主贡献明细'), (CMD_OVERLORD_CLAIM, '领取魔主战利品（裂界残忆 35%）'), (CMD_OVERLORD_REFINE, '天魔炼化魔主（需魔道/岁云，魔道值 +50）'), (CMD_FOREIGN_COMBINE, '10 枚域外残页合成 1 部域外功法'), (f'{CMD_CALAMITY_SUMMON} [类型] [数量]', '管理员召唤域外灾厄'), (CMD_ERA_NEXT, '管理员推进下一千年（1000/2000 年触发灾难）'), (CMD_ERA_LOSSES, '查看纪元损失与位面青睐'), (CMD_ERA_CHARM, '使用星宇护身符（免疫下一次损失）'), (CMD_ERA_EVENTS, '位面大事件记录'), (CMD_KARMA, '业力与位面青睐（业力高则突破成功率下降，青睐可在悟道时换 +20%）')]}, {'title': '彼岸古文明', 'lines': [(CMD_ANCIENT, '四章贡献链状态（全服共享进度 + 你的贡献）'), (f'{CMD_ANCIENT_PUSH} [章节]', '推进当前/指定章节：连战两场，胜则贡献进度'), (f'{CMD_ANCIENT_CLAIM} 章节', '领取已通关章节奖励（需有贡献，每章一次）')]}, {'title': '团本讨伐', 'lines': [(f'{CMD_TR_CREATE} 名字', '创建讨伐队伍（5 人，24h 有效）'), (f'{CMD_TR_JOIN} 队伍码', '加入队伍'), (CMD_TR_START, '队长发起讨伐（按全队均攻定标）'), (CMD_TR_HIT, '出手（每日 3 次，20 秒间隔）'), (CMD_TR_INFO, '队伍信息 / Boss 血条 / 伤害榜'), (CMD_TR_LIST, '招募中的团本'), (CMD_TR_CLAIM, '结算明细（击杀时已自动发放）'), (CMD_TR_DISMISS, '解散队伍（队长）')]}, {'title': '无尽劫境', 'lines': [(f'{CMD_ENDLESS_START} [世界]', f'开启无尽劫环（{endless.ENTRY_ITEM}×1 + 心神 {endless.SPIRIT_HEART_COST}，第 {endless.ENTRY_REALM} 境）'), (CMD_ENDLESS_MAP, '劫途星图：十行劫环·十一类节点（征伐/天骄/潮汐/遗府/祭坛/镜世/裂隙/商队/强援/灾厄/天关）'), (f'{CMD_ENDLESS_ROUTE} 1-3', '定途'), (CMD_ENDLESS_NEXT, '推进当前层（战斗/机缘/休整）'), ('#无尽下一层 / #无尽挑战', '推进当前层的兼容别名'), (f'{CMD_ENDLESS_PICK} 1-3', '道法三选一'), (f'{CMD_ENDLESS_CHECKPOINT} 1-3', '劫后问道（第 3/6/9 层）'), ('#劫后选择 1-3', '劫后问道的原版兼容别名'), (CMD_ENDLESS_BUILD, '本局道法/神器/三维'), (CMD_ENDLESS_QUIT, '撤离，带出劫境道痕'), ('#退出无尽劫境', '撤离的原版兼容别名'), (f'{CMD_ENDLESS_TIER} / #劫境难度 A2', '难度 A1-A10（通关解锁）'), (CMD_ENDLESS_SHOP, '劫境道痕商店（每日限购）'), (f'{CMD_ENDLESS_BUY} 编号[*数量]', '购买（如 #无尽购买 叩仙丹*3）'), (CMD_ENDLESS_MERCHANT, '劫境商人（局内，每层 4 件折扣货）'), (f'{CMD_ENDLESS_MERCHANT_BUY} 1-4', '用未带出的道痕购买'), (CMD_ENDLESS_TITLES, '称号（#佩戴称号 名称）'), (CMD_ENDLESS_WEEKEND, '周末免费入场额度'), (f'{CMD_ENDLESS_CELESTIAL} / #无尽天象', '今日天象'), (CMD_ENDLESS_RANK, '劫境排名'), (CMD_ENDLESS_META, '万劫道碑（永久强化）｜#参悟道碑 节点名'), ('#装配厉鬼拼图 名称 / #卸下厉鬼拼图 名称 / #更换厉鬼拼图 原名 新名 / #拓展拼图槽', '厉鬼拼图（需先参悟，槽位 2500 道痕/格）'), (CMD_ENDLESS_TREASURE, '无尽至宝（通关解锁/升级/装备）'), (f'{CMD_ENDLESS_SWEEP}*次数 / #使用无尽扫荡券*次数', '最高层向前最多10层；每次消耗扫荡券，普通玩家另耗秘钥和30点心神，岁云免后二项'), (CMD_ENDLESS_REROLL, '劫机重演（需道碑参悟，刷新三选一）'), (CMD_ENDLESS_RECIPE, '参悟无尽秘钥配方（消耗配方道具，解锁炼制资格）'), (f'{CMD_ENDLESS_FUSION} 武器/护具/法宝*装备名', '万象归一：数值套装吞纳百分比装备（耗归一神符）'), (CMD_ENDLESS_VOUCHER, '激活体验卡：下一次开启劫境自带 1 级他化自在法')]}, {'title': '灵界裂缝', 'lines': [(CMD_LINGJIE, '裂缝状态：坐标 / 坍塌倒计时 / 你的界印'), (f'{CMD_LINGJIE_GOTO} 12,34', '前往凡间坐标（0~999）'), (CMD_LINGJIE_EXPLORE, '进入裂缝探索（15 分钟，洞照境起）'), (CMD_LINGJIE_ANCHOR, '界隙锚符：同一裂缝追加 1 重界印'), (CMD_LINGJIE_OPEN, '管理员开启一道灵界裂缝（6 小时现世）')]}, {'title': '彼岸世界', 'lines': [(CMD_OSW, '沧澜界世界：坐标 / 星辰阶段 / 探索贡献 / 道标 / 移动路径'), (f'{CMD_OSW_LEAVE}', '离开沧澜界（写回世界状态）'), (f'{CMD_OSW_STATUS} [坐标]', '世界状态与星辰进度（坐标可选，默认中心）'), (f'{CMD_OSW_COORD}', '当前坐标（在沧澜界内）'), (f'{CMD_OSW_OBSERVE} [范围]', '观测半径内星辰（默认 1）'), (f'{CMD_OSW_GOTO} 6,4', '前往星辰坐标（六边形坐标，路径由相邻大星组成）'), (f'{CMD_OSW_EXPLORE} 数值', '贡献探索度（须已踏足，建道标需达标）'), (f'{CMD_OSW_ANCHOR}', '建立道标（须已踏足且探索贡献达标）'), (f'{CMD_OSW_CLEAR}', '完成大星（须已建立道标）'), (f'{CMD_OSW_NEAREST}', '最近可进入星辰（默认半径内）')]}, {'title': '剧情人物', 'lines': [(CMD_NPC, '剧情人物图鉴（11 位 · 立绘/关系/线索）'), (f'{CMD_NPC} 名字', '人物档案（好感/关系/近事/机缘）'), (f'{CMD_FIERCE_TALK} / {CMD_SU_TALK}', '交流 +5~8 好感（每日 3 次）'), (CMD_FIERCE_ASK, '狠人请教（180 好感，授功法）'), ('#柳神论道 / #柳神交流 / #柳神请教 问题', '柳神三式（每日 3 次，给修为+血气，4 级掉柳神法残篇）'), ('#张五爷交流 / #张五爷请教 问题 / #张五爷论源', '张五爷三式（每日 3 次，给源石，高关系掉源天神觉/超品源石）'), ('#柳神奖励补发 / #张五爷奖励补发', '补发关系里程碑奖励'), (CMD_SU_ASK, '苏灵请教（240 好感，每日推演，10 次领悟终极）'), (CMD_HEI, '黑皇：交流 / #黑皇阵法 / #请黑皇刻阵 阵法名'), (CMD_PROTECT_MY, '护道之约（480 好感可立约，濒死自动出手）'), (CMD_ESSENCE, '凝聚精血（特殊体质每 7 天 1 份）')]}, {'title': '魔头禁术（PvP）', 'lines': [(CMD_EVIL, '邪道面板（魔道值/魔功/魂印/魂奴）'), (CMD_EVIL_MAGIC, '修炼魔功（魔道值换三维永久加成，10 层）'), (f'{CMD_EVIL_MOSHI} 数量', '供奉魔石（每颗魔道值 +20）'), (f'{CMD_EVIL_SLAY} @目标', '镇魂（魔道100+境界30+，24h CD，7 天保护期）'), (f'{CMD_EVIL_DISPOSE} 烙印/灭魂/夺果', '处置战果（烙印=魂印+魂奴 / 灭魂=遗蜕 / 夺果=待炼道果）'), (CMD_EVIL_REFINE, '炼化遗蜕（修为+魔道值；也可「#炼制人傀」）'), (CMD_EVIL_BREAK, '冲击魂印（50 万灵石，12h CD）'), (CMD_PUP_MY, '人傀 / 外来道果 / 杂质面板（见下组）')]}, {'title': '源石坊赌石', 'lines': [(f'{CMD_STONE_MARKET} [外园/地字号/天字号]', '当日 5 块原石（外园 5 万灵石起）'), (f'{CMD_STONE_INSPECT} 序号', '勘石看线索（1 万灵石）'), (f'{CMD_STONE_BUY} 序号 [档位]', '购石后选择切法；层层剥石可回购异象'), (f'{CMD_STONE_LEDGER} / #源石坊记录', '源石坊收支、连续空石与奇珍记录'), (f'{CMD_STONE_EXCHANGE} 数量', '源石兑灵石（汇率 10）'), (CMD_STONE_KING_VIEW, '查看本群本周镇园石王与助切人数'), (CMD_STONE_KING_JOIN, '本群投入 300,000 源石助切；3 人开切，各群状态独立'), (CMD_SOURCE_DUEL, 'NPC 源术对决；石料费开局扣除，五分钟内五选三'), (f'{CMD_SOURCE_DUEL_CHOICE} 1 3 5 [平注/加注/豪赌]', '选择三石并结算；胜负平按切源与押注结算')]}, {'title': '位面天骄', 'lines': [(CMD_TJ_LIST, '八位天骄：在世/轮回中、气血、赏格'), (f'{CMD_TJ_STATUS} 姓名', '细节：仇恨档位、踪迹、冷却、贡献榜'), (f'{CMD_TJ_TRACE} 姓名', '300 万灵石 / 3 万源石买 24 小时踪迹'), (f'{CMD_TJ_SHARE} 姓名 @玩家', '把已知踪迹共享给道友'), (f'{CMD_TJ_FIGHT} 姓名', '讨伐（90 分钟冷却，单场至多削 40% 气血）'), (f'{CMD_TJ_HATRED} [姓名]', '六档仇恨：杀得越多，它越容易从你手里逃走'), (f'{CMD_TJ_RANK} [姓名]', '伤害贡献榜；击杀时前三名另加 30%/20%/10%'), (f'{CMD_TAINT_SHOW} / {CMD_TAINT_FIX}', '查看 / 修复被天骄污损的装备（比例属性 -20%）')]}, {'title': '势力', 'lines': [(CMD_FACTION_LIST, '三大势力：等级/成员/基金/门槛'), (f'{CMD_FACTION_JOIN} 名字', '加入（首人自动为宗主，俸禄 ×2）'), (CMD_FACTION_LEAVE, f'退出（宗主退出自动传位；按钮不可用时：{CMD_FACTION_QUIT_CONFIRM} / {CMD_FACTION_QUIT_CANCEL}）'), ('#加入摇光 / #加入瑶池', '快捷加入对应圣地'), ('#职位晋升', '按职位表晋升（境界/资质/灵石三重门槛，部分阶含考核）'), ('#领取摇光俸禄 / #领取瑶池俸禄', '对应势力每日俸禄'), ('#开启剑云海秘库 / #开启剑宫宝库', '分别供剑云海弟子、岁云剑宫宫主开启，与势力俸禄共享每日额度'), (f'{CMD_FACTION_CONTRIB} 灵石数', '1 灵石 = 2 点贡献；每 20 万贡献升 1 级'), (CMD_FACTION_SALARY, '按所属势力职位领取源石，每日一次，与宝库共享额度'), (CMD_FACTION_STATUS, '本势力与你的贡献/俸禄')]}, {'title': '问仙令', 'lines': [(CMD_WXL, '通行证面板（激活后：等级/经验/任务）'), (CMD_WXL_CLUE, '求取问仙线索（300 万灵石）'), (CMD_WXL_EXPLORE, '循迹线索（3 处，最后一处计入试炼）'), (CMD_WXL_ACT, '完成 7 日任务、开辟内景地、击败天骄与最终寻迹后激活'), (CMD_WXL_DAILY, '领取已完成的每日任务（每项 500 经验）'), (f'{CMD_WXL_CLAIM} 等级', '领取升级奖励'), (CMD_WXL_WEEKLY, '领取每周任务（3000 经验）')]}, {'title': '诸天世界深度', 'lines': [(f'{CMD_CLOW_DECK} 风*翔*影', '库洛牌编组（无参查看 4 组合）'), (CMD_MOON_TRIAL, '月之审判（10 牌+境界，两次失败保底）'), (CMD_DREAM_TRIAL, '梦之试炼（52 牌+熟练度 100 三重梦境）'), (CMD_SAKURA_ADV, '小樱进阶（星之杖→梦之杖）'), (f'{CMD_DECADE_DECK} 空我*龙骑*Faiz', '骑士卡编组'), (CMD_FINAL_RIDE, '最终攻击驾驭（镜3阶+卡组+融合度60）'), (f'{CMD_REDEEM_MIRACLE} [@道友]', '救赎（鹿目圆化身+希望碎片）')]}, {'title': '诸天镜主线', 'lines': [('#使用诸天镜', '绑定诸天镜（天机阁 2 仙兽玉兑换）'), (CMD_MIRROR, '镜阶/镜能/材料/化身总览'), (CMD_MIRROR_REFINE, '淬炼升阶（1-7 阶，材料探索获取）'), (CMD_MIRROR_WORLDS, '十大投影世界与门槛'), (f'{CMD_MIRROR_PROJ} 世界名', '投影（1 亿修为血气 + 1 镜能，剧情抉择）'), ('#1 / #2 / #3 / #选择 序号', '投影剧情抉择（慧/勇/仁）'), ('#探索友枝町/#探索见泷原/#探索骑士世界 地点', '世界探索（镜能 -1，掉材料/卡牌/印记）'), (f'{CMD_MIRROR_AVATAR} / {CMD_MIRROR_LOAD} 名', '化身谱与装载（灵根替换+三维加成）')]}, {'title': '图鉴查询', 'lines': [(f'{CMD_LOU} 类目 页码', '丹药楼/装备楼/功法楼/道具楼/仙宠楼/锻造材料楼/灵根图鉴等'), ('#丹药楼 页码 等独立指令', '各楼直接翻页'), (f'{CMD_WHERE} 物品名', '查询物品获取渠道')]}, {'title': '物品装备', 'lines': [(f'{CMD_BAG} / {CMD_BAG_ALIAS}', '查看纳戒'), (f'{CMD_SHOP} 页码', '坊市'), (f'{CMD_BUY} 名字 数量', '购买'), (f'{CMD_SELL} 名字 数量', '出售'), (f'{CMD_USE} 名字', '使用物品'), (f'{CMD_EQUIP} 名字', '穿戴装备（武器/护具/法宝/帝兵/至宝）'), (CMD_MY_EQUIP, '查看已穿装备'), (f'{CMD_UNEQUIP} 部位', '卸下装备'), (f'{CMD_ENHANCE} 部位', '强化（+10%/级，最高+10）'), (f'{CMD_GEM_SET} 宝石 部位', '镶嵌宝石（每槽 2 颗）'), (f'{CMD_GEM_UNSET} 部位 序号', '拆除宝石')]}, {'title': '战斗秘境', 'lines': [(f'{CMD_SPAR} @道友', '切磋（60 秒冷却；功法/复活技/灵根法球/岁云同境/高境镇杀/帝骑助战）'), (f'{CMD_DUEL} @道友', '斗法：还原版切磋（10 技能选 3，逐回合 #释放技能，超时按普攻）'), (f'{CMD_ROB} @道友', '打劫（30 分 CD；胜抢 1/5 灵石+魔道值，败反赔 1/4；隐身水可强行开战）'), (f'{CMD_BIWU} @道友', '比武（6 小时双向 CD；血量须 80%+；双方得血气灵石）'), (CMD_TRIB, '渡劫（无妄真劫境，血量 90%+，双重真劫）'), (CMD_ASCEND, '登仙（渡劫成功后，无妄真劫境 → 地仙）'), (CMD_PROF, '功法参悟（熟练度/档位/感悟值）'), (CMD_COMBAT_SKILLS, '战斗技能配置（攻击≤5 / 防御≤5 / 生机 1；#装备攻击技能 名称）'), (CMD_REFORGE, '回炉重造：人体秘境/仙古今世法/花粉路各退一级，清空极境'), (f'{CMD_PROF_ALLOC} 功法名*数量', '分配感悟 → 熟练度（战斗每场 +2 感悟）'), (CMD_SHOUYUAN, '寿元（每日签到流逝，耗尽轮回转世）'), (CMD_MINGGE, '命格（出生判定词条，战斗/突破/签到/渡劫生效）'), (CMD_MINGGE_REROLL, '改命（10 万灵石重演天机，可洗负面）'), (CMD_MINGGE_EXPAND, '命宫拓碑×1 扩命格槽（上限 3）'), (CMD_MINGGE_EXTRACT, '轮回命签×1 抽附加命格词条'), (f'{CMD_LOCK} 物品名 / {CMD_UNLOCK} 物品名 / {CMD_LOCK_LIST}', '锁定纳戒物品防误卖'), (f'{CMD_REVIVE_SET} 自动|手动', '渡劫复活模式（自动触发；手动于提示后使用 #复活选择 序号/功法名）'), (CMD_RIVER, '遨游时间长河（45 重+，30 分 CD：三帝法身/悟道/拾遗/传道）'), (CMD_RIVER_INFO, '岁月沉淀与传道进度')]}, {'title': '灵市', 'lines': [(CMD_LINGSHI, '全服共享万界灵市行情（8 张灵票，10 分钟一 tick）'), (f'{CMD_LS_BUY} 名称*张数', '买入（30bps 手续费，30 秒 CD）'), (f'{CMD_LS_SELL} 名称*张数', '卖出（*-1 或省略数量清仓）'), (CMD_LS_MY, '持仓/浮盈/已实现盈亏/借款'), (f'{CMD_LS_TREND} 名称', '近 16 tick 走势与商会周期'), (CMD_LS_TIP, '花 1000 灵石向消息贩打听倾向'), (f'{CMD_LS_CHAT} 人物名', '与 8 位灵市人物交谈（各怀心思）'), (f'{CMD_LS_LOAN} 数量', '向钱万三借款（日息 10bps，7 天期，逾期 1.5 倍）'), (CMD_LS_REPAY, '还款结清'), (CMD_LS_RANK, '全服收益榜'), (CMD_BOSS, '世界 Boss 状态与贡献榜'), (CMD_BOSS_FIGHT, '讨伐妖王（气血>10%，按贡献分奖池）'), (CMD_HEAL, '花灵石疗伤回满'), (CMD_SECRET, '秘境列表'), (f'{CMD_ENTER} 名字', '降临秘境（需空闲、气血>30%）'), (CMD_SEARCH, '秘境寻宝一次（怪物/宝箱/灵物）'), (CMD_HUNT_ALL, '全部寻宝地点总览（按类目与口粮排序）'), (f'{CMD_HUNT_MINE} / {CMD_HUNT_LOG} / {CMD_HUNT_FARM}', '寻宝地点：挖矿 / 砍树 / 种植'), (f'{CMD_HUNT_FISH} / {CMD_HUNT_SPECIAL}', '寻宝地点：钓鱼 / 特殊'), (f'{CMD_UNIVERSE_ASCEND} [宇宙名]', '小世界升格为大宇宙（仙王权柄 + 自身之道 + 1000 万修为）'), (f'{CMD_UNIVERSE_VIEW}', '大宇宙面板：法则阶 / 承载 / 灵韵 / 秘境数'), (f'{CMD_UNIVERSE_LAW}*1', '完善宇宙法则（可连升 1~5 阶，耗潜力/修为/灵韵）'), (f'{CMD_UNIVERSE_AURA} 分类*物品名*数量', '炼化物品为宇宙灵韵（按稀有度折算）'), (f'{CMD_UNIVERSE_FORGE} 名*分类*物品', '以物开天（100 灵韵 + 1 物品，上限 12 座）'), (f'{CMD_UNIVERSE_DERIVE} 名', '凭空演绎秘境（权柄 20+，耗修为/血气/源石/灵韵）'), (f'{CMD_UNIVERSE_EDIT} 名*简介|敌人|奖励*内容', '自定义秘境文案（2~60 字）'), (CMD_UNIVERSE_LIST, '秘境列表与可执行操作'), (f'{CMD_UNIVERSE_ENTER} 名', '进入秘境（8 小时冷却，按法则阶卡权柄）'), (f'{CMD_UNIVERSE_OPEN} / {CMD_UNIVERSE_CLOSE}', '接引开关（关闭后他人无法进入）'), (CMD_UNIVERSE_WORLDS, '对外开放的大宇宙列表（界主 / 法则 / 秘境数）'), (f'{CMD_UNIVERSE_VISIT} 宇宙名|界主名|@界主', '进入他人的大宇宙'), (CMD_UNIVERSE_LEAVE, '离开他人的大宇宙'), (f'{CMD_FORBID_GO} [地点]', '禁地：无参列出，带参深入一次（扣灵石+寿元）'), (f'{CMD_FORBID_ADDICT} 地点*次数', '禁地连探 1~10 次'), (f'{CMD_FAIRY_GO} [地点]', '仙境：无参列出，带参深入一次'), (f'{CMD_FAIRY_ADDICT} 地点*次数', '仙境连探 1~10 次'), (f'{CMD_HUNT_GO} 地点名', '前往寻宝（扣寻宝图+口粮，需对应工具）'), (CMD_FLEE, '携带收获撤离')]}, {'title': '宗门', 'lines': [(f'{CMD_SECT_CREATE} 名字', '创建宗门（需第 6 境 + 1 万灵石）'), (f'{CMD_SECT_JOIN} 名字 / {CMD_SECT_QUIT}', '加入与退出'), (f'{CMD_SECT_MINE} / {CMD_SECT_LIST}', '宗门信息'), (f'{CMD_SECT_DONATE} 数量', '捐灵石入宗门基金'), (CMD_SECT_UP, '宗主升级宗门（费用取基金）'), (CMD_SALARY, '每日宗门俸禄（等级×1200，宗主×2）'), (CMD_SECT_SECRET, '宗门秘境（3 级解锁，系数随等级）'), (f'{CMD_SECT_WAR} @对方成员', '宗门挑战（宗门积分战）'), (f'{CMD_SECT_SHOP} / {CMD_SECT_EXCHANGE} 商品 数量', '贡献度兑换')]}, {'title': '炼丹锻造', 'lines': [(CMD_RECIPES, '开放配方（简要）'), ('#丹药配方', '全量丹方总览（出图）'), ('#符道配方', '符方总览；符师可用 #制作符箓 制作'), (f'{CMD_CRAFT} 丹药名 数量', '炼丹'), (CMD_ALCHEMY_LV, '炼丹等级'), ('#丹药效果', '当前生效丹药 buff'), (CMD_FORGE_RECIPES, '锻造图纸'), (f'{CMD_FORGE} 装备名', '锻造（炼器经验制）'), (f'{CMD_IMPERIAL} 帝兵名', '帝兵认主（加成翻倍，不可转让）'), (CMD_IMPERIAL_MY, '查看已认主帝兵')]}, {'title': '交易社交', 'lines': [(f'{CMD_PAY} @道友 数量', '转账（5% 手续费）'), (f'{CMD_LIST_ITEM} 物品 数量 价格', '上架拍卖行'), (f'{CMD_MARKET} 页码', '拍卖行浏览'), (f'{CMD_BUY_LOT} 单号', '竞拍购买'), (f'{CMD_DELIST} 单号 / {CMD_MY_LOTS}', '下架 / 我的挂单'), (f'{CMD_STALL} [类别]', '冲水堂：玩家直购挂单（装备/丹药/…）'), (f'{CMD_STALL_SELL} 物品*单价*数量', '上架到冲水堂'), (f'{CMD_STALL_BUY} 序号*数量 / {CMD_STALL_OFF} 序号', '选购 / 下架自己的挂单'), (f'{CMD_WANTED} [类别]', '聚宝堂：委托悬赏（发布需求，他人接单）'), (f'{CMD_WANTED_POST} 物品*数量*赏金', '发布委托（赏金托管）'), (f'{CMD_WANTED_TAKE} 序号 / {CMD_WANTED_CANCEL} 序号', '接单交付 / 撤销自己的委托'), (CMD_RANK, '修为与灵石排行'), ('#天榜 / #灵榜 / #至尊榜 / #封神榜', '全服修为、灵石与凡人/仙人战力榜'), ('#完美世界榜 / #遮天榜', '仙古战力榜与人体秘境战力榜'), ('#神魄榜 / #魔道榜', '全服神魄段数与魔道值榜'), ('#强化榜 / #洗根榜', '仅统计旧版档案已保存相应加成或洗根次数的道友'), (f'{CMD_BISHI} @道友 / {CMD_DUEL_RANK}', '友谊比试（无战损，胜+3 平+1）与积分榜')]}, {'title': '群运营', 'lines': [(CMD_GROUP_PUSH_JOIN, '群主订阅本群推送'), (f'{CMD_GROUP_PUSH_CATEGORIES} 时代 每日 拍卖 活动', '设置本群推送类别；每日提醒 00:05，其它按事件触发'), (CMD_GROUP_PUSH_LEAVE, '停止本群主动推送'), (f'{CMD_GROUP_GRANT} @玩家 道具名 数量', '仅群主或机器人主人可创建待领取发放单'), (f'{CMD_CLAIM_GRANT} 单号 / {CMD_GROUP_CONFIRM_GRANT} 单号', '私聊申请与领取；必要时目标账号在原群确认')]}, {'title': '仙宠功法', 'lines': [(f'{CMD_PET_GET} 名字 / {CMD_PET_MY}', '领取 / 查看仙宠'), (f'{CMD_PET_FEED} 灵石 / {CMD_PET_FREE}', '喂养 / 放生'), (f'{CMD_PET_DUEL} @道友 / {CMD_PET_RANK}', '宠物对战（+3 成长）与仙宠榜'), (CMD_PET_ADV, '进阶仙宠（品级觉醒暴击）'), (f'{CMD_GONGFA_LEARN} 功法名', '学习功法（提升闭关效率）'), (CMD_GONGFA_MY, '已学功法')]}, {'title': '元神与精神宇宙', 'lines': [(CMD_YS_PANEL, '元神境界 / 强度 / 心神 / 已学法门（别名 #元神）'), (CMD_YS_CONSOLIDATE, '凝练元神（首次 150 万，之后 1500 万×次数）'), (CMD_YS_PILL, '服食天药：元神与上限同增'), (CMD_YS_UNIVERSE, '精神宇宙：9 处位面 / 28 层'), (f'{CMD_YS_ENTER} 位面名', '神游入场（10 心神 + 位面元神）'), (CMD_YS_OBSERVE, '观想：本层异象三选一'), (f'{CMD_YS_CHOOSE} 1|2|3', '镇守心神 / 搜寻机缘 / 参悟道痕'), (CMD_YS_DEEP, '深入：守关元神战'), (CMD_YS_BACK, '归位：保留收获（战败按层折损）'), (CMD_YS_STATUS, '神识云游状态'), (f'{CMD_YS_INNER} [次数]', '内景地修炼：消耗元神换修为/血气'), ('以X修炼元神 / 以X淬炼元神', '恢复元神 / 提升元神上限'), ('以X元神爆发 / 以X元神护体', '5 分钟增伤 / 30 分钟减伤')]}, {'title': '花粉进化路', 'lines': [(CMD_FL_START, '开启第三轨（练气/炼体双轨各达第 16 境，赠花粉×3）'), (CMD_FL_PANEL, '花粉面板：境界/积淀/隐患/污染/道则/渡劫/祖种（别名 #花粉进化路）'), (CMD_FL_LEVELS, '二十五境进化表与各境媒介品阶'), (f'{CMD_FL_PLANE} 位面名', '三级圣墟位面：小阴间 11 / 大阴间 13 / 阳间 17 境上限'), (CMD_FL_SENSE, '每日一次：产进化媒介、净化花露、异果与祖种石罐，积淀 +8'), (f'{CMD_FL_EVOLVE} [媒介名]', '消耗修为/血气与媒介进化；失败损三成，异变累积始祖污染'), (f'{CMD_FL_FRUIT} [异果名]', '服异果换进化积淀，附带隐患/污染/根基损伤'), (CMD_FL_PURIFY, '消耗净化花露/本源圣药洗隐患与污染，清零额外 +50 积淀'), (f'{CMD_FL_RESHAPE} [材料名]', '修复进化根基损伤，满 100 时禁止进化'), (CMD_FL_WUDAO, '每日 3 次悟道，道则圆满方可进化/渡劫'), (CMD_FL_SEED_WUDAO, '祖种共鸣三倍道韵，每轮 3 次（需祖种 + 石罐）'), (CMD_FL_BREED, '祖种孕育 8 小时得超级异果，之后沉寂 24 小时（别名 #祖种孕育）'), (CMD_FL_SUPER, '领取超级异果：修为血气大涨、补满道则、根基与污染清零'), (CMD_FL_TRIB, '逐阶段雷劫，全过方成；失败有下次成功率保护'), (CMD_FL_EXTREME, '极尽蜕变：消耗积淀换成功率/悟道/等效权柄')]}, {'title': '岁云灵根', 'lines': [(CMD_SY_SEEK, '觉醒前入口：1 小时一次、3% 得唯一造化【岁云的残念】'), (CMD_SY_AWAKE, '消耗残念承接月华之体（别名 #使用/#服用/#炼化岁云的残念）'), (CMD_SY_PANEL, '岁云大面板：阶段/月华/本源/岁云之力/套装/封印（别名 #我的岁云）'), (CMD_SY_STAGES, '五阶境界门槛与悟道/减伤/物品倍率/本源上限表'), (CMD_SY_WITNESS, '补领阶段馈赠（霜月套 / 岁云套），幂等不重复'), (CMD_SY_CULTIVATE, '24 小时一次：月华值 +2000~5000'), (f'{CMD_SY_YEARS} [祈愿 X|材料名]', '1 小时一次：产材料或祈愿九秘/单字秘/十凶宝术'), (CMD_SY_LOTUS, '月华养器：每累计 1 点炼化月华，三维各 +20 万'), (f'{CMD_SY_REFINE} [玩家|天骄|灾厄|魔主|邪祟]', '24 小时禁术调息，炼化本源得月华'), (CMD_SY_SOUL, '五阶锁魂：下次炼化必成并搜魂得修为'), (f'{CMD_SY_REDEEM} [解放]', '100 月华复原本源 / 200 月华解放，清渡劫反噬'), (f'{CMD_SY_CREATE} 物品名', '三阶起 10 点岁云之力造 1 件（唯一/专属不可造）'), (f'{CMD_SY_CHANGE} 称号|道韵|命格 名称', '三阶起耗 5/10/20 点岁云之力改写'), (f'{CMD_SY_GRANT} @目标', '五阶赐月华传承，全服 3 席，赠三道战技'), (CMD_SY_FISH, '五阶耗 3 点岁云之力垂钓鱼王'), (CMD_SY_DUNGEON, '五阶免门票探索岁云殿堂'), (f'{CMD_SY_ADDICT} [组数]', '五阶沉迷仙境 1~12 组（每组 10 轮），免钥匙灵石'), (CMD_SY_SHOP, '剑宫商店 22 条名录（别名 #剑宫商店）'), (f'{CMD_SY_BUY} 物品名 [数量]', '宫主兑换，源石价 ÷100 折算灵石'), (CMD_SY_AUTHORITY, '无上天阙枝十三权柄与 9 道封印进度（别名 #无上天阙枝）'), (f'{CMD_SY_UNSEAL} 权柄名', '上交供物解封九印之一'), (f'{CMD_SY_DREAM} 至宝名 权柄名', '24 小时借来一次权柄，战斗增伤 +50%'), (CMD_SY_SWORD, '大地封印：24 小时首击三倍（增伤 +30%）'), (CMD_SY_DESCENT, '九印齐解：24 小时岁云剑雨（增伤 +90%）'), (f'{CMD_SY_ROOT} @目标', '海洋封印：48 小时修复本源、清道伤'), (f'{CMD_SY_PRAY} @目标', '七夜封印：耗 500 万修为，下一场渡劫承伤减半'), (f'{CMD_SY_SKILL} 功法名', '无极封印：功法百分百领悟'), (f'{CMD_SY_GENESIS} 武器|防具|法宝 名称', '创世封印：供物铸器，三维 +500%')]}, {'title': '证道与道伤', 'lines': [(CMD_DZ_PANEL, '道伤大面板：三层惩罚 / 帝号 / 天心印记（别名 #道伤）'), (CMD_DZ_RULES, '道伤累积、自然恢复、硬门槛与全部祛伤途径'), (CMD_DZ_RESHAPE, '5 枚五行本源 + 50 万灵石，道伤 -1'), (CMD_DZ_REPAIR, '八门疗伤功法取最强效率，一次性归零'), (CMD_DZ_PROVE, '准帝九重天证道成帝：三路线 + 9 波雷劫 + 7 古帝'), (CMD_BREAK_KING, '独立路线破王帝劫：30 道枷锁、界海历练 10 次、合道与生命本源门槛'), (f'{CMD_BREAK_KING_REVIVE} 功法名', '破王帝劫濒死时手动选择已掌握的复活功法'), (CMD_DZ_USE_SUPREME, '消耗无上神物，修复一处帝劫道果瑕疵并解除 24 小时冷却'), (CMD_DZ_REPROVE, '路尽级仙帝跌落重证：清修为血气、复归峰值境界'), (CMD_DZ_CHARGE, '仙古冲关：消耗修为血气冲 1 境'), (CMD_MIJING_GUARD, '荒古圣体四极护道：@正在冲关的玩家，护道人消耗修为/血气各 2000 万'), (CMD_DZ_CHARGE_EXTREME, '极境冲关：三种太古遗种真血 + 血气 100 万，冲 2 境'), (f'{CMD_DZ_GUARD} @目标', '为道友立 1 小时护道法阵（帝路断绝的破局口）'), (CMD_DZ_UNGUARD, '撤去自己/目标的护道法阵'), (CMD_DZ_HEART, '天心印记归属、帝榜与护道窗口')]}, {'title': '至尊线', 'lines': [(CMD_SP_PANEL, '至尊大面板：阶段/至尊骨/宝术/仙骨/重瞳/共鸣/试炼进度'), (CMD_SP_RULES, '阶段进阶、试炼、宝术合成、支线与渡劫减伤规则'), (CMD_SP_INHERIT, '耗【至尊骨】×1 承接「天生至尊」灵根（本移植入口）'), (CMD_SP_CHOP, '开「失骨涅槃」9 胜试炼并得【至尊骨】（阶段 2 自动转舍骨入血）'), (CMD_SP_CHOP_NIRVANA, '斩骨涅槃：恒走斩骨线，不被阶段 2 复用'), (CMD_SP_ULTIMATE, '开「血肉铭骨」4 胜试炼并得【涅槃至尊骨】'), (CMD_SP_TRIAL, '打一场试炼战，败不损胜场、无 CD；达标换灵根进阶'), (CMD_SP_LEARN, '耗【至尊骨】参悟《上苍之手》'), (CMD_SP_LEARN_NIRVANA, '耗【涅槃至尊骨】参悟《轮回宝术》；两术齐自动得《轮回天罚》'), (CMD_SP_IMMORTAL, '仙王残魂×3 + 世界石×1 + 五行涅槃法 + 本源满值，孕育仙骨'), (CMD_SP_PUPIL, '第 6 境 + 重瞳本源×1，开启重瞳'), (CMD_SP_MERGE, '阶段≥2 + 重瞳 + 仙骨 → 瞳照上苍·不朽轮回')]}, {'title': '本命法宝', 'lines': [(CMD_BM_HELP, '本命帮助全文（发这一条看全部指令）'), (CMD_BM_PANEL, '三器面板：品质 / 淬炼 / 魂魄 / 器灵 / 共鸣（别名 #我的本命）'), (CMD_BM_RULES, '炼化→淬炼→升华→镶嵌→器灵→共鸣完整规则'), (CMD_BM_MATS, '20 件材料名录与获取途径'), (f'{CMD_BM_REFINE_W} / 护具 / 法宝', '炼化三器：无消耗无 CD，感应满 1000 必成'), (f'{CMD_BM_QUENCH_W}|护具|法宝 材料名 *N', '淬炼：最多 10 件一批，攒淬炼值涨三维（五种异象）'), (f'{CMD_BM_ASCEND_W}|护具|法宝', '升华：淬炼值达门槛 100% 进阶，末两档需魂魄圆满'), (f'{CMD_BM_REPAIR_W} / #修复护具 / #温养法宝 材料名', '回耐久、涨器灵契合与心情'), ('#剑魂/剑魄/护灵核心/护灵辅魂/宝灵灵韵/宝灵灵纹镶嵌 材料名', '六类槽：核心 3 格、辅材 7 格，同名唯一'), (CMD_BM_EMBED_ALL, '一键镶嵌全六槽；另有 #一键剑魂镶嵌 等 9 种定向写法'), ('#召唤剑灵/护灵/宝灵 → #剑灵命名 → #剑灵性别', '魂魄圆满后唤醒器灵，性别觉醒给实数加成'), (f'{CMD_BM_TEMPER_BASE} / #磨合剑灵/护灵/宝灵', '涨契合度（7 阶段），心情影响事件权重'), ('#剑境共鸣 / #护境共鸣 / #宝境共鸣', '契合≥100 触发 1 小时临时三维 + 战斗乘区'), (f'{CMD_BM_SHEATH_ON} / {CMD_BM_SHEATH_OFF}', '武器形态可逆切换：攻 ×0.4 ⇄ ×2.5、防 ×1.6 ⇄ ×0.625'), (f'{CMD_BM_ULT_W}|#玄铁精炼|#法则滋养 *N', '终极强化：成功率随品质/成功次数衰减，失败攒残响'), (f'{CMD_BM_BATTLE} 剑灵|护灵|宝灵', '6 回合器灵对战，胜利随机得 1 件材料')]}, {'title': '先天至宝', 'lines': [(f'{CMD_XT_CATALOG} [名]', f'{len(xt_mod.CATALOG)} 件至宝图鉴 / 单件详情（别名 #先天至宝图鉴）'), (CMD_XT_PANEL, '执掌状态：被动 / 纳戒 / 冷却 / 蓄势 / 全服敕令'), (CMD_XT_HELP, '先天至宝全部指令一览'), (CMD_XT_RULES, '唯一归属 / CD / 蓄势窗口 / 永恒仙图合成规则'), (f'{CMD_REV_BOARD} / {CMD_XB_OPEN} / #夺宝', '位面大事件到达精确坐标后参加 24 小时择主之争；完成三项试炼并立道心'), (f'{CMD_XB_T1} 难度 / {CMD_XB_T2} 答案 / {CMD_XB_T3} 材料*数量 / {CMD_XB_T4}', '四种择主试炼任选三种，每种仅一次'), (f'{CMD_XB_VOW} 道心 / {CMD_XB_BOARD}', '提交道心并查看公开评分；冠军本体、亚季军七日投影'), (f'{CMD_XT_CLAIM} 名', '30 枚先天道痕 + 第 13 境的单人守护灵挑战备用入口'), (f'{CMD_XT_EQUIP} 名', '切换执掌（一人同时只 1 件）'), (f'{CMD_XT_TRANSFER} @人 名', '全服归属移交，CD / 蓄势一并迁移'), (f'{CMD_XT_COPY}|{CMD_XT_EVOLVE}|{CMD_XT_TRANSFORM} 物品*数', '混沌珠三权柄：复制 / 演化 / 变幻'), (f'{CMD_XT_TAIJI} 阴|阳 / {CMD_XT_REVERSE}', '太极图：反击 ⇄ 吸血 / 首死转生'), (f'{CMD_XT_PANGU} / {CMD_XT_ZHUXIAN} / {CMD_XT_DONGHUANG}', '三大蓄势权柄：6 小时内战斗生效'), (f'{CMD_XT_LANDSCAPE} 灵界裂缝|副本 / {CMD_XT_LANDSCAPE_HARVEST}', '山河投影 6 小时，显式领取修为与灵石'), (f'{CMD_XT_DECREE} 修炼|历练 / {CMD_XT_BORROW}', '人皇敕令全服 24h；每人可借 1200 分钟闭关收益'), (f'{CMD_XT_CUT_TIME} / {CMD_XT_GUARD} / {CMD_XT_REINC}', '截断岁月 / 玄黄护道 / 执掌轮回'), (f'{CMD_XT_SHIP_INVITE} @人 / {CMD_XT_SHIP_ACCEPT} / {CMD_XT_SHIP_PANEL}', '虚天舟乘员（≤3 人）'), (f'{CMD_XT_TAICHU}|{CMD_XT_WULIANG}|{CMD_XT_STAR}|{CMD_XT_DINGHAI}', '九宝蓄势：首击 / 减伤 / 护盾 / 反噬'), (f'{CMD_XT_SPRING} / {CMD_XT_FURNACE} / {CMD_XT_BODHI}', '回春祛道伤 / 开炉增炼丹 / 菩提顿悟'), (f'{CMD_XT_CAUSALITY} / {CMD_XT_TEMPER}', '燃灯解因消因果债 / 淬神涨元神上限'), (f'{CMD_XT_ETERNAL} / {CMD_XT_HISTORY} / {CMD_XT_REWRITE} 编号', '九宝合成永恒仙图 / 古史改写')]}, {'title': '大道炼器', 'lines': [(CMD_DT_HELP, '大道炼器全部指令一览'), (CMD_DT_RULES, '五阶段世界年 / 镇守 / 器劫 / 本源 / 改命规则'), (CMD_DT_MATS, '四种文明燃料目标与获取途径'), (f'{CMD_DT_FORGE} / {CMD_DT_OPEN} 名', '熔炉进度 / 炼器师立全服唯一大道炉'), (f'{CMD_DT_FUEL} 材料*数 / {CMD_DT_GUARD}', '献祭四种燃料点炉 / 前四阶段各留道痕（需 3 人）'), (CMD_DT_TRIB, '第五阶段打自身镜像，失败无惩罚、可无限重试'), (f'{CMD_DT_MY}（别名 {CMD_DT_MY_ALIAS}）', '领取成器 + 完整度 / 权柄 / 文明本源面板'), (f'{CMD_DT_RENAME} 名 / {CMD_DT_DECREE} 生死|命运|万法|世界', '改器名 / 定战斗开场权柄'), (f'{CMD_DT_REPAIR} 本体|生死|…', '耗四种燃料补残缺权柄，完整度 +20'), (f'{CMD_DT_LIFE} / {CMD_DT_FATE} 名 / {CMD_DT_APT} 十级天资', '三大改命（耗 6/3/3 本源，改他人需 60 秒同意）'), (CMD_DT_ACCEPT, '被改命者在 60 秒内确认邀请'), (f'{CMD_DT_TECH} 名 类型 / {CMD_DT_WORLD} 名', '耗 8/12 本源，每件至宝各一次')]}, {'title': '锻炉 · 锻造深层', 'lines': [(CMD_FURN_HELP, '锻炉全部指令一览'), (CMD_FURN_RULES, '时序 / 系数 / 完美窗口 / shortcut 说明'), (CMD_FURN_MATS, '可投炉的九维材料一览'), (CMD_FURN_EVAL, '建档：随机天赋 80~119 + 隐藏灵根，赠凡铁炉/凡火'), (f'{CMD_FURN_SHOW_FURNACE} / {CMD_FURN_INSTALL} 炉名', '七阶炉表 / 安装炉阶（需拥有炉道具）'), (f'{CMD_FURN_SHOW_FIRE} / {CMD_FURN_LIGHT_FIRE} 火种名', '六品火种 / 点燃炉火（温养提速）'), (f'{CMD_FURN_SHOW_GONGFA} / {CMD_FURN_LEARN_GONGFA} 功法名', '五部炼器功法 / 修炼（换功法熟练度归零）'), (f'{CMD_FURN_MELT} 材料名*数量 / {CMD_FURN_START}', '投料（容量=炉容纳量+职业等级/2） / 启动温养'), (f'{CMD_FURN_OPEN} / {CMD_FURN_ONECLICK} / {CMD_FURN_PERFECT}', '常规出炉 / 时光令一键 / 时光令+造化本源强制完美'), (f'{CMD_FURN_PANEL} / {CMD_FURN_CLEAR} / {CMD_FURN_CLEAR_ALL}', '炉内明细与完美窗口 / 清炉 / 管理员全服清炉'), (f'{CMD_FURN_NAME} 原名*新名 / {CMD_FURN_BOARD}', '8 字赋名刻谱（一件一次） / 全服 Top20 神兵榜'), (f'{CMD_FURN_RECIPE} / {CMD_FURN_SYNTH} 数量', '参悟时光令配方 / 合成时光令'), ('⚠️ #大道权柄 开铸', '需混沌炉或造化仙炉 + 道火 + 无上炼器道熟练度 100')]}, {'title': '星阁 · 竞价拍卖', 'lines': [(f'{CMD_XG_HELP} / {CMD_XG_RULES}', '全部指令 / 数值口径（无手续费、无撤拍）'), (f'{CMD_XG_LIST} 物品名*起拍价*数量', '寄售（24h CD、全服仅 1 场、私密产物禁售）'), (f'{CMD_XG_SHOW} / {CMD_XG_BID} 金额', '看玩家外场 / 出价（留空自动 +10%）'), (f'{CMD_XG_HALL} / {CMD_XG_OFFICIAL_BID} 金额', '官方星阁拍品（灵石） / 出价'), (f'{CMD_XG_OPEN} / {CMD_XG_CANCEL} / {CMD_XG_CLOSE}', '管理员：开启 / 取消本群 / 全服关闭'), (CMD_XG_VERIFY, '1200 万源石验资，扣 500 万买断永久内场身份'), (f'{CMD_XG_INNER_HALL} / {CMD_XG_INNER_SHOW}', '星阁内场拍品（源石）'), (f'{CMD_XG_INNER_BID} 金额', '内场出价（别名 #内场竞价，NPC 有概率抬价）'), (f'{CMD_XG_INNER_OPEN} / {CMD_XG_INNER_CANCEL} / {CMD_XG_INNER_CLOSE}', '管理员：内场三开关'), ('⚠️ 2 分钟无人加价即成交', '本移植无 cron，结算挂在每个星阁指令入口惰性执行')]}, {'title': '诡异大祭 · 厄土高原', 'lines': [(f'{CMD_SS_HELP} / {CMD_SS_RULES}', '全部指令 / 纪年、门槛、回滚完整口径'), (f'{CMD_SS_STATUS} / {CMD_SS_ANCESTOR} / {CMD_SS_SLASH}', '祭礼纪年 / 始祖本源 / 个人天意一刀'), (f'{CMD_SS_FIGHT_SMALL} / {CMD_SS_FIGHT_BIG}', '镜像迎战（别名 #迎战厄土高原，5 分钟 CD）'), (f'{CMD_SS_OPEN_SMALL} / {CMD_SS_OPEN_BIG}', '管理员：强制开启小祭 / 大祭'), (f'{CMD_SS_CLOSE_SMALL} / {CMD_SS_CLOSE_BIG} / {CMD_SS_SETTLE}', '管理员：关闭 / 结算祭礼'), (f'{CMD_SS_RANK} / {CMD_SS_PLANES} / {CMD_SS_YONGJI}', '贡献榜 / 界门毁灭状态 / 永寂名单（只读）'), (CMD_SS_REPAIR_ALL, '管理员：修复全部界门 + 清空永寂名单'), (CMD_SS_RESTORE, '管理员：唯一解除高原永久覆灭、重置祭礼纪年'), ('⚠️ 位面后果不可逆', '大祭守界失败会永久封闭 2 处界门，靠上面两条回滚')]}, {'title': '组队迎战帝尊 · 团本', 'lines': [(f'{CMD_TB_HELP} / {CMD_TB_RULES}', '全部指令 / 门槛、CD、二阶段、回滚完整口径'), (f'{CMD_TB_CREATE} / {CMD_TB_JOIN} 队伍码', '建帝尊队（权柄 16 档）/ 入队（5 人上限）'), (CMD_TB_START, '队长开战：多人回合 + 者字秘复活 + 伤害榜 + 战报'), (f'{CMD_TB_LEAVE} / {CMD_TR_DISMISS} / {CMD_TR_INFO}', '退队 / 解散 / 复用 B7 队伍面板（两类队伍通用）'), (f'{CMD_TB_STATUS} / {CMD_TB_SYSTEM}', '个人权柄沉眠 / 全服开关与留痕'), (f'{CMD_TB_DPS} [队伍码] / {CMD_TB_LOG}', 'DPS 占比榜（补原版缺失账本）/ 最近 10 场战报'), (f'{CMD_TB_MOJUN} / {CMD_TB_SETTLE}*N / {CMD_TB_LOOT}', '魔君周额度 / 批量结算（N ≤ 999）/ 41 组奖励池'), (f'{CMD_TB_ENABLE} / {CMD_TB_DISABLE} / {CMD_TB_RESET_CD} / {CMD_TB_SHUTDOWN}', '管理员：系统开关 / 重置全服 CD / 关闭所有讨伐'), (f'{CMD_TB_AWAKEN} reclaim|confront / {CMD_TB_REVIVE}', '管理员：切感知 / 复苏帝尊（回滚永久击杀）'), ('⚠️ 帝尊无奖励不占 CD', '普通团本仍走 #创建讨伐队伍 / #讨伐出手；跨服三指令不做')]}, {'title': '若陀龙王 · 竞价团', 'lines': [(f'{CMD_DR_HELP} / {CMD_DR_RULES} / {CMD_DR_SYSTEM}', '全部指令 / 完整规则口径 / 全服开关与管理员留痕'), (f'{CMD_DR_LIST} / {CMD_DR_JOIN} 编号 / {CMD_DR_LEAVE}', '列团本 / 入团（5 人上限）/ 退团（每团一次机会）'), (f'{CMD_DR_FIGHT} / {CMD_DR_STATUS} / {CMD_DR_RANK}', '单挑镜像幻影折算共享血条 / 攻防打码面板 / 伤害榜前 20'), (f'{CMD_DR_LOOT} / {CMD_DR_BID} 编号*价格 / {CMD_DR_ASSIGN} 编号', '5 件掉落 / 加价 ≥30%（填 1 自动）/ 团长分配并平分灵石'), (f'{CMD_DR_OPEN} / {CMD_DR_CLOSE}', '管理员：唤醒新团本（建团即抽定掉落）/ 清空全部并重置退团锁'), ('⚠️ 与帝尊团本不互通', '本团各自单挑 + 竞价；掉落池是 GroupBoss.json 36 条；终结者得起死回生丹 ×5')]}, {'title': '复活地球 · 平行开局', 'lines': [(f'{CMD_RV} / {CMD_RV_ALIAS}', '单入口：空格后接子命令，空参 = 状态；别名等价状态'), (f'{CMD_RV_SUB_ENTER} 确认 / {CMD_RV_SUB_ABANDON} 确认', '二次确认入界（存主线快照）/ 移植补位：随时放弃并恢复快照'), (f'{CMD_RV_SUB_HELP} / {CMD_RV_SUB_RULES} / {CMD_RV_SUB_SETTLE}', '全部子命令 / 完整规则与三处移植差异 / 手动结算到期行动'), (f'{CMD_RV_SUB_TOWER} / {CMD_RV_SUB_OBSERVE} 规章|读数|名册 / {CMD_RV_SUB_CHOOSE} 选项 确认', '第一幕塔监狱：线索永久保留，观察会触发死亡重塑'), ('#复活地球 交谈 / 推演 / 候时', '狱友事件 → 协作 → 粗校窗口（失败率 25%）→ 精校（5%）'), (f'{CMD_RV_SUB_ESCAPE} 确认', '越狱必经死亡重塑；成功后抵达空间站并领 120 积分安置费'), (f'{CMD_RV_SUB_STATION} / {CMD_RV_SUB_WORK} 岗位 轮数 确认 / {CMD_RV_SUB_CONTRACT}', '第二幕空间站：3 岗位 / 1~10 轮连续工作 / 2 种委托'), (f'{CMD_RV_SUB_STUDY} / #复活地球 修炼 / {CMD_RV_SUB_BREAK}', '研读功法 / 修为积累 / 独立六境（结婴 65% 死亡风险）'), (f'{CMD_RV_SUB_CRAFT} / 蕴养 / {CMD_RV_SUB_PREP}', '6 配方与 3 设施 / 筑基五行 / 只读筹备汇总'), (f'{CMD_RV_SUB_EXPEDITION} 目标 确认 / {CMD_RV_SUB_FIELD} / {CMD_RV_SUB_SIGNAL} 信号 确认', '第三幕地表：8 目标 / 应对深入撤离 / 四类信号先取证再处置'), (f'{CMD_RV_SUB_ARCHIVE} / {CMD_RV_SUB_CHRONICLE} / 履历 / 死亡记录', '永久档案（死亡保留）/ 只读复盘 / 本世关键选择'), (f'{CMD_RV_SUB_CRISIS} / 参与危机 / 公议 / {CMD_RV_SUB_PERMIT} / 透支', '单人公共危机 3 段 / 配给居住接应资格 / 债务与清退审查'), (f'{CMD_RV_SUB_PATH} 化凡|信仰 / 立愿 / {CMD_RV_SUB_ASCEND} 确认', '化神分路 → 化神 + 离界坐标 + 接引装置 + 无欠款 → 飞升（只升不降）')]}, {'title': '剑与魔法 · 艾瑟兰', 'lines': [(f'{CMD_SM} / {CMD_SM_HELP_ALIAS} / {CMD_SM_DRAW}', '单入口（空参=状态）/ 无空格帮助 / 抽取双天赋快捷指令'), (f'{CMD_SM_SUB_ENTER} 确认 / {CMD_SM_SUB_ABANDON} 确认', '二次确认入界（存主线快照）/ 移植补位：放弃并恢复快照'), (f'{CMD_SM_SUB_HELP} / {CMD_SM_SUB_RULES} / {CMD_SM_SUB_LORE}', '全部子命令 / 完整规则与移植差异 / 世界观母本浓缩'), (f'{CMD_SM_SUB_DRAW} / {CMD_SM_SUB_JOB} 职业 / {CMD_SM_SUB_TRAITS}', '8 天赋加权 8 选 2（仅一次）→ 剑士|魔法师|僧侣|游侠 → 主熟练度 5'), (f'{CMD_SM_SUB_TRAIN} / {CMD_SM_SUB_WORK} / {CMD_SM_SUB_REST} / {CMD_SM_SUB_FORGE}', '4 熟练度 / 帮工 15 铜币 / 休养解重伤 / 古代晶片×4 造职业武装'), (f'{CMD_SM_SUB_SHOP} / {CMD_SM_SUB_BUY} / {CMD_SM_SUB_STORE} / {CMD_SM_SUB_USE} / {CMD_SM_SUB_BAG}', '3 件有价商品 / 存取出 / 疗伤药魔力药 / 12 格背包上限'), (f'{CMD_SM_SUB_MAP} / {CMD_SM_SUB_EXPLORE} 地区 / {CMD_SM_SUB_CHOOSE} 选项 / {CMD_SM_SUB_RETREAT}', '六地区真实时间计时冒险，探索→抉择分段结算，可 3 分钟撤回'), (f'{CMD_SM_SUB_BAG} / {CMD_SM_SUB_LORE_VIEW} / {CMD_SM_SUB_REVIEW} / {CMD_SM_SUB_STATUS} / {CMD_SM_SUB_SETTLE}', '只读面板与履历；结算 = 手动推进到期行动（无 cron）'), (f'{CMD_SM_SUB_ASCEND} 确认', '六地区 + 终局 + 武装 + Lv8 → 39 境（只升不降）、灵石 ×100、命格 +2、信物入纳戒'), ('#我 / #我的练气 / #背包', '原版通用别名：平行开局进行中自动路由到本局状态 / 异界背包，否则回主线状态 / 纳戒'), ('#我的纳戒 / #纳戒', 'E2 进行中被劫持为异界背包；其余情况仍是主线纳戒')]}, {'title': '超级管理员', 'lines': [(f'{CMD_AD_RELIEVE} @道友', '解除进行中的行动（原版语义是结算行动，不是解封封禁）'), (f'{CMD_AD_RELIEVE_ALL} / {CMD_AD_RELIEVE_FS}', '全服结算所有行动 / 全服清空法身行动'), (f'{CMD_AD_REBIRTH} @道友', '送入轮回（立即转世：境界归 1、灵石折半）'), (f'{CMD_AD_KNOCK} @道友', '打落凡间（位面位置回凡间，不是境界打落）'), (f'{CMD_AD_JAIL} @道友 分钟', '打入天牢（限时封禁，期满自动赦免）'), (f'{CMD_AD_HELL} @道友 确认', '打入地狱 = 彻底删档，必须二次确认'), (f'{CMD_AD_LEVEL} @道友 级', '补发副职业等级（原版 occupation_level，不是境界）'), (f'{CMD_AD_DIVORCE} @道友', '拆散道侣（双向清 daolv）'), (f'{CMD_AD_INVITE} 档位 @道友', '拉新奖励档 1-4（原版定灵仙符为幽灵物品，替换为锁灵仙符）'), (f'{CMD_AD_EPOCH} 数量 @道友', '发放纪元积累（封顶写入）'), (f'{CMD_AD_WENXIAN} @道友', '强制激活问仙令（补齐线索 + 探索步数）'), (f'{CMD_AD_CLEAR_EXCHANGE}', '清除冲水堂：星阁挂单全部原物退还'), (f'{CMD_AD_DISSOLVE} 宗门名', '解散宗门并清空成员宗门字段'), (f'{CMD_AD_WIPE_ITEM} 物品名 / {CMD_AD_SWAP_ITEM} 旧名 新名', '全服纳戒抹除 / 全服替换物品'), (f'{CMD_AD_NAJIE_FIX} 预览', '全服纳戒字段修复（删非法数量，未知物品仅报告）'), (f'{CMD_AD_PUSH_ADD} 群号 / {CMD_AD_PUSH_DEL} 群号 / {CMD_AD_PUSH_VIEW} / {CMD_AD_NOTIFY}', '公告群名单维护（不是发消息）'), (f'{CMD_AD_MASTER} @道友', '任免修仙管理员（仅机器人管理员可执）'), (f'{CMD_AD_LOG}', '最近 60 条管理操作日志'), (f'{CMD_AD_DIFFICULTY} 简单|普通|困难', '诸天往生难度：寿元是否流逝 / 耗尽是否强制轮回'), (f'{CMD_AD_INIT} → {CMD_AD_INIT_OK} 确认码', '诸天初始化：60 秒二次确认 + 自动备份 + 清空全服数据')]}, {'title': '时间线权柄 · 因果债', 'lines': [(f'{CMD_WL} / {CMD_WL_ALIAS} / {CMD_WL_ALIAS2}', '面板：权柄档位 / 因果债四档 / 封锁剩余 / 六条古史线 / 最近古史'), (f'{CMD_WL_TAKE} 类别*物品名', '把「别的时间线里你曾拥有的东西」提前取出（须先真的拥有它作锚点）'), (f'{CMD_WL_TAKE_OK} 1,3 / {CMD_WL_TAKE_NO}', '10 分钟内确认；42 档只能取 1 条线且线号不可见'), (f'{CMD_WL_REDUCE} N / {CMD_WL_REDUCE_ALIAS} N', '花纪元积累降债：倍率 1.5 / 3 / 5 / 免费，按权柄档位提升'), (f'{CMD_WL_STRIKE} 类型*名称 @道友', '改写他人既定事实；类型 证道/创道/造化/功法/物品/至宝/关系'), (f'{CMD_WL_REBUILD} @道友', '救回形神俱灭者（血气恢复 20%），施术者债 +60'), (f'{CMD_WL_RETRY}', '补结算挂起的众生代偿（同一事件不二次受罚）'), ('⚠️ 债过 200 → 因果雷劫', '20 道 ×血量上限 120% = 必死，道伤 +2，支取封锁 12 小时（每次再叠 5 小时）'), ('⚠️ 债 ≥300 → 众生代偿', '道侣/师父/弟子/同宗门分摊伤害与道伤；不在场者挂起')]}, {'title': '超维造物 · 超维之力', 'lines': [(CMD_SD, '面板：力量点数 / 产出速率 / 消耗 / 全部权柄入口（未觉醒显示前置）'), (CMD_SD_REFINE, '觉醒：权柄 ≥48 档 + 已开辟小世界，炼化 480 分钟真实时间'), ('觉醒奖励', '三功法 + 神慧者灵根 + 无演无尽天资 + 小世界升华为超维星界'), (f'{CMD_SD_CREATE} 物品名', '造一件稀有度 <8 的物品（每次一件，耗 5 点）'), (CMD_SD_REPAIR, '修复全服破碎位面与每人档内的毁灭记录（耗 5 点）'), (CMD_SD_EVENT, '强行推演一场域外灾劫（耗 5 点）'), (f'{CMD_SD_ERA} 时代名', '神话 / 太古 / 天命 / 末法 / 绝灵（耗 5 点）'), (f'{CMD_SD_FATE} 命格名 [@道友]', '命格整条快照替换（耗 5 点，可改写他人）'), (f'{CMD_SD_APT} 天资名 [@道友]', '十级天资表，三维乘区同源（耗 5 点）'), (f'{CMD_SD_LG} 灵根名 [@道友]', '拒绝唯一灵根 / 不可随机获取（岁云一脉）')]}, {'title': '场域圣墟 · 花粉进化路', 'lines': [(CMD_SX_DUNGEONS, '12 处副本（地球9/星路1/阳间1/诡异1）与成本；后两篇需在阳间'), (f'{CMD_SX_EXPLORE} 副本名 / {CMD_SX_EXPLORE}', '带名起一次探索；不带参=结算到期/看副本表'), (f'{CMD_SX_ADDICT} 副本名*次数', '连探 1~12 次，逐次判胜负'), (f'{CMD_SX_FACTIONS} / {CMD_SX_SALARY}', '三大势力与每日俸禄（菩提基因2/大梦净土8/阳间第一山12 阶）'), (f'{CMD_SX_JAR} / {CMD_SX_JAR_CLAIM}', '石罐条件（11阶+6处+9线索+两极限+隐患≤50）与认主'), (f'{CMD_SX_BREATH} 名称', '5 张同种残页合成呼吸法（已掌握则折现积淀 +5）'), (f'{CMD_SX_SKILLS}', '已参悟 28 种神术与七妙宝术 7/7 进度'), (f'{CMD_SX_FIELD} / {CMD_SX_FIELD_UP}', '场域九重天：残图 5 张升一重，上限 9 重'), (f'{CMD_SX_RANK} [N]', '花粉路榜单：境界＞场域＞通关数＞极境＞积淀')]}, {'title': '上苍之上 · 两处禁地', 'lines': [(CMD_SC, '面板 / 结算到期历练；两处禁地 魂河、天帝葬坑'), (f'{CMD_SC} 魂河', '起一次历练（仙帝权柄 50 档；60 分钟 − 行字秘/天璇步法/道法仙术）'), (f'{CMD_SC_ADDICT} 魂河*3', '连探 1~12 次，成本与时长叠加'), ('成本（原值 → 本移植）', '灵石 100 亿照原值｜源石 20 亿 ÷1000=200 万｜修为/血气 3 亿照原值｜寿元 2000 万 ÷1000=2 万｜元神不实现'), ('胜负', '胜率 = 0.55 + (权柄−50)×0.02，钳 25%~90%；失败血量降至 1 且不掉落'), ('掉落 / 纪元', '四档池 guaranteed 必得 1~3 份 + chance 判定；每胜进度 +1，满 3 换 5 点纪元积累')]}, {'title': '人傀 · 外来道果', 'lines': [(CMD_PUP_CRAFT, '待炼遗蜕 + 阴魂木×3 + 神魂结晶×1 + 5000 万灵石 → 人傀（三维遗蜕 ×30%）'), (CMD_PUP_MY, '人傀三维 / 耐久 / 外来道果 / 杂质 / 闭关与裂痕状态'), (CMD_PUP_SUMMON, '每日一次，耐久 ≥20 扣 20，6 小时内三维 +10%'), (CMD_PUP_REPAIR, '阴魂木×1 + 1000 万灵石 → 耐久 +40（上限 100）'), (f'{CMD_PUP_DESTROY} 确认', '彻底毁去人傀，材料不返还（需二次确认）'), (CMD_PUP_REFINE, '待炼道果 → 外来道果槽（全属性 +3%，杂质 +15/60）'), (CMD_PUP_MELT, '熔去外来道果（杂质 -10）'), (CMD_PUP_RETREAT, '闭关 6 小时化解杂质 -30（惰性到期结算）'), ('前置', '「#镇魂 @目标」取胜 →「#处置 灭魂」得遗蜕 /「#处置 夺果」得道果（目标境界 ≥40，道果裂痕 6h -5%）')]}, {'title': '宗门深化 · 洞天与运营', 'lines': [(CMD_SEC_BLESS_LIST, '15 处洞天福地（2~5 阶）与归属，宗主可占地/抢夺'), (f'{CMD_SEC_SETTLE} 洞天名', '无主直接入驻；有主按成员战力 + 建设度×100 + 大阵血量比拼'), (CMD_SEC_VEIN, '每日一次：1200 × 洞天阶 × 境界数，玩家与宗门灵石池双份入账'), (CMD_SEC_BUILD, '宗主：扣建设度×1 万灵石，建设度 +境界÷7+1'), (CMD_SEC_ARRAY, '驻地/建设度/大阵血量/维护/门槛/弟子/仓库总面板（附规则）'), (f'{CMD_SEC_ARRAY_FIX} 数量', '宗主：池扣 X 灵石 → 大阵 +5X 血量（宗门挑战守方战力）'), (CMD_SEC_UPKEEP, '宗主：7 日一次，扣 宗门等级×5 万灵石'), (f'{CMD_SEC_GATE} 境数', '宗主：设最低加入境界，0 取消（「#加入宗门」消费）'), (CMD_SEC_RECRUIT, '宗主：招弟子，容量 3×等级，费 1 万+5 千×等级，灵根取 139 条表'), (f'{CMD_SEC_ROSTER} / {CMD_SEC_TRAIN} 序号', '弟子名册 / 培养（1 万×(培养+1)，上限 5）'), (f'{CMD_SEC_ASSIGN} 序号 专长', '任「采药/炼丹/炼器/阵法/护山/外务」，任职才参与运营'), (CMD_SEC_OPERATE, '惰性每日结算（最多补 7 日）：维护 (1000×等级+任职×500)，产出入仓库'), (CMD_SEC_CONTRIB, '个人贡献度（沿用「#宗门商店」的 sect_contrib）+ 当日灵脉状态')]}, {'title': '天地榜 · 积分赛与天地堂', 'lines': [(CMD_TDB_JOIN, '报名入榜，冻结当前三维为战斗快照（报名后「#更新属性」可刷新）'), (f'{CMD_TDB_PK} / {CMD_TDB_PK_ALIAS}', '每日免费 3 次，挑战紧邻前一名；榜首/前排全高阶则打「灵修兽」'), (CMD_TDB_BOARD, '积分前十 + 我的名次/剩余次数/累计灵石，附下周结算日'), (CMD_TDB_SYNC, '把实时三维刷回榜单档案并显示个人面板'), (CMD_TDB_SHOP, '天地堂 13 件商品（「摘榜令」5100 分等），仅周日开放兑换'), (f'{CMD_TDB_BUY} 名称*数量', '周日限定，扣积分发物品；次数用光时自动消耗「摘榜令」追 1 次'), (CMD_TDB_RESET, '超管：清空全榜积分并把次数补满 3'), (CMD_TDB_SETTLE, '超管：结算上一周前三名（1750/1300/920 万灵石 + 5/3/1 超越宝盒）'), ('规则', tdb_mod.rules_text())]}, {'title': '位面大事件 · 诸天异象', 'lines': [(CMD_REV_BOARD, '当前事件 / 最近 10 条记录 / 累计统计（惰性触发与世界年冷却）'), (CMD_REV_HISTORY, '最近 20 条大事件记录（类型、位面坐标、参与人数）'), (f'{CMD_REV_JOIN} / #夺宝', '抵达事件精确坐标后参与；先天至宝出世转入 24 小时择主竞赛，其余事件领取对应奖励'), (f'{CMD_REV_SPAWN} [类型名]', '超管：绕过 2000 年冷却与 0.35 概率强制引动异象'), (f'{CMD_REV_CLEAR} 确认', '超管：清空当前活跃事件（历史保留）'), ('规则', rev_mod.rules_text())]}, {'title': '异域叩击帝关 · 全服防守', 'lines': [(CMD_IP_BOARD, '战况：士气 / 斩敌 / 应援 / 防守期限 + 威名榜前 5（别名「#异域叩关」）'), (CMD_IP_SORTIE, '出战（10 分钟 CD，须身处遮天位面或九天十地；别名「#迎战异域」）'), (CMD_IP_FUSE, '第三波帝血决战：需参战且持有「帝血」，独战安澜/俞陀'), (CMD_IP_RANK, '帝关威名榜前 20（威名 = 累计斩敌数）'), (CMD_IP_FORCE, '超管：直接点燃帝关烽火 / 推进下一波'), ('规则', rev_mod.pass_rules_text())]}]
+        groups = [{'title': '基础修炼', 'lines': [(CMD_START, '踏入仙途，创建角色'), (CMD_STATUS, '查看状态（含灵根）'), (CMD_UPDATE_NOTES, '查看最近 10 条玩法调整与修复'), (CMD_SIGN, '每日签到领灵石'), (f'{CMD_CLOSED} 120分钟', '闭关修炼（时长可省略）'), (CMD_OPEN, '出关结算（×灵根效率）'), (f'{CMD_WORK} 120分钟', '降妖赚灵石（时长可省略，气血 200+）'), (CMD_WORK_END, '降妖归来结算（×灵根效率）'), (CMD_BREAK, '境界突破'), (CMD_BODY_BREAK, '炼体突破（血气支付，失败气血逆冲）'), (CMD_BODY_MY, '炼体境界与肉身属性')]}, {'title': '灵根天资', 'lines': [(CMD_LG_AWAKEN, '觉醒灵根（0-3 阶，每阶四维 +25%）'), (CMD_CARD_BUY, '购买道法卡（日/周/月卡）'), (f'{CMD_RESCUE} @玩家', '寿元耗尽 24h 内救回（500 万灵石）'), (CMD_LINGGEN, '查看灵根（/我的灵根 同效）'), ('天命轮回丹', '按当前天资提升等级；高阶天资需要更多丹药'), ('洗根水', '每瓶重抽一次灵根；批量使用以最后结果为准'), ('神心丹', '可用于灵根重塑；不会提升天资等级'), ('#丹药效果', '查看当前生效的丹药 buff')]}, {'title': '每日任务', 'lines': [(CMD_TASK_GET, '接取/刷新今日三任务'), (CMD_TASK_MY, '查看任务进度'), (CMD_TASK_SUBMIT, '提交结算（步进奖励）'), (CMD_TASK_CLAIM, '领取终极奖励')]}, {'title': '源版帮助目录', 'lines': [(f'{CMD_HELP} 目录', '诸天/灵根/职业/活动/小世界/师徒/基础/宗门/设置/星海/周年/通用/扩展/世界')]}, {'title': '职业体系', 'lines': [(f'{CMD_JOB} 职业名', '转职（需对应转职凭证）'), (f'{CMD_JOB_SWAP} 职业名', '切换副职'), (CMD_JOB_MY, '查看主职与副职'), (f'{CMD_PLANT} 分钟', '采药（采药师，15 分钟周期）'), (CMD_PLANT_END, '结束采药结算'), (CMD_SPIRIT_FORM, '仙古境界达洞天后，消耗 2000 万修为与血气凝聚灵身'), (CMD_DEITY_FORM, '秘境六阶后，消耗 2000 万修为与血气凝聚道宫神祇'), (f'{CMD_SPIRIT_PROXY} [分钟/小时/天]', '采药师专属，最多 2 天；重启后任务保留'), ('#灵身代行采矿 [分钟/小时/天]', '采矿师专属，按境界、灵性和命格结算矿材'), ('#灵身代行狩猎 [分钟/小时/天]', '猎户专属，按境界、灵性结算野味'), ('#灵身代行寻源 [分钟/小时/天]', '源师专属，获得纳戒源石道具与凡源药'), ('#灵身代行地脉引气 [分钟/小时/天]', '源地师专属，获得上品/超品/神源石道具与地源药'), ('#灵身代行寻脉定源 [分钟/小时/天]', '源天师专属，可能觅得龙脉精华'), (CMD_SPIRIT_PROXY_END, '结算灵身采集，材料与经验在同一事务入库'), (f'{CMD_DEITY_PROXY} [分钟/小时/天]', '采药师专属，神祇倍率 55%～95%'), (f'{CMD_DEITY_MINE_PROXY} [分钟/小时/天]', '采矿师专属，神祇倍率 55%～95%'), (f'{CMD_DEITY_HUNT_PROXY} [分钟/小时/天]', '猎户专属，结算五种猎物与神祇/职业经验'), ('#神祇代行寻源 [分钟/小时/天]', '源师专属，获得纳戒源石道具与凡源药'), ('#神祇代行地脉引气 [分钟/小时/天]', '源地师专属，获得上品/超品/神源石道具与地源药'), ('#神祇代行寻脉定源 [分钟/小时/天]', '源天师专属，获得神源道具与神祇/职业经验，15% 概率获得龙脉精华'), (CMD_DEITY_PROXY_END, '结算神祇代行并晋升神祇重天'), (f'{CMD_MINE} 分钟', '采矿（采矿师，30 分钟周期）'), (CMD_MINE_END, '结束采矿结算'), (f'{CMD_MAKE} 符名 数量', '制作符箓（符师，必成）'), (f'{CMD_OCC_PRODUCE} 分钟', '产线（猎户/侠客/唤魔者/源师/源地师/源天师/阵法师）'), (CMD_OCC_PRODUCE_END, '结束产出结算（物品/源石/灵石 + 职业经验）')]}, {'title': '黑暗动乱 · 神魄', 'lines': [(f'{CMD_DARK_OPEN} / {CMD_DARK_CLOSE}', '管理员开启/关闭黑暗动乱'), (CMD_DARK_STATUS, '禁区至尊状态'), (CMD_DARK_FIGHT, '平定当前至尊（秘境第 12 境+，5 分钟 CD，六阶段共享战场）'), (CMD_DARK_RANK, '帝战贡献榜'), (CMD_DARK_RESCUE, '大帝权柄救场，护住本轮一个未毁位面（需大祭毁灭时钟活动）'), (CMD_DARK_CORPSE, '圣体血脉唤醒尸骸，获得三场帝战增援'), (CMD_FORBID_CLEANSING, '查看跨服恶性违禁品清算进度'), (CMD_FORBID_FIGHT, '持宝者迎战清算（胜得道天残响）'), (CMD_FORBID_DAO, '查看大道至宝惊鸿显化'), (CMD_FORBID_SEEK, '抵达坐标后认主大道至宝（每人一次）'), (f'{CMD_FORBID_OPEN_CLEANSING} [至宝名]', '管理员开启违禁品清算'), (f'{CMD_FORBID_OPEN_DAO} [至宝名]', '管理员开启大道至宝惊鸿'), (CMD_SHENPO, '炼神魄（锻神池，2 分钟 CD，胜则神魄+5 血气+）'), (CMD_SHENPO_ALL, f'一键炼神魄（遇败即止，每次最多连破 {SHENPO_BATCH_LIMIT} 段）'), (CMD_TOWER_RANK, '镇妖塔层数榜（前十，附神魄段数）')]}, {'title': '神界邪道', 'lines': [(CMD_OFFER, '供奉神石（进度 /200，魔道值>0 被拒）'), (f'{CMD_CANWU} 次数', '参悟神石（8 石/次得限定丹药）'), (f'{CMD_STONE} 次数', '敲开闪闪发光的石头（赌石）'), (CMD_SHENJIE, '踏入神界（供奉圆满+220 万灵石+每日 1 次）'), (CMD_SHENJIE_END, '神界归来结算'), (CMD_EVIL, '我的邪道（魔道值/业力）')]}, {'title': '小世界', 'lines': [(f'{CMD_WORLD_CREATE} 世界名', '开辟小世界（成仙+世界石×1）'), (CMD_WORLD_UP, '演化升级（1-5 级，材料逐级）'), (CMD_WORLD_MY, '查看世界总览'), (CMD_WORLD_AVATAR, '分身化入（100 万修为开启挂机）'), (CMD_WORLD_HARVEST, '收获资源与成熟作物（96h 封顶×流速）'), (f'{CMD_WORLD_PLANT} 种子名', '栽种神药（#种植指南 查看）'), (f'{CMD_WORLD_BATCH} 种子名', '一键种植'), (CMD_WORLD_WATER, '一键浇灌（生长-30 分，6h 冷却）'), (CMD_WORLD_WORKSHOP, '工坊总览（灵田/丹房/器阁/符台/矿脉 + 守卫）'), (f'{CMD_WORLD_WORKSHOP_UP} 名称', '升级工坊（灵石 + 世界石）'), (CMD_WORLD_GUARD, '募请守卫（每级偷菜成功率 -15%）'), (CMD_WORLD_RIPEN, '催熟全部在种作物（每株 800 万灵石，-24h）'), (f'{CMD_WORLD_STEAL} @某人', '潜入他人小世界偷一株成熟神药（有守卫则可能被抓）'), (f'#使用材料名创造环境', '8 道具造 8 环境（高阶神药门槛/产量加成）'), (CMD_WORLD_TEMPLE, '建立败天神殿（源石 2 万+世界石 15，每 4h 产源石/感悟）'), (CMD_WORLD_JIAOGUAN, '乾坤造化瓶全田 -25% 生长时间'), ('#使用草木精华露/岁月流金沙/掌天灵液 第N号', '单株 -25%/50%/75% 生长时间'), ('#一键浇灌草木精华露/岁月流金沙/掌天灵液', '全田 -3h/6h/12h'), (CMD_WORLD_HABITAT, '栖息地名册（仙宠/精力/工坊物资）'), (f'{CMD_WORLD_PLACE} 仙宠名', '安置纳戒仙宠入驻栖息地'), ('#分配仙宠名到工坊名', '派往灵田/丹房/器阁/符台/矿脉干活（收获时产出）'), (f'{CMD_WORLD_RECALL} 仙宠名', '召回休息（别名 #处理分配）'), (f'{CMD_WORLD_GUARD_SET} 仙宠名', '设为守卫（每只再 -15% 偷菜成功率）'), (CMD_WORLD_GUARD_UNSET, '撤下仙宠守卫'), (CMD_WORLD_TAME, '驯服野外仙兽（收获时偶遇，封灵符 50/70/90%）'), (CMD_WORLD_TOUR, '图中巡游（需执掌山河社稷图，额外结算 6h，72h CD）')]}, {'title': '师徒道侣', 'lines': [(f'{CMD_RECRUIT_ON} / {CMD_RECRUIT_OFF}', '开启/关闭收徒'), (f'{CMD_BAISHI} @师傅', '拜师（师傅须开收徒，解除后 3h CD）'), (CMD_SHITU_END, '解除师徒关系'), (f'{CMD_MY_TUDI} / {CMD_MY_SHIFU}', '我的弟子 / 我的师门'), (CMD_SHIFU_LIST, '查看收徒中的前辈'), (CMD_SHITU_TRIAL, '师徒试炼（每日 1 次，胜得积分 200+灵石）'), (CMD_SHITU_SUBMIT, '提交师徒任务（徒弟每日积分 50）'), (f'{CMD_SHITU_SHOP} / {CMD_SHITU_EX} 物品', '师徒商店与兑换'), ('结为道侣 @道友', '求婚（定情信物×1，对方 60 秒内我愿意）'), (CMD_SHUANGXIU, '双修（道侣修为+亲密度，1h CD）'), ('断绝姻缘 / #查询亲密度', '道侣解除与亲密度')]}, {'title': '锻造补充', 'lines': [(f'{CMD_RECAST} 原名 新名', '神兵重铸（重铸卡改名，穿戴同步）')]}, {'title': '管理', 'lines': [(f'{CMD_GIVE_STONES} @玩家 数量', '旧直接补发指令已停用，改用群主发放单'), (f'{CMD_VIEW_PLAYER} @玩家', '查看玩家档案（管理员）'), (f'{CMD_RESET_TASK} @玩家', '重置每日任务（管理员）'), (f'{CMD_BAN} / {CMD_UNBAN} @玩家', '打入天牢 / 赦免（管理员）')]}, {'title': '天机阁', 'lines': [('#天机阁', '天机阁商店（仙兽玉/白泽玉代币）'), ('#天机阁兑换 物品 数量', '兑换'), ('#天机符楼', '符楼商店（需邀请函，顶级灵石代币）'), ('#天机符楼兑换 物品 数量', '兑换'), ('双修彩蛋', '特定体质道侣双修可融合更高灵根（圣体道胎/终焉神魔体/混沌体）')]}, {'title': '本命帝兵', 'lines': [(f'{CMD_DB_FORGE} 仙金*帝兵名', '炼制本命帝兵（名称须含剑/鼎/枪/钟/塔等形态字）'), (CMD_DB_MY, '查看帝兵（品阶/潜力/融合/蕴养）'), (f'{CMD_DB_FUSE} 仙金名', '融合仙金提潜力（每种限一次，九金齐备解锁雷劫）'), (CMD_DB_TRIB, '雷劫洗礼进阶（需九金全融合）'), (f'{CMD_DB_NURTURE} 次数', '蕴养（修为血气各 2000 万/次，三维 +50 万）'), (f'{CMD_DB_RENAME} 新名', '更名（仍须含形态字）'), (f'{CMD_DB_INSCRIBE} 铭文', '刻写铭文（圣兵起/超凡入圣，每阶一道）')]}, {'title': '历练寻宝', 'lines': [(CMD_TOWER, '挑战当前层（胜+5 层得灵石，败罚灵石）'), (CMD_TOWER_ALL, '连打到战败或 60 层（每层回满血）'), (CMD_PET_SEND, '派仙宠寻宝（800 万灵石，120 分钟）'), (CMD_PET_COLLECT, '召回收获（每 4 分钟 1 次，最多 8 次）'), (CMD_RAID_LIST, '洗劫地点一览'), (f'{CMD_RAID_SPY} 地点', '花 0.3×价格打探收获'), (f'{CMD_RAID} 地点', '洗劫（强化费+战斗，2h CD，魔道值+）'), (f'{CMD_GIFT_FLOWER} @道侣', '赠百合花篮（亲密度 +10）'), (f'{CMD_GIFT} @道友 物品*数量', '转移可赠物品（装备和唯一物品不可赠）'), (f'{CMD_ADDICT} 地点*次数', '沉迷秘境（1-12 次，限时挂机）'), (CMD_ADDICT_CLAIM, '沉迷到点一次性结算'), (CMD_ADDICT_CLEAR, '清除沉迷记录')]}, {'title': '位面旅行', 'lines': [(CMD_PLANE, '诸天星路：当前位置/记忆坐标/11 位面航程'), (f'{CMD_PLANE_MAP} [位面]', '位面方图（区域/地点/未探灰化）'), (f'{CMD_PLANE_GO} x,y', '界内移动（首次抵达地点得灵石+修为）'), (f'{CMD_PLANE_MARK} 位面名', '消耗 5000 万灵石将已记忆的位面锚点刻入传送阵'), (CMD_PLANE_DESTROY, '管理员：抹除位面（记录来源，界门永闭）'), (CMD_PLANE_REPAIR, '管理员：修复毁灭位面'), (f'{CMD_PLANE_REMEMBER} 位面', f'记坐标（星图×1，或灵石 {_format_game_number(plane.STAR_MAP_ALT_COST)}）'), (CMD_PLANE_KNOWN, '坐标记忆与地点探索度'), (f'{CMD_PLANE_CLUE} 位面', f'求购线索（{_format_game_number(plane.CLUE_COST)} 灵石）'), (CMD_PLANE_EXPLORE, '每日一次，概率补全未记位面坐标'), (f'{CMD_PLANE_TRAVEL} 位面', '穿梭（耗修为/血气，按等级差计时）'), (CMD_PLANE_ARRIVE, '抵达落位')]}, {'title': '裂界副本', 'lines': [(CMD_RIFT, '仙界、太初星墟每 2000 世界年分别判定，持续 4 小时'), (CMD_RIFT_SIGN, '群聊每日签到，领取巡界玉符与探索奖励'), (CMD_RIFT_ENTER, '到达入口坐标并消耗巡界玉符进入'), (f'{CMD_RIFT_STABLE} / {CMD_RIFT_LOOT} / {CMD_RIFT_FORCE}', '最多三层：稳阵/寻宝/强攻，失败结算一半战利品'), (CMD_RIFT_OUT, '撤离并结算界源、修为与血气'), (CMD_RIFT_EXCHANGE, '独立查看界源兑换清单')]}, {'title': '时代与天地法则', 'lines': [(f'{CMD_ERA_SHOW} / #时代', '五时代轮转：突破成功率/消耗系数/秘境出金率/纪元进度'), (CMD_ERA_ADVANCE, '管理员跨越一个时代'), (CMD_ERA_SET, '管理员拨动世界历法：#设置时代 0-4 [年份]'), (f'{CMD_ERA_RESHAPE} 低级 中级 高级', '地仙以上改写秘境三档出金率'), (f'{CMD_ERA_SEAL} @玩家', '源天师 100 万源石镇人入神源（黄金大世自解）'), (f'{CMD_ERA_UNSEAL} @玩家', '源天师/管理员破封')]}, {'title': '千年灾劫', 'lines': [(CMD_ERA_STATUS, '纪元/灾难状态/域外灾厄与魔主一览'), (CMD_CALAMITY_LIST, '域外灾厄列表（战斗与领奖状态）'), (f'{CMD_CALAMITY_FIGHT} 编号', '讨伐域外灾厄（15 分钟冷却，胜后领取战利品）'), (CMD_CALAMITY_CLAIM, '领取域外战利品（残页/遗珍/强化道具）'), (CMD_OVERLORD_INFO, '灾厄魔主状态与贡献榜'), (f'{CMD_OVERLORD_FIGHT} [1-100]', '讨伐魔主（单次最多 100 层）'), (CMD_OVERLORD_CONTRIB, '魔主贡献明细'), (CMD_OVERLORD_CLAIM, '领取魔主战利品（裂界残忆 35%）'), (CMD_OVERLORD_REFINE, '天魔炼化魔主（需魔道/岁云，魔道值 +50）'), (CMD_FOREIGN_COMBINE, '10 枚域外残页合成 1 部域外功法'), (f'{CMD_CALAMITY_SUMMON} [类型] [数量]', '管理员召唤域外灾厄'), (CMD_ERA_NEXT, '管理员推进下一千年（1000/2000 年触发灾难）'), (CMD_ERA_LOSSES, '查看纪元损失与位面青睐'), (CMD_ERA_CHARM, '使用星宇护身符（免疫下一次损失）'), (CMD_ERA_EVENTS, '位面大事件记录'), (CMD_KARMA, '业力与位面青睐（业力高则突破成功率下降，青睐可在悟道时换 +20%）')]}, {'title': '彼岸古文明', 'lines': [(CMD_ANCIENT, '四章贡献链状态（全服共享进度 + 你的贡献）'), (f'{CMD_ANCIENT_PUSH} [章节]', '推进当前/指定章节：连战两场，胜则贡献进度'), (f'{CMD_ANCIENT_CLAIM} 章节', '领取已通关章节奖励（需有贡献，每章一次）')]}, {'title': '团本讨伐', 'lines': [(f'{CMD_TR_CREATE} 名字', '创建讨伐队伍（5 人，24h 有效）'), (f'{CMD_TR_JOIN} 队伍码', '加入队伍'), (CMD_TR_START, '队长发起讨伐（按全队均攻定标）'), (CMD_TR_HIT, '出手（每日 3 次，20 秒间隔）'), (CMD_TR_INFO, '队伍信息 / Boss 血条 / 伤害榜'), (CMD_TR_LIST, '招募中的团本'), (CMD_TR_CLAIM, '结算明细（击杀时已自动发放）'), (CMD_TR_DISMISS, '解散队伍（队长）')]}, {'title': '无尽劫境', 'lines': [(f'{CMD_ENDLESS_START} [世界]', f'开启无尽劫环（{endless.ENTRY_ITEM}×1 + 心神 {endless.SPIRIT_HEART_COST}，第 {endless.ENTRY_REALM} 境）'), (CMD_ENDLESS_MAP, '劫途星图：十行劫环·十一类节点（征伐/天骄/潮汐/遗府/祭坛/镜世/裂隙/商队/强援/灾厄/天关）'), (f'{CMD_ENDLESS_ROUTE} 1-3', '定途'), (CMD_ENDLESS_NEXT, '推进当前层（战斗/机缘/休整）'), ('#无尽下一层 / #无尽挑战', '推进当前层的兼容别名'), (f'{CMD_ENDLESS_PICK} 1-3', '道法三选一'), (f'{CMD_ENDLESS_CHECKPOINT} 1-3', '劫后问道（第 3/6/9 层）'), ('#劫后选择 1-3', '劫后问道的原版兼容别名'), (CMD_ENDLESS_BUILD, '本局道法/神器/三维'), (CMD_ENDLESS_QUIT, '撤离，带出劫境道痕'), ('#退出无尽劫境', '撤离的原版兼容别名'), (f'{CMD_ENDLESS_TIER} / #劫境难度 A2', '难度 A1-A10（通关解锁）'), (CMD_ENDLESS_SHOP, '劫境道痕商店（每日限购）'), (f'{CMD_ENDLESS_BUY} 编号[*数量]', '购买（如 #无尽购买 叩仙丹*3）'), (CMD_ENDLESS_MERCHANT, '劫境商人（局内，每层 4 件折扣货）'), (f'{CMD_ENDLESS_MERCHANT_BUY} 1-4', '用未带出的道痕购买'), (CMD_ENDLESS_TITLES, '称号（#佩戴称号 名称）'), (CMD_ENDLESS_WEEKEND, '周末免费入场额度'), (f'{CMD_ENDLESS_CELESTIAL} / #无尽天象', '今日天象'), (CMD_ENDLESS_RANK, '劫境排名'), (CMD_ENDLESS_META, '万劫道碑（永久强化）｜#参悟道碑 节点名'), ('#装配厉鬼拼图 名称 / #卸下厉鬼拼图 名称 / #更换厉鬼拼图 原名 新名 / #拓展拼图槽', '厉鬼拼图（需先参悟，槽位 2500 道痕/格）'), (CMD_ENDLESS_TREASURE, '无尽至宝（通关解锁/升级/装备）'), (f'{CMD_ENDLESS_SWEEP}*次数 / #使用无尽扫荡券*次数', '最高层向前最多10层；每次消耗扫荡券，普通玩家另耗秘钥和30点心神，岁云免后二项'), (CMD_ENDLESS_REROLL, '劫机重演（需道碑参悟，刷新三选一）'), (CMD_ENDLESS_RECIPE, '参悟无尽秘钥配方（消耗配方道具，解锁炼制资格）'), (f'{CMD_ENDLESS_FUSION} 武器/护具/法宝*装备名', '万象归一：数值套装吞纳百分比装备（耗归一神符）'), (CMD_ENDLESS_VOUCHER, '激活体验卡：下一次开启劫境自带 1 级他化自在法')]}, {'title': '灵界裂缝', 'lines': [(CMD_LINGJIE, '裂缝状态：坐标 / 坍塌倒计时 / 你的界印'), (f'{CMD_LINGJIE_GOTO} 12,34', '前往凡间坐标（0~999）'), (CMD_LINGJIE_EXPLORE, '进入裂缝探索（15 分钟，洞照境起）'), (CMD_LINGJIE_ANCHOR, '界隙锚符：同一裂缝追加 1 重界印'), (CMD_LINGJIE_OPEN, '管理员开启一道灵界裂缝（6 小时现世）')]}, {'title': '彼岸世界', 'lines': [(CMD_OSW, '沧澜界世界：坐标 / 星辰阶段 / 探索贡献 / 道标 / 移动路径'), (f'{CMD_OSW_LEAVE}', '离开沧澜界（写回世界状态）'), (f'{CMD_OSW_STATUS} [坐标]', '世界状态与星辰进度（坐标可选，默认中心）'), (f'{CMD_OSW_COORD}', '当前坐标（在沧澜界内）'), (f'{CMD_OSW_OBSERVE} [范围]', '观测半径内星辰（默认 1）'), (f'{CMD_OSW_GOTO} 6,4', '前往星辰坐标（六边形坐标，路径由相邻大星组成）'), (f'{CMD_OSW_EXPLORE} 数值', '贡献探索度（须已踏足，建道标需达标）'), (f'{CMD_OSW_ANCHOR}', '建立道标（须已踏足且探索贡献达标）'), (f'{CMD_OSW_CLEAR}', '完成大星（须已建立道标）'), (f'{CMD_OSW_NEAREST}', '最近可进入星辰（默认半径内）')]}, {'title': '剧情人物', 'lines': [(CMD_NPC, '剧情人物图鉴（11 位 · 立绘/关系/线索）'), (f'{CMD_NPC} 名字', '人物档案（好感/关系/近事/机缘）'), (f'{CMD_FIERCE_TALK} / {CMD_SU_TALK}', '交流 +5~8 好感（每日 3 次）'), (CMD_FIERCE_ASK, '狠人请教（180 好感，授功法）'), ('#柳神论道 / #柳神交流 / #柳神请教 问题', '柳神三式（每日 3 次，给修为+血气，4 级掉柳神法残篇）'), ('#张五爷交流 / #张五爷请教 问题 / #张五爷论源', '张五爷三式（每日 3 次，给源石，高关系掉源天神觉/超品源石）'), ('#柳神奖励补发 / #张五爷奖励补发', '补发关系里程碑奖励'), (CMD_SU_ASK, '苏灵请教（240 好感，每日推演，10 次领悟终极）'), (CMD_HEI, '黑皇：交流 / #黑皇阵法 / #请黑皇刻阵 阵法名'), (CMD_PROTECT_MY, '护道之约（480 好感可立约，濒死自动出手）'), (CMD_ESSENCE, '凝聚精血（特殊体质每 7 天 1 份）')]}, {'title': '魔头禁术（PvP）', 'lines': [(CMD_EVIL, '邪道面板（魔道值/魔功/魂印/魂奴）'), (CMD_EVIL_MAGIC, '修炼魔功（魔道值换三维永久加成，10 层）'), (f'{CMD_EVIL_MOSHI} 数量', '供奉魔石（每颗魔道值 +20）'), (f'{CMD_EVIL_SLAY} @目标', '镇魂（魔道100+境界30+，24h CD，7 天保护期）'), (f'{CMD_EVIL_DISPOSE} 烙印/灭魂/夺果', '处置战果（烙印=魂印+魂奴 / 灭魂=遗蜕 / 夺果=待炼道果）'), (CMD_EVIL_REFINE, '炼化遗蜕（修为+魔道值；也可「#炼制人傀」）'), (CMD_EVIL_BREAK, '冲击魂印（50 万灵石，12h CD）'), (CMD_PUP_MY, '人傀 / 外来道果 / 杂质面板（见下组）')]}, {'title': '源石坊赌石', 'lines': [(f'{CMD_STONE_MARKET} [外园/地字号/天字号]', '当日 5 块原石（外园 5 万灵石起）'), (f'{CMD_STONE_INSPECT} 序号', '勘石看线索（1 万灵石）'), (f'{CMD_STONE_BUY} 序号 [档位]', '购石后选择切法；层层剥石可回购异象'), (f'{CMD_STONE_LEDGER} / #源石坊记录', '源石坊收支、连续空石与奇珍记录'), (f'{CMD_STONE_EXCHANGE} 数量', '源石兑灵石（汇率 10）'), (CMD_STONE_KING_VIEW, '查看本群本周镇园石王与助切人数'), (CMD_STONE_KING_JOIN, '本群投入 300,000 源石助切；3 人开切，各群状态独立'), (CMD_SOURCE_DUEL, 'NPC 源术对决；石料费开局扣除，五分钟内五选三'), (f'{CMD_SOURCE_DUEL_CHOICE} 1 3 5 [平注/加注/豪赌]', '选择三石并结算；胜负平按切源与押注结算')]}, {'title': '位面天骄', 'lines': [(CMD_TJ_LIST, '八位天骄：在世/轮回中、气血、赏格'), (f'{CMD_TJ_STATUS} 姓名', '细节：仇恨档位、踪迹、冷却、贡献榜'), (f'{CMD_TJ_TRACE} 姓名', '300 万灵石 / 3 万源石买 24 小时踪迹'), (f'{CMD_TJ_SHARE} 姓名 @玩家', '把已知踪迹共享给道友'), (f'{CMD_TJ_FIGHT} 姓名', '讨伐（90 分钟冷却，单场至多削 40% 气血）'), (f'{CMD_TJ_HATRED} [姓名]', '六档仇恨：杀得越多，它越容易从你手里逃走'), (f'{CMD_TJ_RANK} [姓名]', '伤害贡献榜；击杀时前三名另加 30%/20%/10%'), (f'{CMD_TAINT_SHOW} / {CMD_TAINT_FIX}', '查看 / 修复被天骄污损的装备（比例属性 -20%）')]}, {'title': '势力', 'lines': [(CMD_FACTION_LIST, '三大势力：等级/成员/基金/门槛'), (f'{CMD_FACTION_JOIN} 名字', '加入（首人自动为宗主，俸禄 ×2）'), (CMD_FACTION_LEAVE, f'退出（宗主退出自动传位；按钮不可用时：{CMD_FACTION_QUIT_CONFIRM} / {CMD_FACTION_QUIT_CANCEL}）'), ('#加入摇光 / #加入瑶池', '快捷加入对应圣地'), ('#职位晋升', '按职位表晋升（境界/资质/灵石三重门槛，部分阶含考核）'), ('#领取摇光俸禄 / #领取瑶池俸禄', '对应势力每日俸禄'), ('#开启剑云海秘库 / #开启剑宫宝库', '分别供剑云海弟子、岁云剑宫宫主开启，与势力俸禄共享每日额度'), (f'{CMD_FACTION_CONTRIB} 灵石数', '1 灵石 = 2 点贡献；每 20 万贡献升 1 级'), (CMD_FACTION_SALARY, '按所属势力职位领取源石，每日一次，与宝库共享额度'), (CMD_FACTION_STATUS, '本势力与你的贡献/俸禄')]}, {'title': '问仙令', 'lines': [(CMD_WXL, '通行证面板（激活后：等级/经验/任务）'), (CMD_WXL_CLUE, '求取问仙线索（300 万灵石）'), (CMD_WXL_EXPLORE, '循迹线索（3 处，最后一处计入试炼）'), (CMD_WXL_ACT, '完成 7 日任务、开辟内景地、击败天骄与最终寻迹后激活'), (CMD_WXL_DAILY, '领取已完成的每日任务（每项 500 经验）'), (f'{CMD_WXL_CLAIM} 等级', '领取升级奖励'), (CMD_WXL_WEEKLY, '领取每周任务（3000 经验）')]}, {'title': '诸天世界深度', 'lines': [(f'{CMD_CLOW_DECK} 风*翔*影', '库洛牌编组（无参查看 4 组合）'), (CMD_MOON_TRIAL, '月之审判（10 牌+境界，两次失败保底）'), (CMD_DREAM_TRIAL, '梦之试炼（52 牌+熟练度 100 三重梦境）'), (CMD_SAKURA_ADV, '小樱进阶（星之杖→梦之杖）'), (f'{CMD_DECADE_DECK} 空我*龙骑*Faiz', '骑士卡编组'), (CMD_FINAL_RIDE, '最终攻击驾驭（镜3阶+卡组+融合度60）'), (f'{CMD_REDEEM_MIRACLE} [@道友]', '救赎（鹿目圆化身+希望碎片）')]}, {'title': '诸天镜主线', 'lines': [('#使用诸天镜', '绑定诸天镜（天机阁 2 仙兽玉兑换）'), (CMD_MIRROR, '镜阶/镜能/材料/化身总览'), (CMD_MIRROR_REFINE, '淬炼升阶（1-7 阶，材料探索获取）'), (CMD_MIRROR_WORLDS, '十大投影世界与门槛'), (f'{CMD_MIRROR_PROJ} 世界名', '投影（1 亿修为血气 + 1 镜能，剧情抉择）'), ('#1 / #2 / #3 / #选择 序号', '投影剧情抉择（慧/勇/仁）'), ('#探索友枝町/#探索见泷原/#探索骑士世界 地点', '世界探索（镜能 -1，掉材料/卡牌/印记）'), (f'{CMD_MIRROR_AVATAR} / {CMD_MIRROR_LOAD} 名', '化身谱与装载（灵根替换+三维加成）')]}, {'title': '图鉴查询', 'lines': [(f'{CMD_LOU} 类目 页码', '丹药楼/装备楼/功法楼/道具楼/仙宠楼/锻造材料楼/灵根图鉴等'), ('#丹药楼 页码 等独立指令', '各楼直接翻页'), (f'{CMD_WHERE} 物品名', '查询物品获取渠道')]}, {'title': '物品装备', 'lines': [(f'{CMD_BAG} / {CMD_BAG_ALIAS}', '查看纳戒'), (f'{CMD_SHOP} 页码', '坊市'), (f'{CMD_BUY} 名字 数量', '购买'), (f'{CMD_SELL} 名字 数量', '出售'), (f'{CMD_USE} 名字', '使用物品'), (f'{CMD_EQUIP} 名字', '穿戴装备（武器/护具/法宝/帝兵/至宝）'), (CMD_MY_EQUIP, '查看已穿装备'), (f'{CMD_UNEQUIP} 部位', '卸下装备'), (f'{CMD_ENHANCE} 部位', '强化（+10%/级，最高+10）'), (f'{CMD_GEM_SET} 宝石 部位', '镶嵌宝石（每槽 2 颗）'), (f'{CMD_GEM_UNSET} 部位 序号', '拆除宝石')]}, {'title': '战斗秘境', 'lines': [(f'{CMD_SPAR} @道友', '切磋（60 秒冷却；功法/复活技/灵根法球/岁云同境/高境镇杀/帝骑助战）'), (f'{CMD_DUEL} @道友', '斗法：还原版切磋（10 技能选 3，逐回合 #释放技能，超时按普攻）'), (f'{CMD_ROB} @道友', '打劫（30 分 CD；胜抢 1/5 灵石+魔道值，败反赔 1/4；隐身水可强行开战）'), (f'{CMD_BIWU} @道友', '比武（6 小时双向 CD；血量须 80%+；双方得血气灵石）'), (CMD_TRIB, '渡劫（无妄真劫境，血量 90%+，双重真劫）'), (CMD_ASCEND, '登仙（渡劫成功后，无妄真劫境 → 地仙）'), (CMD_PROF, '功法参悟（熟练度/档位/感悟值）'), (CMD_COMBAT_SKILLS, '战斗技能配置（攻击≤5 / 防御≤5 / 生机 1；#装备攻击技能 名称）'), (CMD_REFORGE, '回炉重造：人体秘境/仙古今世法/花粉路各退一级，清空极境'), (f'{CMD_PROF_ALLOC} 功法名*数量', '分配感悟 → 熟练度（战斗每场 +2 感悟）'), (CMD_SHOUYUAN, '寿元（每日签到流逝，耗尽轮回转世）'), (CMD_MINGGE, '命格（出生判定词条，战斗/突破/签到/渡劫生效）'), (CMD_MINGGE_REROLL, '改命（10 万灵石重演天机，可洗负面）'), (CMD_MINGGE_EXPAND, '命宫拓碑×1 扩命格槽（上限 3）'), (CMD_MINGGE_EXTRACT, '轮回命签×1 抽附加命格词条'), (f'{CMD_LOCK} 物品名 / {CMD_UNLOCK} 物品名 / {CMD_LOCK_LIST}', '锁定纳戒物品防误卖'), (f'{CMD_REVIVE_SET} 自动|手动', '渡劫复活模式（自动触发；手动于提示后使用 #复活选择 序号/功法名）'), (CMD_RIVER, '遨游时间长河（45 重+，30 分 CD：三帝法身/悟道/拾遗/传道）'), (CMD_RIVER_INFO, '岁月沉淀与传道进度')]}, {'title': '灵市', 'lines': [(CMD_LINGSHI, '全服共享万界灵市行情（8 张灵票，10 分钟一 tick）'), (f'{CMD_LS_BUY} 名称*张数', '买入（30bps 手续费，30 秒 CD）'), (f'{CMD_LS_SELL} 名称*张数', '卖出（*-1 或省略数量清仓）'), (CMD_LS_MY, '持仓/浮盈/已实现盈亏/借款'), (f'{CMD_LS_TREND} 名称', '近 16 tick 走势与商会周期'), (CMD_LS_TIP, '花 1000 灵石向消息贩打听倾向'), (f'{CMD_LS_CHAT} 人物名', '与 8 位灵市人物交谈（各怀心思）'), (f'{CMD_LS_LOAN} 数量', '向钱万三借款（日息 10bps，7 天期，逾期 1.5 倍）'), (CMD_LS_REPAY, '还款结清'), (CMD_LS_RANK, '全服收益榜'), (CMD_BOSS, '世界 Boss 状态与贡献榜'), (CMD_BOSS_FIGHT, '讨伐妖王（气血>10%，按贡献分奖池）'), (CMD_HEAL, '花灵石疗伤回满'), (CMD_SECRET, '秘境列表'), (f'{CMD_ENTER} 名字', '降临秘境（需空闲、气血>30%）'), (CMD_SEARCH, '秘境寻宝一次（怪物/宝箱/灵物）'), (CMD_HUNT_ALL, '全部寻宝地点总览（按类目与口粮排序）'), (f'{CMD_HUNT_MINE} / {CMD_HUNT_LOG} / {CMD_HUNT_FARM}', '寻宝地点：挖矿 / 砍树 / 种植'), (f'{CMD_HUNT_FISH} / {CMD_HUNT_SPECIAL}', '寻宝地点：钓鱼 / 特殊'), (f'{CMD_UNIVERSE_ASCEND} [宇宙名]', '小世界升格为大宇宙（仙王权柄 + 自身之道 + 1000 万修为）'), (f'{CMD_UNIVERSE_VIEW}', '大宇宙面板：法则阶 / 承载 / 灵韵 / 秘境数'), (f'{CMD_UNIVERSE_LAW}*1', '完善宇宙法则（可连升 1~5 阶，耗潜力/修为/灵韵）'), (f'{CMD_UNIVERSE_AURA} 分类*物品名*数量', '炼化物品为宇宙灵韵（按稀有度折算）'), (f'{CMD_UNIVERSE_FORGE} 名*分类*物品', '以物开天（100 灵韵 + 1 物品，上限 12 座）'), (f'{CMD_UNIVERSE_DERIVE} 名', '凭空演绎秘境（权柄 20+，耗修为/血气/源石/灵韵）'), (f'{CMD_UNIVERSE_EDIT} 名*简介|敌人|奖励*内容', '自定义秘境文案（2~60 字）'), (CMD_UNIVERSE_LIST, '秘境列表与可执行操作'), (f'{CMD_UNIVERSE_ENTER} 名', '进入秘境（8 小时冷却，按法则阶卡权柄）'), (f'{CMD_UNIVERSE_OPEN} / {CMD_UNIVERSE_CLOSE}', '接引开关（关闭后他人无法进入）'), (CMD_UNIVERSE_WORLDS, '对外开放的大宇宙列表（界主 / 法则 / 秘境数）'), (f'{CMD_UNIVERSE_VISIT} 宇宙名|界主名|@界主', '进入他人的大宇宙'), (CMD_UNIVERSE_LEAVE, '离开他人的大宇宙'), (f'{CMD_FORBID_GO} [地点]', '禁地：无参列出，带参深入一次（扣灵石+寿元）'), (f'{CMD_FORBID_ADDICT} 地点*次数', '禁地连探 1~10 次'), (f'{CMD_FAIRY_GO} [地点]', '仙境：无参列出，带参深入一次'), (f'{CMD_FAIRY_ADDICT} 地点*次数', '仙境连探 1~10 次'), (f'{CMD_HUNT_GO} 地点名', '前往寻宝（扣寻宝图+口粮，需对应工具）'), (CMD_FLEE, '携带收获撤离')]}, {'title': '宗门', 'lines': [(f'{CMD_SECT_CREATE} 名字', '创建宗门（需第 6 境 + 1 万灵石）'), (f'{CMD_SECT_JOIN} 名字 / {CMD_SECT_QUIT}', '加入与退出'), (f'{CMD_SECT_MINE} / {CMD_SECT_LIST}', '宗门信息'), (f'{CMD_SECT_DONATE} 数量', '捐灵石入宗门基金'), (CMD_SECT_UP, '宗主升级宗门（费用取基金）'), (CMD_SALARY, '每日宗门俸禄（等级×1200，宗主×2）'), (CMD_SECT_SECRET, '宗门秘境（3 级解锁，系数随等级）'), (f'{CMD_SECT_WAR} @对方成员', '宗门挑战（宗门积分战）'), (f'{CMD_SECT_SHOP} / {CMD_SECT_EXCHANGE} 商品 数量', '贡献度兑换')]}, {'title': '炼丹锻造', 'lines': [(CMD_RECIPES, '开放配方（简要）'), ('#丹药配方', '全量丹方总览（出图）'), ('#符道配方', '符方总览；符师可用 #制作符箓 制作'), (f'{CMD_CRAFT} 丹药名 数量', '炼丹'), (CMD_ALCHEMY_LV, '炼丹等级'), ('#丹药效果', '当前生效丹药 buff'), (CMD_FORGE_RECIPES, '锻造图纸'), (f'{CMD_FORGE} 装备名', '锻造（炼器经验制）'), (f'{CMD_IMPERIAL} 帝兵名', '帝兵认主（加成翻倍，不可转让）'), (CMD_IMPERIAL_MY, '查看已认主帝兵')]}, {'title': '交易社交', 'lines': [(f'{CMD_PAY} @道友 数量', '转账（5% 手续费）'), (f'{CMD_LIST_ITEM} 物品 数量 价格', '上架拍卖行'), (f'{CMD_MARKET} 页码', '拍卖行浏览'), (f'{CMD_BUY_LOT} 单号', '竞拍购买'), (f'{CMD_DELIST} 单号 / {CMD_MY_LOTS}', '下架 / 我的挂单'), (f'{CMD_STALL} [类别]', '冲水堂：玩家直购挂单（装备/丹药/…）'), (f'{CMD_STALL_SELL} 物品*单价*数量', '上架到冲水堂'), (f'{CMD_STALL_BUY} 序号*数量 / {CMD_STALL_OFF} 序号', '选购 / 下架自己的挂单'), (f'{CMD_WANTED} [类别]', '聚宝堂：委托悬赏（发布需求，他人接单）'), (f'{CMD_WANTED_POST} 物品*数量*赏金', '发布委托（赏金托管）'), (f'{CMD_WANTED_TAKE} 序号 / {CMD_WANTED_CANCEL} 序号', '接单交付 / 撤销自己的委托'), (CMD_RANK, '修为与灵石排行'), ('#天榜 / #灵榜 / #至尊榜 / #封神榜', '全服修为、灵石与凡人/仙人战力榜'), ('#完美世界榜 / #遮天榜', '仙古战力榜与人体秘境战力榜'), ('#神魄榜 / #魔道榜', '全服神魄段数与魔道值榜'), ('#强化榜 / #洗根榜', '仅统计旧版档案已保存相应加成或洗根次数的道友'), (f'{CMD_BISHI} @道友 / {CMD_DUEL_RANK}', '友谊比试（无战损，胜+3 平+1）与积分榜')]}, {'title': '群运营', 'lines': [(CMD_GROUP_PUSH_JOIN, '群主订阅本群推送'), (f'{CMD_GROUP_PUSH_CATEGORIES} 时代 每日 拍卖 活动', '设置本群推送类别；每日提醒 00:05，其它按事件触发'), (CMD_GROUP_PUSH_LEAVE, '停止本群主动推送'), (f'{CMD_GROUP_GRANT} @玩家 道具名 数量', '仅群主或机器人主人可创建待领取发放单'), (f'{CMD_CLAIM_GRANT} 单号 / {CMD_GROUP_CONFIRM_GRANT} 单号', '私聊申请与领取；必要时目标账号在原群确认')]}, {'title': '仙宠功法', 'lines': [(f'{CMD_PET_GET} 名字 / {CMD_PET_MY}', '领取 / 查看仙宠'), (f'{CMD_PET_FEED} 灵石 / {CMD_PET_FREE}', '喂养 / 放生'), (f'{CMD_PET_DUEL} @道友 / {CMD_PET_RANK}', '宠物对战（+3 成长）与仙宠榜'), (CMD_PET_ADV, '进阶仙宠（品级觉醒暴击）'), (f'{CMD_GONGFA_LEARN} 功法名', '学习功法（提升闭关效率）'), (CMD_GONGFA_MY, '已学功法')]}, {'title': '元神与精神宇宙', 'lines': [(CMD_YS_PANEL, '元神境界 / 强度 / 心神 / 已学法门（别名 #元神）'), (CMD_YS_CONSOLIDATE, '凝练元神（首次 150 万，之后 1500 万×次数）'), (CMD_YS_PILL, '服食天药：元神与上限同增'), (CMD_YS_UNIVERSE, '精神宇宙：9 处位面 / 28 层'), (f'{CMD_YS_ENTER} 位面名', '神游入场（10 心神 + 位面元神）'), (CMD_YS_OBSERVE, '观想：本层异象三选一'), (f'{CMD_YS_CHOOSE} 1|2|3', '镇守心神 / 搜寻机缘 / 参悟道痕'), (CMD_YS_DEEP, '深入：守关元神战'), (CMD_YS_BACK, '归位：保留收获（战败按层折损）'), (CMD_YS_STATUS, '神识云游状态'), (f'{CMD_YS_INNER} [次数]', '内景地修炼：消耗元神换修为/血气'), ('以X修炼元神 / 以X淬炼元神', '恢复元神 / 提升元神上限'), ('以X元神爆发 / 以X元神护体', '5 分钟增伤 / 30 分钟减伤')]}, {'title': '花粉进化路', 'lines': [(CMD_FL_START, '开启第三轨（练气/炼体双轨各达第 16 境，赠花粉×3）'), (CMD_FL_PANEL, '花粉面板：境界/积淀/隐患/污染/道则/渡劫/祖种（别名 #花粉进化路）'), (CMD_FL_LEVELS, '二十五境进化表与各境媒介品阶'), (f'{CMD_FL_PLANE} 位面名', '三级圣墟位面：小阴间 11 / 大阴间 13 / 阳间 17 境上限'), (CMD_FL_SENSE, '每日一次：产进化媒介、净化花露、异果与祖种石罐，积淀 +8'), (f'{CMD_FL_EVOLVE} [媒介名]', '消耗修为/血气与媒介进化；失败损三成，异变累积始祖污染'), (f'{CMD_FL_FRUIT} [异果名]', '服异果换进化积淀，附带隐患/污染/根基损伤'), (CMD_FL_PURIFY, '消耗净化花露/本源圣药洗隐患与污染，清零额外 +50 积淀'), (f'{CMD_FL_RESHAPE} [材料名]', '修复进化根基损伤，满 100 时禁止进化'), (CMD_FL_WUDAO, '每日 3 次悟道，道则圆满方可进化/渡劫'), (CMD_FL_SEED_WUDAO, '祖种共鸣三倍道韵，每轮 3 次（需祖种 + 石罐）'), (CMD_FL_BREED, '祖种孕育 8 小时得超级异果，之后沉寂 24 小时（别名 #祖种孕育）'), (CMD_FL_SUPER, '领取超级异果：修为血气大涨、补满道则、根基与污染清零'), (CMD_FL_TRIB, '逐阶段雷劫，全过方成；失败有下次成功率保护'), (CMD_FL_EXTREME, '极尽蜕变：消耗积淀换成功率/悟道/等效权柄')]}, {'title': '岁云灵根', 'lines': [(CMD_SY_SEEK, '觉醒前入口：1 小时一次、3% 得唯一造化【岁云的残念】'), (CMD_SY_AWAKE, '消耗残念承接月华之体（别名 #使用/#服用/#炼化岁云的残念）'), (CMD_SY_PANEL, '岁云大面板：阶段/月华/本源/岁云之力/套装/封印（别名 #我的岁云）'), (CMD_SY_STAGES, '五阶境界门槛与悟道/减伤/物品倍率/本源上限表'), (CMD_SY_WITNESS, '补领阶段馈赠（霜月套 / 岁云套），幂等不重复'), (CMD_SY_CULTIVATE, '24 小时一次：月华值 +2000~5000'), (f'{CMD_SY_YEARS} [祈愿 X|材料名]', '1 小时一次：产材料或祈愿九秘/单字秘/十凶宝术'), (CMD_SY_LOTUS, '月华养器：每累计 1 点炼化月华，三维各 +20 万'), (f'{CMD_SY_REFINE} [玩家|天骄|灾厄|魔主|邪祟]', '24 小时禁术调息，炼化本源得月华'), (CMD_SY_SOUL, '五阶锁魂：下次炼化必成并搜魂得修为'), (f'{CMD_SY_REDEEM} [解放]', '100 月华复原本源 / 200 月华解放，清渡劫反噬'), (f'{CMD_SY_CREATE} 物品名', '三阶起 10 点岁云之力造 1 件（唯一/专属不可造）'), (f'{CMD_SY_CHANGE} 称号|道韵|命格 名称', '三阶起耗 5/10/20 点岁云之力改写'), (f'{CMD_SY_GRANT} @目标', '五阶赐月华传承，全服 3 席，赠三道战技'), (CMD_SY_FISH, '五阶耗 3 点岁云之力垂钓鱼王'), (CMD_SY_DUNGEON, '五阶免门票探索岁云殿堂'), (f'{CMD_SY_ADDICT} [组数]', '五阶沉迷仙境 1~12 组（每组 10 轮），免钥匙灵石'), (CMD_SY_SHOP, '剑宫商店 22 条名录（别名 #剑宫商店）'), (f'{CMD_SY_BUY} 物品名 [数量]', '宫主兑换，源石价 ÷100 折算灵石'), (CMD_SY_AUTHORITY, '无上天阙枝十三权柄与 9 道封印进度（别名 #无上天阙枝）'), (f'{CMD_SY_UNSEAL} 权柄名', '上交供物解封九印之一'), (f'{CMD_SY_DREAM} 至宝名 权柄名', '24 小时借来一次权柄，战斗增伤 +50%'), (CMD_SY_SWORD, '大地封印：24 小时首击三倍（增伤 +30%）'), (CMD_SY_DESCENT, '九印齐解：24 小时岁云剑雨（增伤 +90%）'), (f'{CMD_SY_ROOT} @目标', '海洋封印：48 小时修复本源、清道伤'), (f'{CMD_SY_PRAY} @目标', '七夜封印：耗 500 万修为，下一场渡劫承伤减半'), (f'{CMD_SY_SKILL} 功法名', '无极封印：功法百分百领悟'), (f'{CMD_SY_GENESIS} 武器|防具|法宝 名称', '创世封印：供物铸器，三维 +500%')]}, {'title': '证道与道伤', 'lines': [(CMD_DZ_PANEL, '道伤大面板：三层惩罚 / 帝号 / 天心印记（别名 #道伤）'), (CMD_DZ_RULES, '道伤累积、自然恢复、硬门槛与全部祛伤途径'), (CMD_DZ_RESHAPE, '5 枚五行本源 + 50 万灵石，道伤 -1'), (CMD_DZ_REPAIR, '八门疗伤功法取最强效率，一次性归零'), (CMD_DZ_PROVE, '准帝九重天证道成帝：三路线 + 9 波雷劫 + 7 古帝'), (CMD_BREAK_KING, '独立路线破王帝劫：30 道枷锁、界海历练 10 次、合道与生命本源门槛'), (f'{CMD_BREAK_KING_REVIVE} 功法名', '破王帝劫濒死时手动选择已掌握的复活功法'), (CMD_DZ_USE_SUPREME, '消耗无上神物，修复一处帝劫道果瑕疵并解除 24 小时冷却'), (CMD_DZ_REPROVE, '路尽级仙帝跌落重证：清修为血气、复归峰值境界'), (CMD_DZ_CHARGE, '仙古冲关：消耗修为血气冲 1 境'), (CMD_MIJING_GUARD, '荒古圣体四极护道：@正在冲关的玩家，护道人消耗修为/血气各 2000 万'), (CMD_DZ_CHARGE_EXTREME, '极境冲关：三种太古遗种真血 + 血气 100 万，冲 2 境'), (f'{CMD_DZ_GUARD} @目标', '为道友立 1 小时护道法阵（帝路断绝的破局口）'), (CMD_DZ_UNGUARD, '撤去自己/目标的护道法阵'), (CMD_DZ_HEART, '天心印记归属、帝榜与护道窗口')]}, {'title': '至尊线', 'lines': [(CMD_SP_PANEL, '至尊大面板：阶段/至尊骨/宝术/仙骨/重瞳/共鸣/试炼进度'), (CMD_SP_RULES, '阶段进阶、试炼、宝术合成、支线与渡劫减伤规则'), (CMD_SP_INHERIT, '耗【至尊骨】×1 承接「天生至尊」灵根（本移植入口）'), (CMD_SP_CHOP, '开「失骨涅槃」9 胜试炼并得【至尊骨】（阶段 2 自动转舍骨入血）'), (CMD_SP_CHOP_NIRVANA, '斩骨涅槃：恒走斩骨线，不被阶段 2 复用'), (CMD_SP_ULTIMATE, '开「血肉铭骨」4 胜试炼并得【涅槃至尊骨】'), (CMD_SP_TRIAL, '打一场试炼战，败不损胜场、无 CD；达标换灵根进阶'), (CMD_SP_LEARN, '耗【至尊骨】参悟《上苍之手》'), (CMD_SP_LEARN_NIRVANA, '耗【涅槃至尊骨】参悟《轮回宝术》；两术齐自动得《轮回天罚》'), (CMD_SP_IMMORTAL, '仙王残魂×3 + 世界石×1 + 五行涅槃法 + 本源满值，孕育仙骨'), (CMD_SP_PUPIL, '第 6 境 + 重瞳本源×1，开启重瞳'), (CMD_SP_MERGE, '阶段≥2 + 重瞳 + 仙骨 → 瞳照上苍·不朽轮回')]}, {'title': '本命法宝', 'lines': [(CMD_BM_HELP, '本命帮助全文（发这一条看全部指令）'), (CMD_BM_PANEL, '三器面板：品质 / 淬炼 / 魂魄 / 器灵 / 共鸣（别名 #我的本命）'), (CMD_BM_RULES, '炼化→淬炼→升华→镶嵌→器灵→共鸣完整规则'), (CMD_BM_MATS, '20 件材料名录与获取途径'), (f'{CMD_BM_REFINE_W} / 护具 / 法宝', '炼化三器：无消耗无 CD，感应满 1000 必成'), (f'{CMD_BM_QUENCH_W}|护具|法宝 材料名 *N', '淬炼：最多 10 件一批，攒淬炼值涨三维（五种异象）'), (f'{CMD_BM_ASCEND_W}|护具|法宝', '升华：淬炼值达门槛 100% 进阶，末两档需魂魄圆满'), (f'{CMD_BM_REPAIR_W} / #修复护具 / #温养法宝 材料名', '回耐久、涨器灵契合与心情'), ('#剑魂/剑魄/护灵核心/护灵辅魂/宝灵灵韵/宝灵灵纹镶嵌 材料名', '六类槽：核心 3 格、辅材 7 格，同名唯一'), (CMD_BM_EMBED_ALL, '一键镶嵌全六槽；另有 #一键剑魂镶嵌 等 9 种定向写法'), ('#召唤剑灵/护灵/宝灵 → #剑灵命名 → #剑灵性别', '魂魄圆满后唤醒器灵，性别觉醒给实数加成'), (f'{CMD_BM_TEMPER_BASE} / #磨合剑灵/护灵/宝灵', '涨契合度（7 阶段），心情影响事件权重'), ('#剑境共鸣 / #护境共鸣 / #宝境共鸣', '契合≥100 触发 1 小时临时三维 + 战斗乘区'), (f'{CMD_BM_SHEATH_ON} / {CMD_BM_SHEATH_OFF}', '武器形态可逆切换：攻 ×0.4 ⇄ ×2.5、防 ×1.6 ⇄ ×0.625'), (f'{CMD_BM_ULT_W}|#玄铁精炼|#法则滋养 *N', '终极强化：成功率随品质/成功次数衰减，失败攒残响'), (f'{CMD_BM_BATTLE} 剑灵|护灵|宝灵', '6 回合器灵对战，胜利随机得 1 件材料')]}, {'title': '先天至宝', 'lines': [(f'{CMD_XT_CATALOG} [名]', f'{len(xt_mod.CATALOG)} 件至宝图鉴 / 单件详情（别名 #先天至宝图鉴）'), (CMD_XT_PANEL, '执掌状态：被动 / 纳戒 / 冷却 / 蓄势 / 全服敕令'), (CMD_XT_HELP, '先天至宝全部指令一览'), (CMD_XT_RULES, '唯一归属 / CD / 蓄势窗口 / 永恒仙图合成规则'), (f'{CMD_REV_BOARD} / {CMD_XB_OPEN} / #夺宝', '位面大事件到达精确坐标后参加 24 小时择主之争；完成三项试炼并立道心'), (f'{CMD_XB_T1} 难度 / {CMD_XB_T2} 答案 / {CMD_XB_T3} 材料*数量 / {CMD_XB_T4}', '四种择主试炼任选三种，每种仅一次'), (f'{CMD_XB_VOW} 道心 / {CMD_XB_BOARD}', '提交道心并查看公开评分；冠军本体、亚季军七日投影'), (f'{CMD_XT_CLAIM} 名', '30 枚先天道痕 + 第 13 境的单人守护灵挑战备用入口'), (f'{CMD_XT_EQUIP} 名', '切换执掌（一人同时只 1 件）'), (f'{CMD_XT_TRANSFER} @人 名', '全服归属移交，CD / 蓄势一并迁移'), (f'{CMD_XT_COPY}|{CMD_XT_EVOLVE}|{CMD_XT_TRANSFORM} 物品*数', '混沌珠三权柄：复制 / 演化 / 变幻'), (f'{CMD_XT_TAIJI} 阴|阳 / {CMD_XT_REVERSE}', '太极图：反击 ⇄ 吸血 / 首死转生'), (f'{CMD_XT_PANGU} / {CMD_XT_ZHUXIAN} / {CMD_XT_DONGHUANG}', '三大蓄势权柄：6 小时内战斗生效'), (f'{CMD_XT_LANDSCAPE} 灵界裂缝|副本 / {CMD_XT_LANDSCAPE_HARVEST}', '山河投影 6 小时，显式领取修为与灵石'), (f'{CMD_XT_DECREE} 修炼|历练 / {CMD_XT_BORROW}', '人皇敕令全服 24h；每人可借 1200 分钟闭关收益'), (f'{CMD_XT_CUT_TIME} / {CMD_XT_GUARD} / {CMD_XT_REINC}', '截断岁月 / 玄黄护道 / 执掌轮回'), (f'{CMD_XT_SHIP_INVITE} @人 / {CMD_XT_SHIP_ACCEPT} / {CMD_XT_SHIP_PANEL}', '虚天舟乘员（≤3 人）'), (f'{CMD_XT_TAICHU}|{CMD_XT_WULIANG}|{CMD_XT_STAR}|{CMD_XT_DINGHAI}', '九宝蓄势：首击 / 减伤 / 护盾 / 反噬'), (f'{CMD_XT_SPRING} / {CMD_XT_FURNACE} / {CMD_XT_BODHI}', '回春祛道伤 / 开炉增炼丹 / 菩提顿悟'), (f'{CMD_XT_CAUSALITY} / {CMD_XT_TEMPER}', '燃灯解因消因果债 / 淬神涨元神上限'), (f'{CMD_XT_ETERNAL} / {CMD_XT_HISTORY} / {CMD_XT_REWRITE} 编号', '九宝合成永恒仙图 / 古史改写')]}, {'title': '大道炼器', 'lines': [(CMD_DT_HELP, '大道炼器全部指令一览'), (CMD_DT_RULES, '五阶段世界年 / 镇守 / 器劫 / 本源 / 改命规则'), (CMD_DT_MATS, '四种文明燃料目标与获取途径'), (f'{CMD_DT_FORGE} / {CMD_DT_OPEN} 名', '熔炉进度 / 炼器师立全服唯一大道炉'), (f'{CMD_DT_FUEL} 材料*数 / {CMD_DT_GUARD}', '献祭四种燃料点炉 / 前四阶段各留道痕（需 3 人）'), (CMD_DT_TRIB, '第五阶段打自身镜像，失败无惩罚、可无限重试'), (f'{CMD_DT_MY}（别名 {CMD_DT_MY_ALIAS}）', '领取成器 + 完整度 / 权柄 / 文明本源面板'), (f'{CMD_DT_RENAME} 名 / {CMD_DT_DECREE} 生死|命运|万法|世界', '改器名 / 定战斗开场权柄'), (f'{CMD_DT_REPAIR} 本体|生死|…', '耗四种燃料补残缺权柄，完整度 +20'), (f'{CMD_DT_LIFE} / {CMD_DT_FATE} 名 / {CMD_DT_APT} 十级天资', '三大改命（耗 6/3/3 本源，改他人需 60 秒同意）'), (CMD_DT_ACCEPT, '被改命者在 60 秒内确认邀请'), (f'{CMD_DT_TECH} 名 类型 / {CMD_DT_WORLD} 名', '耗 8/12 本源，每件至宝各一次')]}, {'title': '锻炉 · 锻造深层', 'lines': [(CMD_FURN_HELP, '锻炉全部指令一览'), (CMD_FURN_RULES, '时序 / 系数 / 完美窗口 / shortcut 说明'), (CMD_FURN_MATS, '可投炉的九维材料一览'), (CMD_FURN_EVAL, '建档：随机天赋 80~119 + 隐藏灵根，赠凡铁炉/凡火'), (f'{CMD_FURN_SHOW_FURNACE} / {CMD_FURN_INSTALL} 炉名', '七阶炉表 / 安装炉阶（需拥有炉道具）'), (f'{CMD_FURN_SHOW_FIRE} / {CMD_FURN_LIGHT_FIRE} 火种名', '六品火种 / 点燃炉火（温养提速）'), (f'{CMD_FURN_SHOW_GONGFA} / {CMD_FURN_LEARN_GONGFA} 功法名', '五部炼器功法 / 修炼（换功法熟练度归零）'), (f'{CMD_FURN_MELT} 材料名*数量 / {CMD_FURN_START}', '投料（容量=炉容纳量+职业等级/2） / 启动温养'), (f'{CMD_FURN_OPEN} / {CMD_FURN_ONECLICK} / {CMD_FURN_PERFECT}', '常规出炉 / 时光令一键 / 时光令+造化本源强制完美'), (f'{CMD_FURN_PANEL} / {CMD_FURN_CLEAR} / {CMD_FURN_CLEAR_ALL}', '炉内明细与完美窗口 / 清炉 / 管理员全服清炉'), (f'{CMD_FURN_NAME} 原名*新名 / {CMD_FURN_BOARD}', '8 字赋名刻谱（一件一次） / 全服 Top20 神兵榜'), (f'{CMD_FURN_RECIPE} / {CMD_FURN_SYNTH} 数量', '参悟时光令配方 / 合成时光令'), ('⚠️ #大道权柄 开铸', '需混沌炉或造化仙炉 + 道火 + 无上炼器道熟练度 100')]}, {'title': '星阁 · 竞价拍卖', 'lines': [(f'{CMD_XG_HELP} / {CMD_XG_RULES}', '全部指令 / 数值口径（无手续费、无撤拍）'), (f'{CMD_XG_LIST} 物品名*起拍价*数量', '寄售（24h CD、全服仅 1 场、私密产物禁售）'), (f'{CMD_XG_SHOW} / {CMD_XG_BID} 金额', '看玩家外场 / 出价（留空自动 +10%）'), (f'{CMD_XG_HALL} / {CMD_XG_OFFICIAL_BID} 金额', '官方星阁拍品（灵石） / 出价'), (f'{CMD_XG_OPEN} / {CMD_XG_CANCEL} / {CMD_XG_CLOSE}', '管理员：开启 / 取消本群 / 全服关闭'), (CMD_XG_VERIFY, '1200 万源石验资，扣 500 万买断永久内场身份'), (f'{CMD_XG_INNER_HALL} / {CMD_XG_INNER_SHOW}', '星阁内场拍品（源石）'), (f'{CMD_XG_INNER_BID} 金额', '内场出价（别名 #内场竞价，NPC 有概率抬价）'), (f'{CMD_XG_INNER_OPEN} / {CMD_XG_INNER_CANCEL} / {CMD_XG_INNER_CLOSE}', '管理员：内场三开关'), ('⚠️ 2 分钟无人加价即成交', '本移植无 cron，结算挂在每个星阁指令入口惰性执行')]}, {'title': '诡异大祭 · 厄土高原', 'lines': [(f'{CMD_SS_HELP} / {CMD_SS_RULES}', '全部指令 / 纪年、门槛、回滚完整口径'), (f'{CMD_SS_STATUS} / {CMD_SS_ANCESTOR} / {CMD_SS_SLASH}', '祭礼纪年 / 始祖本源 / 个人天意一刀'), (f'{CMD_SS_FIGHT_SMALL} / {CMD_SS_FIGHT_BIG}', '镜像迎战（别名 #迎战厄土高原，5 分钟 CD）'), (f'{CMD_SS_OPEN_SMALL} / {CMD_SS_OPEN_BIG}', '管理员：强制开启小祭 / 大祭'), (f'{CMD_SS_CLOSE_SMALL} / {CMD_SS_CLOSE_BIG} / {CMD_SS_SETTLE}', '管理员：关闭 / 结算祭礼'), (f'{CMD_SS_RANK} / {CMD_SS_PLANES} / {CMD_SS_YONGJI}', '贡献榜 / 界门毁灭状态 / 永寂名单（只读）'), (CMD_SS_REPAIR_ALL, '管理员：修复全部界门 + 清空永寂名单'), (CMD_SS_RESTORE, '管理员：唯一解除高原永久覆灭、重置祭礼纪年'), ('⚠️ 位面后果不可逆', '大祭守界失败会永久封闭 2 处界门，靠上面两条回滚')]}, {'title': '组队迎战帝尊 · 团本', 'lines': [(f'{CMD_TB_HELP} / {CMD_TB_RULES}', '全部指令 / 门槛、CD、二阶段、回滚完整口径'), (f'{CMD_TB_CREATE} / {CMD_TB_JOIN} 队伍码', '建帝尊队（权柄 16 档）/ 入队（5 人上限）'), (CMD_TB_START, '队长开战：多人回合 + 者字秘复活 + 伤害榜 + 战报'), (f'{CMD_TB_LEAVE} / {CMD_TR_DISMISS} / {CMD_TR_INFO}', '退队 / 解散 / 复用 B7 队伍面板（两类队伍通用）'), (f'{CMD_TB_STATUS} / {CMD_TB_SYSTEM}', '个人权柄沉眠 / 全服开关与留痕'), (f'{CMD_TB_DPS} [队伍码] / {CMD_TB_LOG}', 'DPS 占比榜（补原版缺失账本）/ 最近 10 场战报'), (f'{CMD_TB_MOJUN} / {CMD_TB_SETTLE}*N / {CMD_TB_LOOT}', '魔君周额度 / 批量结算（N ≤ 999）/ 41 组奖励池'), (f'{CMD_TB_ENABLE} / {CMD_TB_DISABLE} / {CMD_TB_RESET_CD} / {CMD_TB_SHUTDOWN}', '管理员：系统开关 / 重置全服 CD / 关闭所有讨伐'), (f'{CMD_TB_AWAKEN} reclaim|confront / {CMD_TB_REVIVE}', '管理员：切感知 / 复苏帝尊（回滚永久击杀）'), ('⚠️ 帝尊无奖励不占 CD', '普通团本仍走 #创建讨伐队伍 / #讨伐出手；跨服三指令不做')]}, {'title': '若陀龙王 · 竞价团', 'lines': [(f'{CMD_DR_HELP} / {CMD_DR_RULES} / {CMD_DR_SYSTEM}', '全部指令 / 完整规则口径 / 全服开关与管理员留痕'), (f'{CMD_DR_LIST} / {CMD_DR_JOIN} 编号 / {CMD_DR_LEAVE}', '列团本 / 入团（5 人上限）/ 退团（每团一次机会）'), (f'{CMD_DR_FIGHT} / {CMD_DR_STATUS} / {CMD_DR_RANK}', '单挑镜像幻影折算共享血条 / 攻防打码面板 / 伤害榜前 20'), (f'{CMD_DR_LOOT} / {CMD_DR_BID} 编号*价格 / {CMD_DR_ASSIGN} 编号', '5 件掉落 / 加价 ≥30%（填 1 自动）/ 团长分配并平分灵石'), (f'{CMD_DR_OPEN} / {CMD_DR_CLOSE}', '管理员：唤醒新团本（建团即抽定掉落）/ 清空全部并重置退团锁'), ('⚠️ 与帝尊团本不互通', '本团各自单挑 + 竞价；掉落池是 GroupBoss.json 36 条；终结者得起死回生丹 ×5')]}, {'title': '复活地球 · 平行开局', 'lines': [(f'{CMD_RV} / {CMD_RV_ALIAS}', '单入口：空格后接子命令，空参 = 状态；别名等价状态'), (f'{CMD_RV_SUB_ENTER} 确认 / {CMD_RV_SUB_ABANDON} 确认', '二次确认入界（存主线快照）/ 移植补位：随时放弃并恢复快照'), (f'{CMD_RV_SUB_HELP} / {CMD_RV_SUB_RULES} / {CMD_RV_SUB_SETTLE}', '全部子命令 / 完整规则与三处移植差异 / 手动结算到期行动'), (f'{CMD_RV_SUB_TOWER} / {CMD_RV_SUB_OBSERVE} 规章|读数|名册 / {CMD_RV_SUB_CHOOSE} 选项 确认', '第一幕塔监狱：线索永久保留，观察会触发死亡重塑'), ('#复活地球 交谈 / 推演 / 候时', '狱友事件 → 协作 → 粗校窗口（失败率 25%）→ 精校（5%）'), (f'{CMD_RV_SUB_ESCAPE} 确认', '越狱必经死亡重塑；成功后抵达空间站并领 120 积分安置费'), (f'{CMD_RV_SUB_STATION} / {CMD_RV_SUB_WORK} 岗位 轮数 确认 / {CMD_RV_SUB_CONTRACT}', '第二幕空间站：3 岗位 / 1~10 轮连续工作 / 2 种委托'), (f'{CMD_RV_SUB_STUDY} / #复活地球 修炼 / {CMD_RV_SUB_BREAK}', '研读功法 / 修为积累 / 独立六境（结婴 65% 死亡风险）'), (f'{CMD_RV_SUB_CRAFT} / 蕴养 / {CMD_RV_SUB_PREP}', '6 配方与 3 设施 / 筑基五行 / 只读筹备汇总'), (f'{CMD_RV_SUB_EXPEDITION} 目标 确认 / {CMD_RV_SUB_FIELD} / {CMD_RV_SUB_SIGNAL} 信号 确认', '第三幕地表：8 目标 / 应对深入撤离 / 四类信号先取证再处置'), (f'{CMD_RV_SUB_ARCHIVE} / {CMD_RV_SUB_CHRONICLE} / 履历 / 死亡记录', '永久档案（死亡保留）/ 只读复盘 / 本世关键选择'), (f'{CMD_RV_SUB_CRISIS} / 参与危机 / 公议 / {CMD_RV_SUB_PERMIT} / 透支', '单人公共危机 3 段 / 配给居住接应资格 / 债务与清退审查'), (f'{CMD_RV_SUB_PATH} 化凡|信仰 / 立愿 / {CMD_RV_SUB_ASCEND} 确认', '化神分路 → 化神 + 离界坐标 + 接引装置 + 无欠款 → 飞升（只升不降）')]}, {'title': '剑与魔法 · 艾瑟兰', 'lines': [(f'{CMD_SM} / {CMD_SM_HELP_ALIAS} / {CMD_SM_DRAW}', '单入口（空参=状态）/ 无空格帮助 / 抽取双天赋快捷指令'), (f'{CMD_SM_SUB_ENTER} 确认 / {CMD_SM_SUB_ABANDON} 确认', '二次确认入界（存主线快照）/ 移植补位：放弃并恢复快照'), (f'{CMD_SM_SUB_HELP} / {CMD_SM_SUB_RULES} / {CMD_SM_SUB_LORE}', '全部子命令 / 完整规则与移植差异 / 世界观母本浓缩'), (f'{CMD_SM_SUB_DRAW} / {CMD_SM_SUB_JOB} 职业 / {CMD_SM_SUB_TRAITS}', '8 天赋加权 8 选 2（仅一次）→ 剑士|魔法师|僧侣|游侠 → 主熟练度 5'), (f'{CMD_SM_SUB_TRAIN} / {CMD_SM_SUB_WORK} / {CMD_SM_SUB_REST} / {CMD_SM_SUB_FORGE}', '4 熟练度 / 帮工 15 铜币 / 休养解重伤 / 古代晶片×4 造职业武装'), (f'{CMD_SM_SUB_SHOP} / {CMD_SM_SUB_BUY} / {CMD_SM_SUB_STORE} / {CMD_SM_SUB_USE} / {CMD_SM_SUB_BAG}', '3 件有价商品 / 存取出 / 疗伤药魔力药 / 12 格背包上限'), (f'{CMD_SM_SUB_MAP} / {CMD_SM_SUB_EXPLORE} 地区 / {CMD_SM_SUB_CHOOSE} 选项 / {CMD_SM_SUB_RETREAT}', '六地区真实时间计时冒险，探索→抉择分段结算，可 3 分钟撤回'), (f'{CMD_SM_SUB_BAG} / {CMD_SM_SUB_LORE_VIEW} / {CMD_SM_SUB_REVIEW} / {CMD_SM_SUB_STATUS} / {CMD_SM_SUB_SETTLE}', '只读面板与履历；结算 = 手动推进到期行动（无 cron）'), (f'{CMD_SM_SUB_ASCEND} 确认', '六地区 + 终局 + 武装 + Lv8 → 39 境（只升不降）、灵石 ×100、命格 +2、信物入纳戒'), ('#我 / #我的练气 / #背包', '原版通用别名：平行开局进行中自动路由到本局状态 / 异界背包，否则回主线状态 / 纳戒'), ('#我的纳戒 / #纳戒', 'E2 进行中被劫持为异界背包；其余情况仍是主线纳戒')]}, {'title': '超级管理员', 'lines': [(f'{CMD_AD_RELIEVE} @道友', '解除进行中的行动（原版语义是结算行动，不是解封封禁）'), (f'{CMD_AD_RELIEVE_ALL} / {CMD_AD_RELIEVE_FS}', '全服结算所有行动 / 全服清空法身行动'), (f'{CMD_AD_REBIRTH} @道友', '送入轮回（立即转世：境界归 1、灵石折半）'), (f'{CMD_AD_KNOCK} @道友', '打落凡间（位面位置回凡间，不是境界打落）'), (f'{CMD_AD_JAIL} @道友 分钟', '打入天牢（限时封禁，期满自动赦免）'), (f'{CMD_AD_HELL} @道友 确认', '打入地狱 = 彻底删档，必须二次确认'), (f'{CMD_AD_LEVEL} @道友 级', '补发副职业等级（原版 occupation_level，不是境界）'), (f'{CMD_AD_DIVORCE} @道友', '拆散道侣（双向清 daolv）'), (f'{CMD_AD_INVITE} 档位 @道友', '拉新奖励档 1-4（原版定灵仙符为幽灵物品，替换为锁灵仙符）'), (f'{CMD_AD_EPOCH} 数量 @道友', '发放纪元积累（封顶写入）'), (f'{CMD_AD_WENXIAN} @道友', '强制激活问仙令（补齐线索 + 探索步数）'), (f'{CMD_AD_CLEAR_EXCHANGE}', '清除冲水堂：星阁挂单全部原物退还'), (f'{CMD_AD_DISSOLVE} 宗门名', '解散宗门并清空成员宗门字段'), (f'{CMD_AD_WIPE_ITEM} 物品名 / {CMD_AD_SWAP_ITEM} 旧名 新名', '全服纳戒抹除 / 全服替换物品'), (f'{CMD_AD_NAJIE_FIX} 预览', '全服纳戒字段修复（删非法数量，未知物品仅报告）'), (f'{CMD_AD_PUSH_ADD} 群号 / {CMD_AD_PUSH_DEL} 群号 / {CMD_AD_PUSH_VIEW} / {CMD_AD_NOTIFY}', '公告群名单维护（不是发消息）'), (f'{CMD_AD_MASTER} @道友', '任免修仙管理员（仅机器人管理员可执）'), (f'{CMD_AD_LOG}', '最近 60 条管理操作日志'), (f'{CMD_AD_DIFFICULTY} 简单|普通|困难', '诸天往生难度：寿元是否流逝 / 耗尽是否强制轮回'), (f'{CMD_AD_INIT} → {CMD_AD_INIT_OK} 确认码', '诸天初始化：60 秒二次确认 + 自动备份 + 清空全服数据')]}, {'title': '时间线权柄 · 因果债', 'lines': [(f'{CMD_WL} / {CMD_WL_ALIAS} / {CMD_WL_ALIAS2}', '面板：权柄档位 / 因果债四档 / 封锁剩余 / 六条古史线 / 最近古史'), (f'{CMD_WL_TAKE} 类别*物品名', '把「别的时间线里你曾拥有的东西」提前取出（须先真的拥有它作锚点）'), (f'{CMD_WL_TAKE_OK} 1,3 / {CMD_WL_TAKE_NO}', '10 分钟内确认；42 档只能取 1 条线且线号不可见'), (f'{CMD_WL_REDUCE} N / {CMD_WL_REDUCE_ALIAS} N', '花纪元积累降债：倍率 1.5 / 3 / 5 / 免费，按权柄档位提升'), (f'{CMD_WL_STRIKE} 类型*名称 @道友', '改写他人既定事实；类型 证道/创道/造化/功法/物品/至宝/关系'), (f'{CMD_WL_REBUILD} @道友', '救回形神俱灭者（血气恢复 20%），施术者债 +60'), (f'{CMD_WL_RETRY}', '补结算挂起的众生代偿（同一事件不二次受罚）'), ('⚠️ 债过 200 → 因果雷劫', '20 道 ×血量上限 120% = 必死，道伤 +2，支取封锁 12 小时（每次再叠 5 小时）'), ('⚠️ 债 ≥300 → 众生代偿', '道侣/师父/弟子/同宗门分摊伤害与道伤；不在场者挂起')]}, {'title': '超维造物 · 超维之力', 'lines': [(CMD_SD, '面板：力量点数 / 产出速率 / 消耗 / 全部权柄入口（未觉醒显示前置）'), (CMD_SD_REFINE, '觉醒：权柄 ≥48 档 + 已开辟小世界，炼化 480 分钟真实时间'), ('觉醒奖励', '三功法 + 神慧者灵根 + 无演无尽天资 + 小世界升华为超维星界'), (f'{CMD_SD_CREATE} 物品名', '造一件稀有度 <8 的物品（每次一件，耗 5 点）'), (CMD_SD_REPAIR, '修复全服破碎位面与每人档内的毁灭记录（耗 5 点）'), (CMD_SD_EVENT, '强行推演一场域外灾劫（耗 5 点）'), (f'{CMD_SD_ERA} 时代名', '神话 / 太古 / 天命 / 末法 / 绝灵（耗 5 点）'), (f'{CMD_SD_FATE} 命格名 [@道友]', '命格整条快照替换（耗 5 点，可改写他人）'), (f'{CMD_SD_APT} 天资名 [@道友]', '十级天资表，三维乘区同源（耗 5 点）'), (f'{CMD_SD_LG} 灵根名 [@道友]', '拒绝唯一灵根 / 不可随机获取（岁云一脉）')]}, {'title': '场域圣墟 · 花粉进化路', 'lines': [(CMD_SX_DUNGEONS, '12 处副本（地球9/星路1/阳间1/诡异1）与成本；后两篇需在阳间'), (f'{CMD_SX_EXPLORE} 副本名 / {CMD_SX_EXPLORE}', '带名起一次探索；不带参=结算到期/看副本表'), (f'{CMD_SX_ADDICT} 副本名*次数', '连探 1~12 次，逐次判胜负'), (f'{CMD_SX_FACTIONS} / {CMD_SX_SALARY}', '三大势力与每日俸禄（菩提基因2/大梦净土8/阳间第一山12 阶）'), (f'{CMD_SX_JAR} / {CMD_SX_JAR_CLAIM}', '石罐条件（11阶+6处+9线索+两极限+隐患≤50）与认主'), (f'{CMD_SX_BREATH} 名称', '5 张同种残页合成呼吸法（已掌握则折现积淀 +5）'), (f'{CMD_SX_SKILLS}', '已参悟 28 种神术与七妙宝术 7/7 进度'), (f'{CMD_SX_FIELD} / {CMD_SX_FIELD_UP}', '场域九重天：残图 5 张升一重，上限 9 重'), (f'{CMD_SX_RANK} [N]', '花粉路榜单：境界＞场域＞通关数＞极境＞积淀')]}, {'title': '上苍之上 · 两处禁地', 'lines': [(CMD_SC, '面板 / 结算到期历练；两处禁地 魂河、天帝葬坑'), (f'{CMD_SC} 魂河', '起一次历练（仙帝权柄 50 档；60 分钟 − 行字秘/天璇步法/道法仙术）'), (f'{CMD_SC_ADDICT} 魂河*3', '连探 1~12 次，成本与时长叠加'), ('成本（原值 → 本移植）', '灵石 100 亿照原值｜源石 20 亿 ÷1000=200 万｜修为/血气 3 亿照原值｜寿元 2000 万 ÷1000=2 万｜元神不实现'), ('胜负', '胜率 = 0.55 + (权柄−50)×0.02，钳 25%~90%；失败血量降至 1 且不掉落'), ('掉落 / 纪元', '四档池 guaranteed 必得 1~3 份 + chance 判定；每胜进度 +1，满 3 换 5 点纪元积累')]}, {'title': '人傀 · 外来道果', 'lines': [(CMD_PUP_CRAFT, '待炼遗蜕 + 阴魂木×3 + 神魂结晶×1 + 5000 万灵石 → 人傀（三维遗蜕 ×30%）'), (CMD_PUP_MY, '人傀三维 / 耐久 / 外来道果 / 杂质 / 闭关与裂痕状态'), (CMD_PUP_SUMMON, '每日一次，耐久 ≥20 扣 20，6 小时内三维 +10%'), (CMD_PUP_REPAIR, '阴魂木×1 + 1000 万灵石 → 耐久 +40（上限 100）'), (f'{CMD_PUP_DESTROY} 确认', '彻底毁去人傀，材料不返还（需二次确认）'), (CMD_PUP_REFINE, '待炼道果 → 外来道果槽（全属性 +3%，杂质 +15/60）'), (CMD_PUP_MELT, '熔去外来道果（杂质 -10）'), (CMD_PUP_RETREAT, '闭关 6 小时化解杂质 -30（惰性到期结算）'), ('前置', '「#镇魂 @目标」取胜 →「#处置 灭魂」得遗蜕 /「#处置 夺果」得道果（目标境界 ≥40，道果裂痕 6h -5%）')]}, {'title': '宗门深化 · 洞天与运营', 'lines': [(CMD_SEC_BLESS_LIST, '15 处洞天福地（2~5 阶）与归属，宗主可占地/抢夺'), (f'{CMD_SEC_SETTLE} 洞天名', '无主直接入驻；有主按成员战力 + 建设度×100 + 大阵血量比拼'), (CMD_SEC_VEIN, '每日一次：1200 × 洞天阶 × 境界数，玩家与宗门灵石池双份入账'), (CMD_SEC_BUILD, '宗主：扣建设度×1 万灵石，建设度 +境界÷7+1'), (CMD_SEC_ARRAY, '驻地/建设度/大阵血量/维护/门槛/弟子/仓库总面板（附规则）'), (f'{CMD_SEC_ARRAY_FIX} 数量', '宗主：池扣 X 灵石 → 大阵 +5X 血量（宗门挑战守方战力）'), (CMD_SEC_UPKEEP, '宗主：7 日一次，扣 宗门等级×5 万灵石'), (f'{CMD_SEC_GATE} 境数', '宗主：设最低加入境界，0 取消（「#加入宗门」消费）'), (CMD_SEC_RECRUIT, '宗主：招弟子，容量 3×等级，费 1 万+5 千×等级，灵根取 139 条表'), (f'{CMD_SEC_ROSTER} / {CMD_SEC_TRAIN} 序号', '弟子名册 / 培养（1 万×(培养+1)，上限 5）'), (f'{CMD_SEC_ASSIGN} 序号 专长', '任「采药/炼丹/炼器/阵法/护山/外务」，任职才参与运营'), (CMD_SEC_OPERATE, '惰性每日结算（最多补 7 日）：维护 (1000×等级+任职×500)，产出入仓库'), (CMD_SEC_CONTRIB, '个人贡献度（沿用「#宗门商店」的 sect_contrib）+ 当日灵脉状态')]}, {'title': '天地榜 · 积分赛与天地堂', 'lines': [(CMD_TDB_JOIN, '报名入榜，冻结当前三维为战斗快照（报名后「#更新属性」可刷新）'), (f'{CMD_TDB_PK} / {CMD_TDB_PK_ALIAS}', '每日免费 3 次，挑战紧邻前一名；榜首/前排全高阶则打「灵修兽」'), (CMD_TDB_BOARD, '积分前十 + 我的名次/剩余次数/累计灵石，附下周结算日'), (CMD_TDB_SYNC, '把实时三维刷回榜单档案并显示个人面板'), (CMD_TDB_SHOP, '天地堂 13 件商品（「摘榜令」5100 分等），仅周日开放兑换'), (f'{CMD_TDB_BUY} 名称*数量', '周日限定，扣积分发物品；次数用光时自动消耗「摘榜令」追 1 次'), (CMD_TDB_RESET, '超管：清空全榜积分并把次数补满 3'), (CMD_TDB_SETTLE, '超管：结算上一周前三名（1750/1300/920 万灵石 + 5/3/1 超越宝盒）'), ('规则', tdb_mod.rules_text())]}, {'title': '位面大事件 · 诸天异象', 'lines': [(CMD_REV_BOARD, '当前事件 / 最近 10 条记录 / 累计统计（惰性触发与世界年冷却）'), (CMD_REV_HISTORY, '最近 20 条大事件记录（类型、位面坐标、参与人数）'), (f'{CMD_REV_JOIN} / #夺宝', '抵达事件精确坐标后参与；先天至宝出世转入 24 小时择主竞赛，其余事件领取对应奖励'), (f'{CMD_REV_SPAWN} [类型名]', '超管：绕过 2000 年冷却与 0.35 概率强制引动异象'), (f'{CMD_REV_CLEAR} 确认', '超管：清空当前活跃事件（历史保留）'), ('规则', rev_mod.rules_text())]}, {'title': '异域叩击帝关 · 全服防守', 'lines': [(CMD_IP_BOARD, '战况：士气 / 斩敌 / 应援 / 防守期限 + 威名榜前 5（别名「#异域叩关」）'), (CMD_IP_SORTIE, '出战（10 分钟 CD，须身处遮天位面或九天十地；别名「#迎战异域」）'), (CMD_IP_FUSE, '第三波帝血决战：需参战且持有「帝血」，独战安澜/俞陀'), (CMD_IP_RANK, '帝关威名榜前 20（威名 = 累计斩敌数）'), (CMD_IP_FORCE, '超管：直接点燃帝关烽火 / 推进下一波'), ('规则', rev_mod.pass_rules_text())]}]
         return [group for group in groups if group.get('title') != '源版帮助目录']
 
     HELP_TOPIC_ALIASES = {
@@ -4722,7 +4732,7 @@ class ZhutianPlugin(Star):
                 else:
                     msg = lifespan.mark_death(d, time.time())        # W7-4：先进 24h 救援窗口
             elif lost:
-                msg += f"\n岁月无声，寿元 -{lost}（剩余 {int(d.ext['shouyuan']):,}）"
+                msg += f"\n岁月无声，寿元 -{lost}（剩余 {_format_game_number(int(d.ext['shouyuan']))}）"
             async with self.db.transaction():
                 await self.db.save_player(d.model_dump())
                 await self.db.add_items(doc.uid, {"秘境之匙": 1})  # 对齐原版 Sign.ticket=1/天
@@ -5734,7 +5744,7 @@ class ZhutianPlugin(Star):
             return
         total_cost = cost * len(names)
         if doc.stones < total_cost:
-            yield event.plain_result(f"静室灵石不足：共需 {total_cost:,}（{cost:,}×{len(names)} 门），当前 {doc.stones:,}。")
+            yield event.plain_result(f"静室灵石不足：共需 {_format_game_number(total_cost)}（{_format_game_number(cost)}×{len(names)} 门），当前 {_format_game_number(doc.stones)}。")
             return
         d = doc.model_copy(deep=True, update={"stones": doc.stones - total_cost})
         d.ext["gongfa"] = sorted(learned | set(names))
@@ -5745,7 +5755,7 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d.model_dump())
         yield event.plain_result(
             f"【一键参悟】新参悟 {len(names)} 门：{'、'.join(names[:8])}"
-            + (f" 等" if len(names) > 8 else "") + f"｜静室灵石 -{total_cost:,}。"
+            + (f" 等" if len(names) > 8 else "") + f"｜静室灵石 -{_format_game_number(total_cost)}。"
             + (f"\n天资或灵根不符，跳过：{'、'.join(blocked[:8])}" if blocked else ""))
 
     @filter.command(CMD_EQUIP_ALL, "一键装备：穿上纳戒中全部装备")
@@ -6552,7 +6562,7 @@ class ZhutianPlugin(Star):
         ok, text = trib.trib_run(doc, st, _random.Random(f"{doc.uid}:trib:{int(time.time())}"))
         if ok:
             lifespan.grant(doc, lifespan.TRIB_BONUS)
-            text += f"\n※ 天劫洗身，寿元 +{lifespan.TRIB_BONUS}（现 {int(doc.ext['shouyuan']):,}）"
+            text += f"\n※ 天劫洗身，寿元 +{lifespan.TRIB_BONUS}（现 {_format_game_number(int(doc.ext['shouyuan']))}）"
             text += f"\n下一步：重新发送「{CMD_TRIB}」挑战九转元神劫。"
         else:
             # 原版仅肉身劫失败时选择复活功法；九转元神劫没有复活支路。
@@ -6654,7 +6664,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(text)
             return
         lifespan.grant(doc, lifespan.ASCEND_BONUS)
-        text += f"\n※ 仙寿绵长，寿元 +{lifespan.ASCEND_BONUS}（现 {int(doc.ext['shouyuan']):,}）"
+        text += f"\n※ 仙寿绵长，寿元 +{lifespan.ASCEND_BONUS}（现 {_format_game_number(int(doc.ext['shouyuan']))}）"
         await self.db.save_player(doc.model_dump())
         async for r in self._smart(event, text, "登仙"):
             yield r
@@ -6984,7 +6994,7 @@ class ZhutianPlugin(Star):
                       and fashan_action.get("kind") == "原版地点"
                       else max(1, int(self._hp_pair(doc)[1])))
             exp, xueqi = 1600, 1200
-            log.append(f"【护道成功】{name}击退来敌，修为 +{exp:,}，血气 +{xueqi:,}。")
+            log.append(f"【护道成功】{name}击退来敌，修为 +{_format_game_number(exp)}，血气 +{_format_game_number(xueqi)}。")
             hp = max_hp
             return {"triggered": True, "saved": True,
                     "resource_base_override": {"exp": exp, "xueqi": xueqi},
@@ -7291,8 +7301,8 @@ class ZhutianPlugin(Star):
                         actor, self._hp_pair(actor)[1], rng)
                     notes.append(
                         f"【旧怨偷袭】{target['name']}趁你下本结算、心神松懈时隔空出手，"
-                        f"额外削去 {int(damage['damage']):,} 点气血，"
-                        f"当前仅余 {int(damage['remaining_hp']):,}。")
+                        f"额外削去 {_format_game_number(int(damage['damage']))} 点气血，"
+                        f"当前仅余 {_format_game_number(int(damage['remaining_hp']))}。")
                 memory_note = discover_ring_memory(actor, rng)
                 if memory_note:
                     notes.append(memory_note)
@@ -7367,8 +7377,8 @@ class ZhutianPlugin(Star):
                                 actor.ext["hp"] = old_hp
                         notes.append(
                             f"【旧怨偷袭】{target['name']}趁连续探索结算时暗中出手，"
-                            f"额外削去 {int(damage['damage']):,} 点气血，"
-                            f"当前仅余 {int(damage['remaining_hp']):,}。")
+                            f"额外削去 {_format_game_number(int(damage['damage']))} 点气血，"
+                            f"当前仅余 {_format_game_number(int(damage['remaining_hp']))}。")
 
                     memory_note = discover_ring_memory(actor, rng)
                     if memory_note:
@@ -8071,7 +8081,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         if not (amount or "").strip().isdigit():
-            yield event.plain_result(f"格式：#借款 数量（{market.LOAN_MIN:,}~{market.LOAN_MAX:,}）")
+            yield event.plain_result(f"格式：#借款 数量（{_format_game_number(market.LOAN_MIN)}~{_format_game_number(market.LOAN_MAX)}）")
             return
         g = await self._market()
         ok, msg = market.take_loan(g, doc, int(amount), time.time())
@@ -8180,8 +8190,8 @@ class ZhutianPlugin(Star):
             return
         lines = [f"--- {title} ---"]
         for i, p in enumerate(rows[:15], 1):
-            lines.append(f"{i}. {p['name']}：净盈利 {p['profit']:+,}"
-                         f"｜收益率 {p['rate']:+.2f}%｜投入 {p['invested']:,}")
+            lines.append(f"{i}. {p['name']}：净盈利 {_format_game_number(p['profit'], sign=True)}"
+                         f"｜收益率 {p['rate']:+.2f}%｜投入 {_format_game_number(p['invested'])}")
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_LS_RANK, "灵市收益榜")
@@ -9575,7 +9585,7 @@ class ZhutianPlugin(Star):
                 yield event.plain_result("没有达到仙界的玩家，妖王开启失败。")
                 return
         yield event.plain_result(
-            f"妖王挑战已开启（{eligible_count} 名仙界修士，血量 {health:,}，奖池 {reward:,} 灵石）。")
+            f"妖王挑战已开启（{eligible_count} 名仙界修士，血量 {_format_game_number(health)}，奖池 {_format_game_number(reward)} 灵石）。")
 
     @filter.command(CMD_BOSS_STOP, "关闭妖王")
     async def handle_boss_stop_alias(self, event: AstrMessageEvent):
@@ -9691,11 +9701,11 @@ class ZhutianPlugin(Star):
                     doc.stones += killer_bonus
                     await self.db.save_player(doc.model_dump())
                     settlement_notice = (
-                        f"【全服公告】妖王被 {name} 讨伐成功！\n奖池 {b['reward']:,} 灵石按原版贡献规则分配：\n"
+                        f"【全服公告】妖王被 {name} 讨伐成功！\n奖池 {_format_game_number(b['reward'])} 灵石按原版贡献规则分配：\n"
                         + "\n".join(paid[:8])
-                        + (f"\n其余参战者各得 {boss.WORLD_CONTRIBUTION_FLOOR:,} 灵石。" if len(shares) > 20 else "")
-                        + f"\n击杀者额外获得 {killer_bonus:,} 灵石；妖王将在 24 小时后刷新。")
-                    boss_kill_announce = f"【全服公告】{name}亲手结果了妖王的性命,为民除害,额外获得{killer_bonus:,}灵石奖励！"
+                        + (f"\n其余参战者各得 {_format_game_number(boss.WORLD_CONTRIBUTION_FLOOR)} 灵石。" if len(shares) > 20 else "")
+                        + f"\n击杀者额外获得 {_format_game_number(killer_bonus)} 灵石；妖王将在 24 小时后刷新。")
+                    boss_kill_announce = f"【全服公告】{name}亲手结果了妖王的性命,为民除害,额外获得{_format_game_number(killer_bonus)}灵石奖励！"
             verdict = (f"{name}击败了妖王幻影，重创妖王本体！" if won == 0
                        else f"{name}不敌妖王幻影，但拼死重创了妖王本体！")
             shown = log[:6] + ([f"…（共 {len(log)} 回合）"] if len(log) > 7 else [])
@@ -9952,7 +9962,7 @@ class ZhutianPlugin(Star):
                         await self.db.add_items(uid, gains)
                     payout.update({"items": gains, "items_paid": True, "paid_at": now})
                 item_text = "、".join(f"{k}×{v}" for k, v in payout.get("items", {}).items())
-                paid.append(f"· {name} +{stones:,} 灵石"
+                paid.append(f"· {name} +{_format_game_number(stones)} 灵石"
                              + (f"｜战利品 {item_text}" if item_text else ""))
             raw_killer = await self.db.get_player(killer_uid)
             killer = PlayerDoc(**raw_killer) if raw_killer else None
@@ -10512,9 +10522,9 @@ class ZhutianPlugin(Star):
                         response = "黑暗动乱状态刚刚被其他人开启，请查看禁区至尊状态。"
                     else:
                         announcement = (
-                            f"【黑暗动乱降临·六位至尊】参战基准 {count} 人｜平均攻 {avg_atk:,}。\n"
+                            f"【黑暗动乱降临·六位至尊】参战基准 {count} 人｜平均攻 {_format_game_number(avg_atk)}。\n"
                             f"第一阶段：{state['bosses'][0]['名号']}"
-                            f"·共享血量 {int(state['bosses'][0]['health']):,}。\n"
+                            f"·共享血量 {_format_game_number(int(state['bosses'][0]['health']))}。\n"
                             f"强者可「{CMD_DARK_FIGHT}」参与帝战；大帝可「{CMD_DARK_RESCUE}」，"
                             f"圣体可「{CMD_DARK_CORPSE}」。")
         yield event.plain_result(announcement or response)
@@ -10561,14 +10571,14 @@ class ZhutianPlugin(Star):
             return
         lines = [
             f"--- 黑暗动乱·六位至尊｜第 {int(state.get('round', 1))} 轮 ---",
-            f"已收割万灵精血：{int(state.get('harvested_lives', 0) or 0):,}｜贡献榜仅列本轮总贡献",
+            f"已收割万灵精血：{_format_game_number(int(state.get('harvested_lives', 0) or 0))}｜贡献榜仅列本轮总贡献",
             f"已毁灭位面：{'、'.join((state.get('destroyed_planes') or {}).keys()) or '无'}",
         ]
         for index, target in enumerate(state.get("bosses") or []):
             attack = boss.original_dark_combat_stats(target)["atk"]
             defense = boss.original_dark_combat_stats(target)["defense"]
             label = "当前帝战" if index == int(state.get("phase", 0) or 0) else ("已陨落" if target.get("defeated") else "待战")
-            lines.append(f"【{target.get('名号')}·{target.get('title')}】{label}｜血量 {int(target.get('health', 0)):,}/{int(target.get('health_max', 0)):,}｜攻防 {attack:,}/{defense:,}")
+            lines.append(f"【{target.get('名号')}·{target.get('title')}】{label}｜血量 {_format_game_number(int(target.get('health', 0)))}/{_format_game_number(int(target.get('health_max', 0)))}｜攻防 {_format_game_number(attack)}/{_format_game_number(defense)}")
         async for response in self._smart(event, "\n".join(lines)):
             yield response
 
@@ -10587,7 +10597,7 @@ class ZhutianPlugin(Star):
             return
         lines = [f"--- 黑暗动乱帝战贡献榜 · 第 {int(state.get('round', 1))} 轮 ---"]
         for rank, (uid, entry) in enumerate(top, 1):
-            lines.append(f"{rank}. {entry.get('name') or uid}：{int(entry.get('damage', 0)):,}")
+            lines.append(f"{rank}. {entry.get('name') or uid}：{_format_game_number(int(entry.get('damage', 0)))}")
         async for response in self._smart(event, "\n".join(lines)):
             yield response
 
@@ -10847,19 +10857,19 @@ class ZhutianPlugin(Star):
             if multiplier == 0.3 else
             "\n大成圣体尸骸金血贯穿帝道法则，本场免受境界压制。"
             if corpse_active else "")
-        status_note = (f"\n{name}击败{target.get('名号')}，造成帝战贡献 {dmg:,}。"
-                       if won_bool else f"\n{name}被{target.get('名号')}击败，帝战贡献 {dmg:,}。")
+        status_note = (f"\n{name}击败{target.get('名号')}，造成帝战贡献 {_format_game_number(dmg)}。"
+                       if won_bool else f"\n{name}被{target.get('名号')}击败，帝战贡献 {_format_game_number(dmg)}。")
         if int(turn.get("hp", 0) or 0) == 0:
             status_note += "\n你重伤倒地，快使用「#疗伤」恢复。"
         if int(turn.get("exp", 0) or 0) > 0:
-            status_note += f"\n生死大战顿悟：修为与血气各 +{int(turn['exp']):,}。"
+            status_note += f"\n生死大战顿悟：修为与血气各 +{_format_game_number(int(turn['exp']))}。"
         if int(turn.get("boss_damage", 0) or 0) > 0:
-            status_note += f"\n帝者/圣地增援追加伤害 {int(turn['boss_damage']):,}。"
+            status_note += f"\n帝者/圣地增援追加伤害 {_format_game_number(int(turn['boss_damage']))}。"
         status_note += (f"\n至尊极尽升华，狂暴 30 回合。" if turn["progress"].get("ascended") else "")
         status_note += (f"\n至尊重创，防御虚弱三回合。" if turn["progress"].get("weakened") else "")
-        status_note += (f"\n至尊者字秘恢复 {int(turn['progress']['restored']):,} 气血。"
+        status_note += (f"\n至尊者字秘恢复 {_format_game_number(int(turn['progress']['restored']))} 气血。"
                         if int(turn["progress"].get("restored", 0) or 0) > 0 else "")
-        tail = f"\n至尊剩余：{remaining:,}/{int(target.get('health_max', 0)):,}"
+        tail = f"\n至尊剩余：{_format_game_number(remaining)}/{_format_game_number(int(target.get('health_max', 0)))}"
         if phase_note:
             tail += "\n" + phase_note
         if settlement:
@@ -13281,7 +13291,7 @@ class ZhutianPlugin(Star):
             if res.get("dedup"):
                 continue
             await self.db.save_player(other.model_dump())
-            lines.append(f"· {res['name']}（{relation}）血气 -{res['damage']:,}、"
+            lines.append(f"· {res['name']}（{relation}）血气 -{_format_game_number(res['damage'])}、"
                          f"道伤 +{res['wound']}")
         if lines:
             lines.insert(0, f"【众生代偿】因果债 {debt} 牵连 {len(lines)} 人：")
@@ -13702,7 +13712,7 @@ class ZhutianPlugin(Star):
         ent = made[0]
         async for r in self._smart(event, prefix +
                 f"超维之光撕开维度壁障，强行推演一场域外灾劫：\n"
-                f"· {ent['name']}（{ent['type']}·{ent['hp']:,} 气血）\n"
+                f"· {ent['name']}（{ent['type']}·{_format_game_number(ent['hp'])} 气血）\n"
                 f"消耗 {sd_mod.POWER_COST} 点超维之力。"):
             yield r
 
@@ -14699,7 +14709,7 @@ class ZhutianPlugin(Star):
             floors += 5
             if once:
                 return msg, floors, total_stones, d
-        return f"一键挑战结束：连过 {floors} 层！灵石 +{total_stones:,}", floors, total_stones, d
+        return f"一键挑战结束：连过 {floors} 层！灵石 +{_format_game_number(total_stones)}", floors, total_stones, d
 
     @filter.command(CMD_TOWER, "挑战镇妖塔")
     async def handle_tower(self, event: AstrMessageEvent):
@@ -14782,7 +14792,7 @@ class ZhutianPlugin(Star):
         lines = ["--- 洗劫地点（洗劫有风险，魔道 +25×档）---"]
         for s in shops:
             loot = "、".join(x["name"] for x in (s.get("one") or [])[:4])
-            lines.append(f"· {s['name']}（{s['Grade']} 档｜强化费 {s['price'] * s['Grade']:,}）｜可掠：{loot}…")
+            lines.append(f"· {s['name']}（{s['Grade']} 档｜强化费 {_format_game_number(s['price'] * s['Grade'])}）｜可掠：{loot}…")
         lines.append("#探查 地点（0.3×价格）｜#洗劫 地点（2h CD，战斗定胜负）")
         async for r in self._smart(event, "\n".join(lines), "洗劫地点"):
             yield r
@@ -14802,7 +14812,7 @@ class ZhutianPlugin(Star):
             return
         cost = int(s["price"] * 0.3)
         if doc.stones < cost:
-            yield event.plain_result(f"打探消息需要 {cost:,} 灵石，家底不足。")
+            yield event.plain_result(f"打探消息需要 {_format_game_number(cost)} 灵石，家底不足。")
             return
         d = doc.model_copy(deep=True)
         d.stones -= cost
@@ -14811,8 +14821,8 @@ class ZhutianPlugin(Star):
         preview = "、".join(f"{x['name']}×{x.get('数量', 1)}" for x in loot[:5])
         async for r in self._smart(
             event,
-            f"你花 {cost:,} 灵石买通了 {s['name']} 的账房……\n"
-            f"传闻库中藏着：{preview} 等。\n守卫实力约 {s['Grade']} 档（血 {adventure.raid_guard(s['Grade'])['hp']:,}）。\n"
+            f"你花 {_format_game_number(cost)} 灵石买通了 {s['name']} 的账房……\n"
+            f"传闻库中藏着：{preview} 等。\n守卫实力约 {s['Grade']} 档（血 {_format_game_number(adventure.raid_guard(s['Grade'])['hp'])}）。\n"
             f"#洗劫 {s['name']} 干一票大的！",
             f"探查 · {s['name']}",
         ):
@@ -14853,7 +14863,7 @@ class ZhutianPlugin(Star):
         grade = int(s.get("Grade", 1))
         strengthen = int(s["price"] * grade)
         if doc.stones < strengthen:
-            yield event.plain_result(f"洗劫前需花 {strengthen:,} 灵石强化防备，家底不足。")
+            yield event.plain_result(f"洗劫前需花 {_format_game_number(strengthen)} 灵石强化防备，家底不足。")
             return
         st = self._stats(doc)
         import random as _random
@@ -14880,8 +14890,8 @@ class ZhutianPlugin(Star):
             async for r in self._smart(
                 event,
                 f"夜色掩护下你潜入 {s['name']}——守卫被你放倒！\n"
-                + "\n".join(log[-4:]) + f"\n💰 掠得：{loot_txt}；灵石 +{stones_gain:,}\n"
-                f"（强化费 −{strengthen:,}，魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}）",
+                + "\n".join(log[-4:]) + f"\n💰 掠得：{loot_txt}；灵石 +{_format_game_number(stones_gain)}\n"
+                f"（强化费 −{_format_game_number(strengthen)}，魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}）",
                 f"洗劫 · {s['name']}",
             ):
                 yield r
@@ -14892,7 +14902,7 @@ class ZhutianPlugin(Star):
             async for r in self._smart(
                 event,
                 f"夜袭 {s['name']} 失手——守卫把你打了出来！\n"
-                + "\n".join(log[-4:]) + f"\n❌ 灵石 −{loss:,}（疗伤封口费），魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}",
+                + "\n".join(log[-4:]) + f"\n❌ 灵石 −{_format_game_number(loss)}（疗伤封口费），魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}",
                 f"洗劫失败 · {s['name']}",
             ):
                 yield r
@@ -15054,7 +15064,7 @@ class ZhutianPlugin(Star):
             return
         if cheat:
             story_npc.consume_tribulation(s)
-            msg += f"\n【欺天阵纹】阵纹遮蔽天机，雷劫消耗减半（各 {need:,}）。"
+            msg += f"\n【欺天阵纹】阵纹遮蔽天机，雷劫消耗减半（各 {_format_game_number(need)}）。"
         d = self._db_sync(doc, w2)
         d = story_npc.save(d, s)
         d.exp -= need
@@ -15504,8 +15514,8 @@ class ZhutianPlugin(Star):
                             yuanshi_state = yuanshi.system_of(player_doc)
                             balance = int(yuanshi_state.get("amount", 0) or 0)
                             if balance < stone_king_mod.CONTRIBUTION:
-                                message = (f"参与助切需要 {stone_king_mod.CONTRIBUTION:,} 源石，"
-                                           f"当前 {balance:,}。")
+                                message = (f"参与助切需要 {_format_game_number(stone_king_mod.CONTRIBUTION)} 源石，"
+                                           f"当前 {_format_game_number(balance)}。")
                             else:
                                 joined, reason = stone_king_mod.join(
                                     state, uid, player_doc.name or uid)
@@ -15575,7 +15585,7 @@ class ZhutianPlugin(Star):
                                                 reward_lines.append(
                                                     f"{participant['name']} 额外获得「{result['item']['name']}」×{result['item'].get('amount', 1)}")
                                             reward_lines.append(
-                                                f"{participant['name']}：源石 +{payout:,}")
+                                                f"{participant['name']}：源石 +{_format_game_number(payout)}")
                                         await self.db.save_calamity(calamity_state)
                                         message = "\n".join([
                                             f"【镇园石王·开切】「{result['king']['name']}」",
@@ -15586,7 +15596,7 @@ class ZhutianPlugin(Star):
                                         ])
                                     else:
                                         await self.db.save_calamity(calamity_state)
-                                        message = (f"投入 {stone_king_mod.CONTRIBUTION:,} 源石参与本群助切；"
+                                        message = (f"投入 {_format_game_number(stone_king_mod.CONTRIBUTION)} 源石参与本群助切；"
                                                    f"当前人数 {len(state['participants'])}/{stone_king_mod.TARGET}。")
 
         yield event.plain_result(message)
@@ -15617,12 +15627,12 @@ class ZhutianPlugin(Star):
         if npc_id is None:
             balance = int(y.get("amount", 0) or 0)
             cooldown = source_duel_mod.cooldown_left(y, now)
-            lines = ["【神城源术对决】", f"当前源石：{balance:,}"]
+            lines = ["【神城源术对决】", f"当前源石：{_format_game_number(balance)}"]
             for npc in source_duel_mod.NPCS:
                 max_risk = int(npc["stone_fee"]) + int(npc["wager"]) * 3
                 lines.extend([
                     f"{npc['id']}. {npc['name']}·{npc['title']}",
-                    f"   石料费 {npc['stone_fee']:,}｜平注 {npc['wager']:,}｜最大风险 {max_risk:,} 源石",
+                    f"   石料费 {_format_game_number(npc['stone_fee'])}｜平注 {_format_game_number(npc['wager'])}｜最大风险 {_format_game_number(max_risk)} 源石",
                 ])
             if session:
                 left = max(0, math.ceil(float(session["expires_at"]) - now))
@@ -15652,8 +15662,8 @@ class ZhutianPlugin(Star):
         balance = int(y.get("amount", 0) or 0)
         if balance < fee + wager:
             yield event.plain_result(
-                f"挑战{npc['name']}需验资 {fee + wager:,} 源石（石料费 {fee:,} + 平注 {wager:,}），"
-                f"当前 {balance:,}。")
+                f"挑战{npc['name']}需验资 {_format_game_number(fee + wager)} 源石（石料费 {_format_game_number(fee)} + 平注 {_format_game_number(wager)}），"
+                f"当前 {_format_game_number(balance)}。")
             return
 
         session = source_duel_mod.create_session(
@@ -15674,7 +15684,7 @@ class ZhutianPlugin(Star):
         lines = [
             f"【神城源术对决】「{npc['name']}」", f"{npc['name']}：「{npc['opening']}」",
             "双方各选五石中的三块；石料费已扣，超时不退。",
-            f"石料费 {fee:,} 源石｜本局平注 {wager:,} 源石｜选择时可选平注/加注/豪赌。", "",
+            f"石料费 {_format_game_number(fee)} 源石｜本局平注 {_format_game_number(wager)} 源石｜选择时可选平注/加注/豪赌。", "",
         ]
         for stone in session["player_stones"]:
             lines.append(f"{stone['id']}.「{stone['name']}」{stone['appearance']}")
@@ -15690,7 +15700,7 @@ class ZhutianPlugin(Star):
                 f"「{row['name']}」{' + '.join(row['stones'])}（+{round((row['multiplier'] - 1) * 100)}%）"
                 for row in available_resonances))
         lines.append("")
-        lines.append(f"五分钟内发送「#对决选石 1 3 5 平注」结算（剩余源石 {y['amount']:,}）。")
+        lines.append(f"五分钟内发送「#对决选石 1 3 5 平注」结算（剩余源石 {_format_game_number(y['amount'])}）。")
         yield event.plain_result("\n".join(lines))
 
     @filter.regex(r"^#对决选石(?:\s+.*)?$")
@@ -15735,8 +15745,8 @@ class ZhutianPlugin(Star):
         balance = int(y.get("amount", 0) or 0)
         if balance < settlement["wager"]:
             yield event.plain_result(
-                f"加注验资不足：当前 {balance:,} 源石，本次「{stake_mode}」还需 "
-                f"{settlement['wager']:,} 源石；本局仍可重新选择。")
+                f"加注验资不足：当前 {_format_game_number(balance)} 源石，本次「{stake_mode}」还需 "
+                f"{_format_game_number(settlement['wager'])} 源石；本局仍可重新选择。")
             return
 
         y["amount"] = balance - settlement["wager"] + settlement["credit"]
@@ -15773,14 +15783,14 @@ class ZhutianPlugin(Star):
                                                 result["npc_resonance"]))
         result_text = {
             "win": f"你赢下对决，收回本方押注并夺得{result['npc']['name']}的押注与双方切源。",
-            "lose": f"你输掉对决，本方押注和切出的{result['player_source']:,}斤源尽归{result['npc']['name']}。",
+            "lose": f"你输掉对决，本方押注和切出的{_format_game_number(result['player_source'])}斤源尽归{result['npc']['name']}。",
             "draw": "双方切源价值相同，各自收回押注并保留本方切源。",
         }[result["result"]]
         net = settlement["net"]
         net_label = "本局净收益" if net >= 0 else "本局净损失"
         lines.extend(["", result_text,
-                      f"石料费：{settlement['fee']:,} 源石｜押注：{settlement['wager']:,} 源石（{stake_mode}）",
-                      f"{net_label}：{abs(net):,} 源石｜当前源石：{y['amount']:,}"])
+                      f"石料费：{_format_game_number(settlement['fee'])} 源石｜押注：{_format_game_number(settlement['wager'])} 源石（{stake_mode}）",
+                      f"{net_label}：{_format_game_number(abs(net))} 源石｜当前源石：{_format_game_number(y['amount'])}"])
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_STONE_MARKET, "源石坊")
@@ -16106,8 +16116,8 @@ class ZhutianPlugin(Star):
             for name, qty in plan.items():
                 if not await self.db.remove_item(doc.uid, name, qty):
                     raise RuntimeError(f"【{name}】数量已变化，一键兑换未提交。")
-                lines.append(f"· {name}×{qty}（{yuanshi.SOURCE_STONE_EXCHANGE_RATES[name]:,}/件）")
-            lines.append(f"源石 +{total_value:,}（{before:,} → {int(y['amount']):,} 斤）")
+                lines.append(f"· {name}×{qty}（{_format_game_number(yuanshi.SOURCE_STONE_EXCHANGE_RATES[name])}/件）")
+            lines.append(f"源石 +{_format_game_number(total_value)}（{_format_game_number(before)} → {_format_game_number(int(y['amount']))} 斤）")
             await self.db.save_player(d.model_dump())
         yield event.plain_result("\n".join(lines))
 
@@ -16902,7 +16912,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         lines = ["--- 宗门运营 ---",
-                 f"灵石池 {int(row['fund']):,}/{sec_mod.pool_cap(row['level']):,}"
+                 f"灵石池 {_format_game_number(int(row['fund']))}/{_format_game_number(sec_mod.pool_cap(row['level']))}"
                  f"｜连续运营 {s['ops_streak']} 日｜声望 {s['reputation']}",
                  f"仓库：药材 {s['store']['药材']}｜丹药 {s['store']['丹药']}｜法器 {s['store']['法器']}"]
         lines += [f"· {x}" for x in (s["ops_log"] or ["暂无结算回执，满 24 小时后自动结算。"])[-10:]]
@@ -16922,9 +16932,9 @@ class ZhutianPlugin(Star):
         vein_txt = "今日已开采" if p["vein_day"] == sec_mod.day_key(time.time()) else "今日未开采"
         lines = [
             f"--- 我在「{doc.ext['sect']}」 ---",
-            f"贡献度 {int(doc.ext.get('sect_contrib') or 0):,}（「#宗门商店」兑换）",
-            f"灵脉：{vein_txt}｜宗门等级 {row['level']}｜灵石池 {int(row['fund']):,}",
-            f"宗门声望 {s['reputation']}｜弟子 {len(s['disciples'])} 人｜大阵 {s['array_hp']:,}",
+            f"贡献度 {_format_game_number(int(doc.ext.get('sect_contrib') or 0))}（「#宗门商店」兑换）",
+            f"灵脉：{vein_txt}｜宗门等级 {row['level']}｜灵石池 {_format_game_number(int(row['fund']))}",
+            f"宗门声望 {s['reputation']}｜弟子 {len(s['disciples'])} 人｜大阵 {_format_game_number(s['array_hp'])}",
         ]
         async for r in self._smart(event, prefix + "\n".join(lines), "我的贡献"):
             yield r
@@ -17166,7 +17176,7 @@ class ZhutianPlugin(Star):
                 "cls": row["class"] or "天地堂",
                 "typ": row["desc"],
                 "price": row["price"],
-                "price_label": f"{row['price']:,} 分",
+                "price_label": f"{_format_game_number(row['price'])} 分",
             }
             for row in tdb_mod.shop_rows(self._tdb_rows())
         ]
@@ -17175,7 +17185,7 @@ class ZhutianPlugin(Star):
                 "title": "天地堂", "sub": "积分兑换货架", "footer": "诸天修仙",
                 "shop_heading": "天地堂积分货架",
                 "banner_subtitle": (
-                    f"我的积分 {score:,} · "
+                    f"我的积分 {_format_game_number(score)} · "
                     f"{'今日开放兑换' if tdb_mod.is_sunday(now) else '每周日开放兑换'}"
                 ),
                 "rows": rows,
@@ -17631,7 +17641,7 @@ class ZhutianPlugin(Star):
             gain = 200_000 * wave
             doc.exp += gain
             doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + gain
-            tail = f"你浴血杀回城头，身后异域天骄尽伏（修为/血气各 +{gain:,}）。"
+            tail = f"你浴血杀回城头，身后异域天骄尽伏（修为/血气各 +{_format_game_number(gain)}）。"
         else:
             doc.exp = max(0, doc.exp - 50_000 * wave)
             tail = "异域天骄踏着你的兵刃冷笑：“九天无人，不过如此。”（修为受损）"
@@ -17678,7 +17688,7 @@ class ZhutianPlugin(Star):
             await self.db.remove_item(doc.uid, rev_mod.BLOOD_ITEM, 1)
             if winner == 0:
                 doc.stones += rev_mod.CHAMPION_STONES
-                msg += f"\n守城功成，获赐灵石 {rev_mod.CHAMPION_STONES:,}。"
+                msg += f"\n守城功成，获赐灵石 {_format_game_number(rev_mod.CHAMPION_STONES)}。"
             post = await self._rev_ops(cal, "", "", [o for o in ops if "stones" not in o])
             await self._rev_flush(cal, ev, ps, player=doc)
         yield event.plain_result(prefix + msg + ("\n\n" + post.rstrip() if post else ""))
@@ -18117,7 +18127,7 @@ class ZhutianPlugin(Star):
                   "tribulation": "欺天阵纹已布下，下次帝兵雷劫消耗减半"}.get(f["kind"], "阵成")
         yield event.plain_result(
             f"黑皇爪影翻飞，「{fname}」阵纹一气呵成！\n{detail}。\n"
-            f"耗灵石 {int(f['cost']):,}" + (f"、{('、'.join(f'{k}×{v}' for k, v in mats.items()))}" if mats else "")
+            f"耗灵石 {_format_game_number(int(f['cost']))}" + (f"、{('、'.join(f'{k}×{v}' for k, v in mats.items()))}" if mats else "")
             + note
         )
 
@@ -18199,11 +18209,11 @@ class ZhutianPlugin(Star):
             share = smap.get(m["uid"]) or {}
             rows.append({
                 "name": m.get("name") or m["uid"][:8],
-                "dmg": f"{int(m.get('dmg', 0) or 0):,}",
+                "dmg": f"{_format_game_number(int(m.get('dmg', 0) or 0))}",
                 "hits": raid.hits_today(m, now),
                 "leader": m["uid"] == team.get("leader_uid"),
                 "killer": m["uid"] == team.get("killer_uid"),
-                "stones": f"{int(share.get('stones', 0) or 0):,}",
+                "stones": f"{_format_game_number(int(share.get('stones', 0) or 0))}",
             })
         if str(team.get("status")) == "recruiting":
             hint = f"队友加入：#加入讨伐队伍 {team['code']}｜队长：#发起讨伐"
@@ -18223,8 +18233,8 @@ class ZhutianPlugin(Star):
             "code": team.get("code"), "boss": team.get("boss"),
             "title_tag": cfg.get("title", ""),
             "status": raid.STATUS_LABEL.get(str(team.get("status")), str(team.get("status"))),
-            "hp": f"{hp:,}", "hp_max": f"{hp_max:,}", "pct": pct,
-            "reward": f"{int(team.get('reward', 0) or 0):,}",
+            "hp": f"{_format_game_number(hp)}", "hp_max": f"{_format_game_number(hp_max)}", "pct": pct,
+            "reward": f"{_format_game_number(int(team.get('reward', 0) or 0))}",
             "members": rows, "victory": victory, "started": str(team.get("status")) != "recruiting",
             "loot": (f"{cfg['loot']}×{int(cfg.get('loot_qty', 1))}" if cfg.get("loot") else ""),
             "hint": hint,
@@ -18401,8 +18411,8 @@ class ZhutianPlugin(Star):
             return
         team = await self.db.get_raid(team["code"]) or team
         yield event.plain_result(
-            f"「{team['boss']}」现身！全队 {len(members)} 人，均攻 {avg:,} 定标。\n"
-            f"Boss 气血：{stats['hp']:,}｜奖池：{stats['reward']:,} 灵石\n"
+            f"「{team['boss']}」现身！全队 {len(members)} 人，均攻 {_format_game_number(avg)} 定标。\n"
+            f"Boss 气血：{_format_game_number(stats['hp'])}｜奖池：{_format_game_number(stats['reward'])} 灵石\n"
             f"队员发 {CMD_TR_HIT} 出手（今日 3 次，20 秒间隔），击杀后自动分奖。"
         )
 
@@ -18452,13 +18462,13 @@ class ZhutianPlugin(Star):
         )
         hits = raid.hits_today(member, now) + 1
         verdict = (
-            f"你击碎{sname}，一击贯穿岩躯，造成 {dmg:,} 伤害！"
+            f"你击碎{sname}，一击贯穿岩躯，造成 {_format_game_number(dmg)} 伤害！"
             if won_bool else
-            f"你被{sname}击退，仍在其身上留下 {dmg:,} 伤害的血痕。"
+            f"你被{sname}击退，仍在其身上留下 {_format_game_number(dmg)} 伤害的血痕。"
         )
         lines = [
             verdict,
-            f"【Boss 剩余气血】{max(0, left):,} / {int(team['hp_max']):,}",
+            f"【Boss 剩余气血】{_format_game_number(max(0, left))} / {_format_game_number(int(team['hp_max']))}",
             f"今日出手：{hits}/{raid.HITS_PER_MEMBER}",
         ]
         if not won_bool:
@@ -18467,9 +18477,9 @@ class ZhutianPlugin(Star):
             members = await self.db.raid_members(team["code"])
             shares = await self._raid_settle(team, members, doc.uid)
             if shares:                                        # 审计修复5：并发二次触发不播报
-                lines.append(f"\n【全队公告】{team['boss']} 被讨伐！奖池 {int(team['reward']):,} 灵石已按伤害分奖：")
+                lines.append(f"\n【全队公告】{team['boss']} 被讨伐！奖池 {_format_game_number(int(team['reward']))} 灵石已按伤害分奖：")
                 for s in shares:
-                    lines.append(f"· {s['name']}：{s['stones']:,} 灵石（伤害 {s['dmg']:,}｜{s['share']}%）")
+                    lines.append(f"· {s['name']}：{_format_game_number(s['stones'])} 灵石（伤害 {_format_game_number(s['dmg'])}｜{s['share']}%）")
                 cfg = raid.boss_of(team["boss"]) or {}
                 if cfg.get("loot"):
                     lines.append(f"每人另得「{cfg['loot']}」×{int(cfg.get('loot_qty', 1))}。")
@@ -18602,10 +18612,10 @@ class ZhutianPlugin(Star):
             team.get("killer_uid") or None,
         )
         lines = [f"--- {team['boss']} · 奖励结算 ---",
-                 f"队伍码：{team['code']}｜奖池：{int(team.get('reward', 0)):,} 灵石"]
+                 f"队伍码：{team['code']}｜奖池：{_format_game_number(int(team.get('reward', 0)))} 灵石"]
         for s in shares:
             lines.append(
-                f"· {s['name']}：{s['stones']:,} 灵石（伤害 {s['dmg']:,}｜{s['share']}%）"
+                f"· {s['name']}：{_format_game_number(s['stones'])} 灵石（伤害 {_format_game_number(s['dmg'])}｜{s['share']}%）"
             )
         if cfg.get("loot"):
             lines.append(f"每位参战者另得「{cfg['loot']}」×{int(cfg.get('loot_qty', 1))}")
@@ -18684,12 +18694,12 @@ class ZhutianPlugin(Star):
             "footer": f"{tier['code']}·{tier['name']}",
             "tier": f"{tier['code']}·{tier['name']}",
             "layer": int(st.get("layer", 0) or 0), "phase": phase,
-            "hp": f"{hp:,}", "hp_max": f"{hp_max:,}",
+            "hp": f"{_format_game_number(hp)}", "hp_max": f"{_format_game_number(hp_max)}",
             "pct": round(hp * 100 / hp_max, 1),
-            "atk": f"{stats['atk']:,}", "def": f"{stats['def']:,}",
+            "atk": f"{_format_game_number(stats['atk'])}", "def": f"{_format_game_number(stats['def'])}",
             "bao": f"{stats['bao']:.0%}",
-            "marks": f"{int(st.get('marks', 0) or 0):,}",
-            "total": f"{int(st.get('marks_total', 0) or 0):,}",
+            "marks": f"{_format_game_number(int(st.get('marks', 0) or 0))}",
+            "total": f"{_format_game_number(int(st.get('marks_total', 0) or 0))}",
             "rule": world.get("rule", ""),
             "nodes": nodes, "choices": choices, "checkpoints": checkpoints,
             "abilities": abilities, "boons": boons, "hint": hint,
@@ -18733,7 +18743,7 @@ class ZhutianPlugin(Star):
             f"·{endless.TIERS[min(len(endless.TIERS) - 1, int(st.get('tier', 1)) - 1)]['name']}"
             f"｜已解锁至 {endless.TIERS[endless.unlocked_tier(st) - 1]['code']}",
             f"世界：{worlds}",
-            f"累计道痕：{int(st.get('marks_total', 0) or 0):,}｜历史最高 {endless.highest_overall_layer(st, doc)} 层",
+            f"累计道痕：{_format_game_number(int(st.get('marks_total', 0) or 0))}｜历史最高 {endless.highest_overall_layer(st, doc)} 层",
             "流程：#开启无尽劫境 [世界] → #劫途星图 → #星图定途 N → #无尽下一关",
             "　　　每 3 层 #劫后抉择，每层后 #无尽选择，随时 #无尽撤离",
             "其他：#无尽构筑 / #无尽难度 A2 / #今日天象 / #无尽排名",
@@ -19092,7 +19102,7 @@ class ZhutianPlugin(Star):
         for i, r in enumerate(rows, 1):
             title = f"｜【{r['title']}】" if r.get("title") else ""
             lines.append(
-                f"{i}. {r['name']}｜A{r['tier']} 第 {r['layer']} 层（总进度 {r['overall_layer']}）｜道痕 {r['marks']:,}{title}"
+                f"{i}. {r['name']}｜A{r['tier']} 第 {r['layer']} 层（总进度 {r['overall_layer']}）｜道痕 {_format_game_number(r['marks'])}{title}"
             )
         async for r in self._smart(event, "\n".join(lines), "无尽排名"):
             yield r
@@ -19416,14 +19426,14 @@ class ZhutianPlugin(Star):
             return
         refund = int(int(meta["spent"]) * 0.9)
         yield event.plain_result(
-            f"重置万劫道碑将清空全部节点与流派，返还 90% 道痕（{refund:,}）。\n"
+            f"重置万劫道碑将清空全部节点与流派，返还 90% 道痕（{_format_game_number(refund)}）。\n"
             f"确认请发送「{CMD_ENDLESS_META_RESET_YES}」。"
         )
         # W33：原版 EndlessRealm L1131 确认按钮
         r_ = _uk_row([_uk_btn("endless.meta_yes", "✅确认重置", uid=doc.uid, style="danger"),
                       _uk_btn("endless.meta_no", "保留道碑", uid=doc.uid)],
                      fallback=f"{CMD_ENDLESS_META_RESET_YES}", timeout=60)
-        res = self._kb(event, f"**重置万劫道碑**\n\n**预计返还：** {refund:,} 劫境道痕\n\n"
+        res = self._kb(event, f"**重置万劫道碑**\n\n**预计返还：** {_format_game_number(refund)} 劫境道痕\n\n"
                          "> 将清空全部节点与流派，仅返还已消耗道痕的 90%。", r_)
         if res:
             yield res
@@ -19743,8 +19753,8 @@ class ZhutianPlugin(Star):
                  f"层数：第 {rewards['start_layer']}～{rewards['end_layer']} 层（最多10层）",
                  (f"消耗：{endless.SWEEP_ITEM}×{count}（岁云免除秘钥与心神）" if suiyun_free else
                   f"消耗：{endless.SWEEP_ITEM}×{count}、{endless.ENTRY_ITEM}×{count}、心神{required_heart}点"),
-                 f"修为 +{rewards['cultivation']:,}｜血气 +{rewards['blood']:,}",
-                 f"灵石 +{rewards['stones']:,}｜源石 +{rewards['source_stone']:,}｜劫境道痕 +{rewards['tokens']:,}",
+                 f"修为 +{_format_game_number(rewards['cultivation'])}｜血气 +{_format_game_number(rewards['blood'])}",
+                 f"灵石 +{_format_game_number(rewards['stones'])}｜源石 +{_format_game_number(rewards['source_stone'])}｜劫境道痕 +{_format_game_number(rewards['tokens'])}",
                  f"剩余心神：{ysh_mod.cur_of(d) if required_heart else heart_now}/{heart_max}"]
         if memory_sim_gain:
             lines.append(f"记忆命途模拟值 +{memory_sim_gain}%。")
@@ -19765,7 +19775,7 @@ class ZhutianPlugin(Star):
         if not raw:
             lines = ["--- 沉迷秘境 ---", "限时历练，到期自动结算并通知发起者；结算判定战败时也会通知并结算已获得奖励。"]
             for name, (gate, factor, _desc) in secret.PLACES.items():
-                lines.append(f"· {name}｜每 1 次约 {int(addict.PLACE_COST * factor):,} 灵石"
+                lines.append(f"· {name}｜每 1 次约 {_format_game_number(int(addict.PLACE_COST * factor))} 灵石"
                              f"、{addict.MINUTES_PER_COUNT} 分钟、{addict.ROUNDS_PER_COUNT} 层")
             lines.append(f"格式：{CMD_ADDICT} 地点*次数（1-{addict.MAX_COUNT}）")
             async for r in self._smart(event, "\n".join(lines), "沉迷秘境"):
@@ -19795,7 +19805,7 @@ class ZhutianPlugin(Star):
             return
         cost = addict.cost_of(place, cnt)
         if doc.stones < cost:
-            yield event.plain_result(f"【沉迷·灵石不足】沉迷「{place}」×{cnt} 需灵石 {cost:,}（当前 {doc.stones:,}）。")
+            yield event.plain_result(f"【沉迷·灵石不足】沉迷「{place}」×{cnt} 需灵石 {_format_game_number(cost)}（当前 {_format_game_number(doc.stones)}）。")
             return
         now = time.time()
         rec = addict.make(place, cnt, now, gate)
@@ -19812,7 +19822,7 @@ class ZhutianPlugin(Star):
         await self.db.save_player(d.model_dump())
         yield event.plain_result(
             f"【沉迷·开始】你进入「{place}」沉迷历练（{cnt} 次，共 {rec['rounds']} 层）。\n"
-            f"耗时约 {cnt * addict.MINUTES_PER_COUNT} 分钟，耗灵石 {cost:,}。\n"
+            f"耗时约 {cnt * addict.MINUTES_PER_COUNT} 分钟，耗灵石 {_format_game_number(cost)}。\n"
             f"到期自动结算并在发起群 @你；结算判定战败时也会发送结果，并按规则结算已获得奖励。"
         )
 
@@ -20073,7 +20083,7 @@ class ZhutianPlugin(Star):
         raw = (name or "").strip()
         if not raw:
             yield event.plain_result(
-                f"格式：{CMD_PLANE_REMEMBER} 位面名（星图×1，或灵石 {plane.STAR_MAP_ALT_COST:,}）"
+                f"格式：{CMD_PLANE_REMEMBER} 位面名（星图×1，或灵石 {_format_game_number(plane.STAR_MAP_ALT_COST)}）"
             )
             return
         if raw not in plane.LEVELS:
@@ -20096,7 +20106,7 @@ class ZhutianPlugin(Star):
         else:
             if int(doc.stones) < plane.STAR_MAP_ALT_COST:
                 yield event.plain_result(
-                    f"无星图可拓印，以灵石替代需 {plane.STAR_MAP_ALT_COST:,}（当前 {int(doc.stones):,}）。"
+                    f"无星图可拓印，以灵石替代需 {_format_game_number(plane.STAR_MAP_ALT_COST)}（当前 {_format_game_number(int(doc.stones))}）。"
                 )
                 return
             ok, msg = plane.remember(doc, raw)
@@ -20105,7 +20115,7 @@ class ZhutianPlugin(Star):
                 return
             doc.stones = int(doc.stones) - plane.STAR_MAP_ALT_COST
             await self.db.save_player(doc.model_dump())
-            msg += f"\n※ 灵石 -{plane.STAR_MAP_ALT_COST:,}（无星图，以灵石代拓）"
+            msg += f"\n※ 灵石 -{_format_game_number(plane.STAR_MAP_ALT_COST)}（无星图，以灵石代拓）"
         async for r in self._smart(event, msg, "记坐标"):
             yield r
 
@@ -20143,7 +20153,7 @@ class ZhutianPlugin(Star):
         raw = (name or "").strip()
         if not raw:
             yield event.plain_result(
-                f"格式：{CMD_PLANE_CLUE} 位面名（{plane.CLUE_COST:,} 灵石）"
+                f"格式：{CMD_PLANE_CLUE} 位面名（{_format_game_number(plane.CLUE_COST)} 灵石）"
             )
             return
         ok, msg = plane.buy_clue(doc, raw)
@@ -20927,7 +20937,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result("域外灾厄已达存世上限，静待道友讨伐。")
             return
         lines = [f"【灾劫降临】虚空裂开，{len(made)} 道气息降临此界："]
-        lines += [f"· {e['name']}（{e['type']}·{e['hp']:,} 气血）" for e in made]
+        lines += [f"· {e['name']}（{e['type']}·{_format_game_number(e['hp'])} 气血）" for e in made]
         report = calamity.cull_report_text(state.get("report"))
         if report:
             lines.append("")
@@ -20955,7 +20965,7 @@ class ZhutianPlugin(Star):
             lines.append("此界暂无域外灾厄，可待千年轮转或由管理员召唤。")
         for i, e in enumerate(active[:10], 1):
             lines.append(
-                f"{i}. {e['name']}｜{e['type']}｜{e['hp']:,}/{e['max_hp']:,} 气血｜第 {e['world_year']} 年"
+                f"{i}. {e['name']}｜{e['type']}｜{_format_game_number(e['hp'])}/{_format_game_number(e['max_hp'])} 气血｜第 {e['world_year']} 年"
             )
         report = calamity.cull_report_text(state.get("report"))
         if report:
@@ -21001,7 +21011,7 @@ class ZhutianPlugin(Star):
                 mult = calamity.reward_multiplier(doc, state, now)
                 state["kills"] = int(state.get("kills", 0)) + 1
                 calamity.grant_refine(doc, entity, now)
-                lines.append(f"【伏诛】{entity['name']} 陨落，你打掉 {res['damage']:,} 气血。")
+                lines.append(f"【伏诛】{entity['name']} 陨落，你打掉 {_format_game_number(res['damage'])} 气血。")
                 # 战利品：两组随机奖励 + 修为/血气（受绝灵压制折算）
                 pool = rng.sample(range(4), k=2)
                 if 0 in pool:
@@ -21015,7 +21025,7 @@ class ZhutianPlugin(Star):
                     items[rng.choice(calamity.TOKENS)] = rng.randint(1, 10)
                 exp = int(2000 * mult)
                 doc.exp += exp
-                lines.append(f"战利品：{'、'.join(f'{k}×{v}' for k, v in items.items())}；修为 +{exp:,}")
+                lines.append(f"战利品：{'、'.join(f'{k}×{v}' for k, v in items.items())}；修为 +{_format_game_number(exp)}")
                 # W7-5c：伏诛洗业、天地垂青
                 cleared, karma_left = calamity.reduce_karma(doc, rng.randint(*calamity.KARMA_REWARD_RANGE))
                 favor_gain = rng.randint(*calamity.FAVOR_REWARD_RANGE)
@@ -21025,7 +21035,7 @@ class ZhutianPlugin(Star):
                 if overlord:
                     lines.append(f"【裂界魔临】击杀惊动虚空，{overlord['name']}降临！")
             else:
-                lines.append(f"你不敌 {entity['name']}，被打掉 {res['damage']:,} 气血，可再来磨血。")
+                lines.append(f"你不敌 {entity['name']}，被打掉 {_format_game_number(res['damage'])} 气血，可再来磨血。")
             await self.db.save_player(doc.model_dump())
             if items:
                 await self.db.add_items(doc.uid, items)
@@ -21098,15 +21108,15 @@ class ZhutianPlugin(Star):
             return
         lines = [
             f"【灾厄魔主】{ov['name']}（{ov['status']}）",
-            f"本体气血：{int(ov['hp']):,}/{int(ov['max_hp']):,}",
-            f"攻 {int(ov['atk']):,} / 防 {int(ov['defense']):,}",
+            f"本体气血：{_format_game_number(int(ov['hp']))}/{_format_game_number(int(ov['max_hp']))}",
+            f"攻 {_format_game_number(int(ov['atk']))} / 防 {_format_game_number(int(ov['defense']))}",
         ]
         rank = calamity.overlord_rank(ov)
         if rank:
             lines.append("贡献榜：")
             for i, r in enumerate(rank[:10], 1):
                 me = "（你）" if r["uid"] == doc.uid else ""
-                lines.append(f"{i}. {r['name']}{me}｜{r['damage']:,} 伤害｜{r['challenges']} 次")
+                lines.append(f"{i}. {r['name']}{me}｜{_format_game_number(r['damage'])} 伤害｜{r['challenges']} 次")
         async for _r in self._smart(event, "\n".join(lines), "灾厄魔主"):
             yield _r
 
@@ -21137,10 +21147,10 @@ class ZhutianPlugin(Star):
                     lines.append(res["error"])
                     break
                 if lines:
-                    lines.append(f"第 {len(lines)} 击：造成 {res['damage']:,} 伤害")
+                    lines.append(f"第 {len(lines)} 击：造成 {_format_game_number(res['damage'])} 伤害")
                 else:
                     lines.extend(res["log"])
-                    lines.append(f"造成 {res['damage']:,} 伤害，魔主剩余 {res['hp']:,} 气血")
+                    lines.append(f"造成 {_format_game_number(res['damage'])} 伤害，魔主剩余 {_format_game_number(res['hp'])} 气血")
                 if res.get("revived"):
                     lines.append("【逆命劫生】魔主解除一切控制、满血复生，全属性永久 +25%！")
                     continue
@@ -21180,7 +21190,7 @@ class ZhutianPlugin(Star):
             return
         reward = calamity.overlord_reward(ov, doc.uid)
         yield event.plain_result(
-            f"你的贡献：{hit['damage']:,} 伤害（{hit['challenges']} 次）｜名次 {rank.index(hit) + 1}\n"
+            f"你的贡献：{_format_game_number(hit['damage'])} 伤害（{hit['challenges']} 次）｜名次 {rank.index(hit) + 1}\n"
             f"预计战利品：{reward['page']}×{reward['amount']}"
         )
 
@@ -21291,7 +21301,7 @@ class ZhutianPlugin(Star):
         lines = [
             f"【纪元】第 {era['index']} 纪元 · 第 {era['years']} 年",
             f"世界时代：{world['icon']}{world['name']}"
-            f"（第 {world['epoch']} 纪元·第 {world['years']:,} 年）｜#查看时代 详情",
+            f"（第 {world['epoch']} 纪元·第 {_format_game_number(world['years'])} 年）｜#查看时代 详情",
             f"绝灵压制：{int(era['suppression'] * 100)}%（上限 50%）",
             f"域外灾厄：{len(calamity.active_calamities(state))} 尊存世 / {calamity.MAX_ACTIVE}",
             f"你的奖励折算：×{calamity.reward_multiplier(doc, state, time.time()):.2f}",
@@ -21327,7 +21337,7 @@ class ZhutianPlugin(Star):
             f"绝灵压制加深至 {int(res['suppression'] * 100)}%，新增灾厄 {res['spawned']} 尊。\n"
             f"{res['loss']['note']}\n"
             f"世界时代：{winfo['new']['icon']}{winfo['new']['name']}"
-            f"（第 {winfo['new']['epoch']} 纪元·第 {winfo['new']['years']:,} 年）"
+            f"（第 {winfo['new']['epoch']} 纪元·第 {_format_game_number(winfo['new']['years'])} 年）"
             + (f"\n天地法则已变：练气 {winfo['new']['qi_rate'] * 100:+.0f}% / "
                f"×{winfo['new']['qi_cost']:.1f}｜炼体 {winfo['new']['body_rate'] * 100:+.0f}% / "
                f"×{winfo['new']['body_cost']:.1f}" if winfo["changed"] else "")
@@ -21559,8 +21569,8 @@ class ZhutianPlugin(Star):
         y = yuanshi.system_of(doc)
         if int(y["amount"]) < cost:
             yield event.plain_result(
-                f"「源石不足！」施展禁仙六封需消耗 {cost:,} 源石，"
-                f"你当前源石：{int(y['amount']):,}。")
+                f"「源石不足！」施展禁仙六封需消耗 {_format_game_number(cost)} 源石，"
+                f"你当前源石：{_format_game_number(int(y['amount']))}。")
             return
         d = doc.model_copy(deep=True)
         y["amount"] = int(y["amount"]) - cost
@@ -21576,7 +21586,7 @@ class ZhutianPlugin(Star):
             f"【禁仙六封·神源永镇】\n{doc.name}双眸绽放源天神光，手掐无上源诀！\n"
             f"「源天师一脉，禁仙六封！」\n"
             f"六道神链贯穿虚空，{target.name}被永恒封入神源。\n"
-            f"消耗：{cost:,} 源石｜解封条件：黄金大世开启（{cur['name']}结束）或源天师解封。")
+            f"消耗：{_format_game_number(cost)} 源石｜解封条件：黄金大世开启（{cur['name']}结束）或源天师解封。")
 
     @filter.command(CMD_ERA_UNSEAL, "解除禁仙六封")
     async def handle_era_unseal(self, event: AstrMessageEvent):
@@ -21646,7 +21656,7 @@ class ZhutianPlugin(Star):
             hp = tj_mod.hp_pct_of(boss)
             mark = " ✅" if r["name"] in done else ""
             lines.append(f"{i}. {r['name']}{mark}｜第 {int(r['realm']) + 1} 境｜"
-                         f"{status}｜气血 {hp:.0%}｜赏 {int(r['reward']):,}")
+                         f"{status}｜气血 {hp:.0%}｜赏 {_format_game_number(int(r['reward']))}")
         left = self._tj_cd_left(doc, now)
         lines.append(f"你的讨伐冷却：{'可用' if not left else f'{left // 60} 分 {left % 60} 秒'}"
                      f"（90 分钟/次）")
@@ -21677,8 +21687,8 @@ class ZhutianPlugin(Star):
         lines = [
             f"--- {row['name']} ---",
             str(row.get("desc") or ""),
-            f"境界：第 {int(row['realm']) + 1} 境｜攻 {int(row['atk']):,}｜"
-            f"防 {int(row['defense']):,}｜血 {int(row['hp']):,}",
+            f"境界：第 {int(row['realm']) + 1} 境｜攻 {_format_game_number(int(row['atk']))}｜"
+            f"防 {_format_game_number(int(row['defense']))}｜血 {_format_game_number(int(row['hp']))}",
             f"状态：{tj_mod.status_of(boss, now)}｜气血 {tj_mod.hp_pct_of(boss):.0%}"
             f"｜已陨落 {int(boss.get('kills', 0) or 0)} 次",
             f"你的仇恨：{h}（{level}）→ 逃脱 {escape:.0%}、护道人 {protector:.0%}",
@@ -21686,7 +21696,7 @@ class ZhutianPlugin(Star):
             f"讨伐冷却：{'可用' if not left else f'{left // 60} 分 {left % 60} 秒'}",
             f"贡献榜：{('%d 人，你第 %d' % (len(rank), mine)) if rank else '尚无人出手'}"
             f"{'（#天骄贡献榜 %s）' % row['name'] if rank else ''}",
-            f"赏格：灵石 {int(row['reward']):,}｜修为 {int(row['reward']) * 10:,}"
+            f"赏格：灵石 {_format_game_number(int(row['reward']))}｜修为 {_format_game_number(int(row['reward']) * 10)}"
             f"｜贡献前三另加 30%/20%/10%",
         ]
         yield event.plain_result("\n".join(lines))
@@ -21719,12 +21729,12 @@ class ZhutianPlugin(Star):
             return
         if currency == "灵石":
             if int(doc.stones) < cost:
-                yield event.plain_result(f"打听{row['name']}需要 {cost:,} 灵石，当前 {int(doc.stones):,}。")
+                yield event.plain_result(f"打听{row['name']}需要 {_format_game_number(cost)} 灵石，当前 {_format_game_number(int(doc.stones))}。")
                 return
         else:
             y = yuanshi.system_of(doc)
             if int(y["amount"]) < cost:
-                yield event.plain_result(f"打听{row['name']}需要 {cost:,} 源石，当前 {int(y['amount']):,}。")
+                yield event.plain_result(f"打听{row['name']}需要 {_format_game_number(cost)} 源石，当前 {_format_game_number(int(y['amount']))}。")
                 return
         d = doc.model_copy(deep=True)
         if currency == "灵石":
@@ -21737,7 +21747,7 @@ class ZhutianPlugin(Star):
         tj_mod.set_trace(d, row["name"], trace)
         await self.db.save_player(d.model_dump())
         yield event.plain_result(
-            f"【天机寻踪·位置已明】\n你以 {cost:,}{currency} 为代价，请动天机老人推演{row['name']}的踪迹。\n"
+            f"【天机寻踪·位置已明】\n你以 {_format_game_number(cost)}{currency} 为代价，请动天机老人推演{row['name']}的踪迹。\n"
             f"当前位置：{tj_mod.format_trace(trace)}｜24 小时内有效\n"
             f"抵达后发 #讨伐天骄 {row['name']}")
 
@@ -21898,9 +21908,9 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(d.model_dump())
                     await self.db.save_tianjiao(world)
             lines = [f"「{row['name']}」道身崩灭，已入轮回！18 小时后转世归来。", *treasure_lines,
-                     f"赏金：灵石 +{stones:,}、修为 +{exp:,}"
+                     f"赏金：灵石 +{_format_game_number(stones)}、修为 +{_format_game_number(exp)}"
                      f"{f'（贡献榜第 {rank_pos} 名，+{bonus:.0%}）' if bonus else ''}",
-                     f"你对它累计造成 {total:,} 伤害（本场 {damage:,}）。"]
+                     f"你对它累计造成 {_format_game_number(total)} 伤害（本场 {_format_game_number(damage)}）。"]
             if fixed:
                 lines.append(f"【污损复原】{fixed} 件被它污损的装备重焕灵光。")
             if cleared:
@@ -21918,8 +21928,8 @@ class ZhutianPlugin(Star):
                 await self.db.save_player(d.model_dump())
                 await self.db.save_tianjiao(world)
             yield event.plain_result(
-                f"你重创了{row['name']}！本场削去 {damage:,} 气血，其残存 {new_pct:.0%}。\n"
-                f"累计贡献 {total:,}｜仇恨升至 {_new}（{lvl}）\n"
+                f"你重创了{row['name']}！本场削去 {_format_game_number(damage)} 气血，其残存 {new_pct:.0%}。\n"
+                f"累计贡献 {_format_game_number(total)}｜仇恨升至 {_new}（{lvl}）\n"
                 f"「{row['name']}」负伤遁走，可再战。\n{tail}")
             return
 
@@ -21931,7 +21941,7 @@ class ZhutianPlugin(Star):
                  f"仇恨 +{new_h - _old} → {new_h}（{lvl}）"]
         if damage:
             boss["hp_pct"] = new_pct
-            lines.append(f"仍削去其 {damage:,} 气血（残存 {new_pct:.0%}），累计贡献 {total:,}。")
+            lines.append(f"仍削去其 {_format_game_number(damage)} 气血（残存 {new_pct:.0%}），累计贡献 {_format_game_number(total)}。")
         roll = rng.random()
         if roll < tj_mod.TAINT_CHANCE:
             slot = tj_mod.pick_taint_slot(d, self.item_index.get, rng)
@@ -22003,7 +22013,7 @@ class ZhutianPlugin(Star):
             lines.append(f"--- {row['name']} 贡献榜（气血 {tj_mod.hp_pct_of(boss):.0%}）---")
             for i, (uid, dmg) in enumerate(rank, 1):
                 who = await self._uid_name(uid)
-                lines.append(f"{i}. {who}｜伤害 {dmg:,}")
+                lines.append(f"{i}. {who}｜伤害 {_format_game_number(dmg)}")
         if not lines:
             yield event.plain_result("诸位天骄都还没挨过打，贡献榜空空如也。")
             return
@@ -22025,8 +22035,8 @@ class ZhutianPlugin(Star):
         for slot, row in table.items():
             item_name = (doc.ext.get("equipment") or {}).get(slot) or slot
             lines.append(f"· 「{item_name}」（{slot}）｜污损来源：{row.get('by') or '?'}｜该槽比例属性 -20%")
-        lines.append(f"修复：#修复污损（每件 {tj_mod.REPAIR_LINGSHI:,} 灵石 + "
-                     f"{tj_mod.REPAIR_YUANSHI:,} 源石），或击杀污损来源天骄自动复原。")
+        lines.append(f"修复：#修复污损（每件 {_format_game_number(tj_mod.REPAIR_LINGSHI)} 灵石 + "
+                     f"{_format_game_number(tj_mod.REPAIR_YUANSHI)} 源石），或击杀污损来源天骄自动复原。")
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_TAINT_FIX, "修复污损")
@@ -22047,8 +22057,8 @@ class ZhutianPlugin(Star):
         y = yuanshi.system_of(doc)
         if int(doc.stones) < cost_l or int(y["amount"]) < cost_y:
             yield event.plain_result(
-                f"修复 {n} 件污损装备需灵石 {cost_l:,} 与源石 {cost_y:,}；"
-                f"你现有灵石 {int(doc.stones):,}、源石 {int(y['amount']):,}。还是去击杀污损来源吧。")
+                f"修复 {n} 件污损装备需灵石 {_format_game_number(cost_l)} 与源石 {_format_game_number(cost_y)}；"
+                f"你现有灵石 {_format_game_number(int(doc.stones))}、源石 {_format_game_number(int(y['amount']))}。还是去击杀污损来源吧。")
             return
         d = doc.model_copy(deep=True)
         d.stones -= cost_l
@@ -22059,7 +22069,7 @@ class ZhutianPlugin(Star):
             tj_mod.repair(d, slot)
         await self.db.save_player(d.model_dump())
         yield event.plain_result(
-            f"你以灵石 {cost_l:,}、源石 {cost_y:,} 洗去 {n} 件装备上的污损道痕，重焕灵光！")
+            f"你以灵石 {_format_game_number(cost_l)}、源石 {_format_game_number(cost_y)} 洗去 {n} 件装备上的污损道痕，重焕灵光！")
 
     @filter.regex(r"^#(?:源石账本|源石坊记录)$")
     async def handle_stone_ledger(self, event: AstrMessageEvent):
@@ -22337,7 +22347,7 @@ class ZhutianPlugin(Star):
                 return '今日势力俸禄或宝库奖励已领取，明日再来。'
             balance = self._credit_faction_reward(doc, amount, now)
             await self.db.save_player(doc.model_dump())
-        return f'【{actual_name}俸禄】{position}领取源石 {amount:,}，当前源石 {balance:,}。'
+        return f'【{actual_name}俸禄】{position}领取源石 {_format_game_number(amount)}，当前源石 {_format_game_number(balance)}。'
 
     @filter.command("#职位晋升", "势力职位晋升")
     @_serialized_player_command
@@ -22395,16 +22405,16 @@ class ZhutianPlugin(Star):
                 "not_member": "你尚未加入任何势力。",
                 "realm": f"境界不足：晋升需第 {need.get('realm', '?')} 境以上。",
                 "aptitude": f"资质不足：晋升需 {faction.APTITUDE_ORDER[min(len(faction.APTITUDE_ORDER) - 1, int(need.get('aptitude', 2) or 2))]} 以上。",
-                "currency": f"源石不足：晋升需 {int(result.get('cost', 0) or 0):,}。",
+                "currency": f"源石不足：晋升需 {_format_game_number(int(result.get('cost', 0) or 0))}。",
                 "exam_required": "此阶需通过势力考核，请先完成对应试炼。",
-                "exam_failed": f"考核未过（通过率约 {float(result.get('exam_pass_rate', 0) or 0):.0%}），扣除手续费 {int(result.get('failure_fee', 0) or 0):,} 源石，明日再来。",
+                "exam_failed": f"考核未过（通过率约 {float(result.get('exam_pass_rate', 0) or 0):.0%}），扣除手续费 {_format_game_number(int(result.get('failure_fee', 0) or 0))} 源石，明日再来。",
             }
             yield event.plain_result(table.get(reason, "晋升条件未满足。"))
             return
         cost = int(result.get("cost", 0) or 0)
         extra = ("；另得 " + "、".join(f"{k}×{v}" for k, v in items.items())) if items else ""
         yield event.plain_result(
-            f"【势力·晋升】{name} 职位提升为「{result.get('position', '?')}」（耗 {cost:,} 源石）{extra}。\n"
+            f"【势力·晋升】{name} 职位提升为「{result.get('position', '?')}」（耗 {_format_game_number(cost)} 源石）{extra}。\n"
             + faction.status_text(state, doc.uid))
 
     @filter.command(CMD_FACTION_CONTRIB, "势力贡献")
@@ -22420,7 +22430,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"格式：{CMD_FACTION_CONTRIB} 灵石数（1 灵石 = {faction.CONTRIB_RATE} 点贡献）")
             return
         if int(doc.stones) < amount:
-            yield event.plain_result(f"灵石不足（需 {amount:,}，现有 {int(doc.stones):,}）。")
+            yield event.plain_result(f"灵石不足（需 {_format_game_number(amount)}，现有 {_format_game_number(int(doc.stones))}）。")
             return
         state = await self._faction_state()
         d = doc.model_copy(deep=True)
@@ -23425,7 +23435,7 @@ class ZhutianPlugin(Star):
             d.ext["hp"] = max(1, hp_cur - loss)
             await self.db.save_player(d.model_dump())
             yield event.plain_result(
-                f"【强闯失败】{ctrl.get('name')}的权柄压下，你被轮回之力反噬，气血 -{loss:,}"
+                f"【强闯失败】{ctrl.get('name')}的权柄压下，你被轮回之力反噬，气血 -{_format_game_number(loss)}"
                 f"（成功率 {chance:.0%}）。")
             return
         yield event.plain_result(f"【强闯成功】你自{ctrl.get('name')}掌中撕开一线缺口（成功率 {chance:.0%}）。")
@@ -23983,12 +23993,12 @@ class ZhutianPlugin(Star):
         lv = ysh_mod.level_of(doc)
         lines = [f"【🧠元神总览｜{doc.name or '道友'}】", "",
                  f"境界　{ysh_mod.level_name(doc)}",
-                 f"元神　{ysh_mod.cur_of(doc):,} / {ysh_mod.max_of(doc):,}",
+                 f"元神　{_format_game_number(ysh_mod.cur_of(doc))} / {_format_game_number(ysh_mod.max_of(doc))}",
                  f"心神　{cur_h} / {cap_h}（每 {ysh_mod.HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点）"]
         if lv is None:
-            lines.append(f"当前未凝练｜首次凝练需 {ysh_mod.consolidate_cost(doc):,} 元神")
+            lines.append(f"当前未凝练｜首次凝练需 {_format_game_number(ysh_mod.consolidate_cost(doc))} 元神")
         else:
-            lines.append(f"凝练次数　{int(st.get('lian', 1) or 1)}｜下一境消耗 {ysh_mod.consolidate_cost(doc):,} 元神")
+            lines.append(f"凝练次数　{int(st.get('lian', 1) or 1)}｜下一境消耗 {_format_game_number(ysh_mod.consolidate_cost(doc))} 元神")
         burst, bname = ysh_mod.active_burst(doc, now)
         shield, sname = ysh_mod.active_shield(doc, now)
         if burst or shield:
@@ -24294,7 +24304,7 @@ class ZhutianPlugin(Star):
             return
         cost = lifespan.RESCUE_COST
         if int(doc.stones) < cost:
-            yield event.plain_result(f"续命需 {cost:,} 灵石（当前 {int(doc.stones):,}）。")
+            yield event.plain_result(f"续命需 {_format_game_number(cost)} 灵石（当前 {_format_game_number(int(doc.stones))}）。")
             return
         d = doc.model_copy(deep=True)
         d.stones -= cost
@@ -24306,7 +24316,7 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
             await self.db.save_player(dt.model_dump())
-        yield event.plain_result(f"{msg}\n（{doc.name} 代付 {cost:,} 灵石）")
+        yield event.plain_result(f"{msg}\n（{doc.name} 代付 {_format_game_number(cost)} 灵石）")
 
     @filter.command(CMD_DB_INSCRIBE, "刻写帝兵")
     async def handle_db_inscribe(self, event: AstrMessageEvent, text: str = ""):
@@ -24322,7 +24332,7 @@ class ZhutianPlugin(Star):
             return
         cost = dibing.INSCRIBE_COST
         if int(doc.stones) < cost:
-            yield event.plain_result(f"【帝兵·灵石不足】刻写铭文需 {cost:,} 灵石（当前 {int(doc.stones):,}）。")
+            yield event.plain_result(f"【帝兵·灵石不足】刻写铭文需 {_format_game_number(cost)} 灵石（当前 {_format_game_number(int(doc.stones))}）。")
             return
         ok, msg, w2 = dibing.inscribe(w, text, int(doc.realm_index))
         if not ok:
@@ -24404,9 +24414,9 @@ class ZhutianPlugin(Star):
         if items:
             lines += [f"· {n}×{c}" for n, c in items.items()]
         if source:
-            lines.append(f"· 源石 +{source:,}")
+            lines.append(f"· 源石 +{_format_game_number(source)}")
         if stones:
-            lines.append(f"· 灵石 +{stones:,}")
+            lines.append(f"· 灵石 +{_format_game_number(stones)}")
         if not items and not source and not stones:
             lines.append("· 空手而归")
         async for _r in self._smart(event, "\n".join(lines)):
@@ -24424,7 +24434,7 @@ class ZhutianPlugin(Star):
         if not tier:
             lines = ["--- 道法卡 ---"]
             for name, cfg in daofa.CARDS.items():
-                lines.append(f"· {name}：{cfg['price']:,} 灵石｜{cfg['days']} 天｜"
+                lines.append(f"· {name}：{_format_game_number(cfg['price'])} 灵石｜{cfg['days']} 天｜"
                              f"出金档 +{cfg['loot']}、签到 +{cfg['sign']:.0%}、天骄冷却 -{cfg['tianjiao_cd']:.0%}")
             lines.append(f"购买：{CMD_CARD_BUY} 日卡/周卡/月卡")
             yield event.plain_result("\n".join(lines))
@@ -26180,7 +26190,7 @@ class ZhutianPlugin(Star):
             if hit.get("top"):
                 add_items["战功徽记"] = add_items.get("战功徽记", 0) + 1
                 tail = "、战功徽记 ×1"
-            notes.append(f"「{entry.get('title') or eid}」战果：修为 +{exp_gain:,}、灵石 +{stone_gain:,}、圣地战功 +{merit_gain}{tail}")
+            notes.append(f"「{entry.get('title') or eid}」战果：修为 +{_format_game_number(exp_gain)}、灵石 +{_format_game_number(stone_gain)}、圣地战功 +{merit_gain}{tail}")
         if changed_player or changed_world:
             async with self.db.transaction():
                 if changed_player:
@@ -26316,7 +26326,7 @@ class ZhutianPlugin(Star):
         acc_have = int(ys_acc.get("amount", 0) or 0) if ys_acc else 0
         use_inv = inv_have >= qty
         if not use_inv and acc_have < qty:
-            yield event.plain_result(f"源石不足：需 {qty:,}（背包 {inv_have:,} / 源石账户 {acc_have:,}）。")
+            yield event.plain_result(f"源石不足：需 {_format_game_number(qty)}（背包 {_format_game_number(inv_have)} / 源石账户 {_format_game_number(acc_have)}）。")
             return
         async with self.db.calamity_lock:
             world = await self._sw_world()
@@ -26344,7 +26354,7 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(doc.model_dump())
                     rem = ys_acc["amount"]
                 await self.db.save_calamity(world)
-        yield event.plain_result(f"{msg}\n剩余源石：{rem:,}")
+        yield event.plain_result(f"{msg}\n剩余源石：{_format_game_number(rem)}")
 
     @filter.command(CMD_SW_RANK, "查看战场榜：圣地大战战功排行")
     async def handle_sw_rank(self, event: AstrMessageEvent):
@@ -26373,7 +26383,7 @@ class ZhutianPlugin(Star):
             if isinstance(latest, dict) and isinstance(latest.get("war"), dict):
                 txt = sw_mod.ranking_text(latest["war"], None, my_merits)
             else:
-                txt = f"当前没有圣地大战记录。\n个人圣地战功余额：{my_merits:,}（#战功商店 查看可兑）"
+                txt = f"当前没有圣地大战记录。\n个人圣地战功余额：{_format_game_number(my_merits)}（#战功商店 查看可兑）"
         if claims:
             txt += "\n\n【已领取历史战果】\n" + "\n".join(claims)
         async for r in self._smart(event, txt, "查看战场榜"):
@@ -26560,7 +26570,7 @@ class ZhutianPlugin(Star):
         doc.ext["hp"] = hp_after
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
-        tail = f"\n我方气血 {hp_after:,}/{hp_max:,}"
+        tail = f"\n我方气血 {_format_game_number(hp_after)}/{_format_game_number(hp_max)}"
         async for r in self._smart(event, msg + tail, "真世界迎战"):
             yield r
 
@@ -27338,7 +27348,7 @@ class ZhutianPlugin(Star):
             await self.db.save_player(doc.model_dump())
             await self.db.save_lingjie(state)
 
-        lines.append(f"修为 +{exp_gain:,}")
+        lines.append(f"修为 +{_format_game_number(exp_gain)}")
         if drops:
             lines.append("获得：" + "、".join(f"「{n}」×{c}" for n, c in drops.items()))
         lines += mult_msgs
@@ -27541,7 +27551,7 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(
-            message + f"当前气血 {hp_cur:,}/{hp_max:,}；每 10 分钟恢复上限气血的 4%。"
+            message + f"当前气血 {_format_game_number(hp_cur)}/{_format_game_number(hp_max)}；每 10 分钟恢复上限气血的 4%。"
         )
 
     # ---- 秘境 ----
@@ -27578,8 +27588,8 @@ class ZhutianPlugin(Star):
                 if shou_g:
                     lifespan.grant(d, shou_g)
                 if exp_g or shou_g:
-                    dungeon_note = (f"副本额外：修为 +{exp_g:,}"
-                                    + (f"｜寿元 +{shou_g:,}" if shou_g else ""))
+                    dungeon_note = (f"副本额外：修为 +{_format_game_number(exp_g)}"
+                                    + (f"｜寿元 +{_format_game_number(shou_g)}" if shou_g else ""))
         fund_note = ""
         items_out = dict(sess.items)
         mem_mult = int(mem_mod.effects(doc)["item_mult"]) if mem_mod.stage_of(doc) > 0 else 1
@@ -27720,7 +27730,7 @@ class ZhutianPlugin(Star):
             drow, kind = found
             gate = dungeon.gate_of(drow.get("Price", 0))
             fee = 0 if suiyun_mod.free_entry(doc) else dungeon.fee_of(drow.get("Price", 0))
-            desc = (f"{drow.get('Grade') or kind}｜门票 {fee:,} 灵石｜"
+            desc = (f"{drow.get('Grade') or kind}｜门票 {_format_game_number(fee)} 灵石｜"
                     f"掉落 {len(dungeon.pool_of(drow))} 种")
         if doc.realm_index < gate:
             table = self.content.table(doc.realm_table)
@@ -27732,7 +27742,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result("气血太虚，先疗伤再进秘境。")
             return
         if fee and int(doc.stones) < fee:
-            yield event.plain_result(f"进入「{name}」需门票 {fee:,} 灵石（当前 {int(doc.stones):,}）。")
+            yield event.plain_result(f"进入「{name}」需门票 {_format_game_number(fee)} 灵石（当前 {_format_game_number(int(doc.stones))}）。")
             return
         d = doc.model_copy(deep=True)
         d.state = "秘境中"
@@ -27952,7 +27962,7 @@ class ZhutianPlugin(Star):
             if enc.get("exp_pct"):
                 gain = int(d.exp * float(enc["exp_pct"]))
                 d.exp += gain
-                flavor += f"\n修为 +{gain:,}"
+                flavor += f"\n修为 +{_format_game_number(gain)}"
             if enc.get("item"):
                 drop_items[str(enc["item"])] = 1
                 flavor += f"\n（获得「{enc['item']}」×1）"
@@ -28128,11 +28138,11 @@ class ZhutianPlugin(Star):
             return
         amount = int(raw)
         if amount <= 0 or doc.stones < amount:
-            yield event.plain_result(f"灵石不足：要交 {amount:,}，持有 {doc.stones:,}。")
+            yield event.plain_result(f"灵石不足：要交 {_format_game_number(amount)}，持有 {_format_game_number(doc.stones)}。")
             return
         doc.stones -= amount
         await self.db.save_player(doc.model_dump())
-        yield event.plain_result(f"已向天库缴纳灵石 {amount:,}（天库：谢谢老板）。当前 {doc.stones:,}。")
+        yield event.plain_result(f"已向天库缴纳灵石 {_format_game_number(amount)}（天库：谢谢老板）。当前 {_format_game_number(doc.stones)}。")
 
     @filter.command(CMD_SECT_KICK, "逐出师门：宗主移除成员")
     async def handle_sect_kick(self, event: AstrMessageEvent, arg: str = ""):
@@ -28304,8 +28314,10 @@ class ZhutianPlugin(Star):
         by_exp = sorted(players, key=lambda p: -int(p.get("exp", 0)))[:10]
         by_stones = sorted(players, key=lambda p: -int(p.get("stones", 0)))[:10]
         rank_data = {
-            "by_exp": [{"name": display(p), "realm": realm_name(p), "exp": p.get("exp", 0)} for p in by_exp],
-            "by_stones": [{"name": display(p), "stones": p.get("stones", 0)} for p in by_stones],
+            "by_exp": [{"name": display(p), "realm": realm_name(p),
+                        "exp": _format_game_number(p.get("exp", 0))} for p in by_exp],
+            "by_stones": [{"name": display(p),
+                           "stones": _format_game_number(p.get("stones", 0))} for p in by_stones],
         }
         if self.render_on:
             png = await render.render_panel("rank", rank_data, self.panel_dir)
@@ -28314,10 +28326,12 @@ class ZhutianPlugin(Star):
                 return
         lines = ["--- 天地榜 · 修为前十 ---"]
         for i, p in enumerate(by_exp, 1):
-            lines.append(f"{i}. {display(p)}（{realm_name(p)}）修为 {p.get('exp', 0)}")
+            lines.append(f"{i}. {display(p)}（{realm_name(p)}）修为 "
+                         f"{_format_game_number(p.get('exp', 0), group_below=False)}")
         lines.append("--- 天地榜 · 富甲前十 ---")
         for i, p in enumerate(by_stones, 1):
-            lines.append(f"{i}. {display(p)} 灵石 {p.get('stones', 0)}")
+            lines.append(f"{i}. {display(p)} 灵石 "
+                         f"{_format_game_number(p.get('stones', 0), group_below=False)}")
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
 
@@ -28657,7 +28671,7 @@ class ZhutianPlugin(Star):
                 doc, int(done["authority_level"]), int(done["bearing_cost"]), rng.random(), now)
             await self.db.add_items(doc.uid, {done["item"]: int(done["amount"])})
             out.append(f"【造化万物·成】「{done['item']}」×{done['amount']} 已入纳戒"
-                       f"（承受力 -{done['bearing_cost']:,}）。")
+                       f"（承受力 -{_format_game_number(done['bearing_cost'])}）。")
             if backlash:
                 out.append("【始祖反噬】承受力薄弱，仙路崩塌一境！万道印记黯淡，境界跌落。")
         spec = (arg or "").strip()
@@ -28689,7 +28703,7 @@ class ZhutianPlugin(Star):
         cal = cal_mod.ensure(await self.db.get_calamity())
         w = ss_mod.world_of(cal)
         if int(w.get("bearing", 0) or 0) < int(q["bearing_cost"]):
-            out.append(f"现世承受力不足：需 {q['bearing_cost']:,}，当前 {int(w.get('bearing', 0) or 0):,}"
+            out.append(f"现世承受力不足：需 {_format_game_number(q['bearing_cost'])}，当前 {_format_game_number(int(w.get('bearing', 0) or 0))}"
                        f"（仙帝 #修复位面 可回补）。")
             async for r in self._smart(event, "\n".join(out), "造化万物"):
                 yield r
@@ -28869,14 +28883,14 @@ class ZhutianPlugin(Star):
             res = gt_mod.reserve_teaching_costs(state, requirement["level"], learner)
             if not res["ok"]:
                 lack = "潜力" if res["reason"] == "potential" else "灵石"
-                results.append(f"「{name}」：学员{lack}不足（需潜力 {costs['potential']:,}、灵石 {costs['spirit']:,}），未习得。")
+                results.append(f"「{name}」：学员{lack}不足（需潜力 {_format_game_number(costs['potential'])}、灵石 {_format_game_number(costs['spirit'])}），未习得。")
                 continue
             if random.random() < rate:
                 learner_known.add(name)
                 learner.ext["gongfa"] = sorted(learner_known)
                 learner.ext["potential"] = res["remaining_potential"]
                 learner.stones = res["remaining_spirit"]
-                results.append(f"「{name}」传授成功（{rate:.0%}）：学员耗潜力 {res['costs']['potential']:,}、灵石 {res['costs']['spirit']:,}。")
+                results.append(f"「{name}」传授成功（{rate:.0%}）：学员耗潜力 {_format_game_number(res['costs']['potential'])}、灵石 {_format_game_number(res['costs']['spirit'])}。")
                 taught_any = True
             else:
                 results.append(f"「{name}」传授未成（{rate:.0%}）——资历尚浅，再试几回。")
@@ -29331,14 +29345,14 @@ class ZhutianPlugin(Star):
         atk_b, def_b, hp_b, origin_b = linggen.stats_of(doc.ext.get("linggen"))
         lv = linggen.awaken_level(doc.ext.get("linggen"))
         nxt = ("已圆满" if lv >= linggen.AWAKEN_MAX
-               else f"下一阶 {linggen.awaken_cost(lv):,} 灵石（#灵根觉醒）")
+               else f"下一阶 {_format_game_number(linggen.awaken_cost(lv))} 灵石（#灵根觉醒）")
         lines = [
             "--- 灵根 · 天资 ---",
             f"灵根：{snap.get('name')}",
             f"品阶：{snap.get('type')}" + (f"（稀有度 {snap.get('rarity')}）" if snap.get("rarity") else ""),
             f"修炼效率：×{eff:g} {eff_note}",
             f"觉醒：{lv}/{linggen.AWAKEN_MAX} 阶（{nxt}）",
-            f"四维：攻 +{atk_b:.0%}｜防 +{def_b:.0%}｜血 +{hp_b:.0%}｜生命本源 +{origin_b:,.0f} 气血",
+            f"四维：攻 +{atk_b:.0%}｜防 +{def_b:.0%}｜血 +{hp_b:.0%}｜生命本源 +{_format_game_number(origin_b, precision=0)} 气血",
             "效果：闭关出关所得修为 ×此效率；洗根水每瓶洗髓一次，批量结果取最后一次，已投入的觉醒阶数会保留。",
         ]
         async for _r in self._smart(event, "\n".join(lines)):
@@ -30397,7 +30411,7 @@ class ZhutianPlugin(Star):
                 rows.append({
                     "name": item["name"], "cls": item["class"] or "物品",
                     "typ": item["type"], "price": price,
-                    "price_label": f"{price:,} 灵石" if price > 0 else "不可出售",
+                    "price_label": f"{_format_game_number(price)} 灵石" if price > 0 else "不可出售",
                 })
             if self.render_on:
                 png = await render.render_panel("shop", {
@@ -30416,7 +30430,7 @@ class ZhutianPlugin(Star):
             lines = [f"--- {title}（共 {len(items)} 条｜第 {curp}/{pages} 页）---"]
             for item in cur:
                 price = int(item["price"] or 0)
-                price_text = f"售{price:,} 灵石" if price > 0 else "不可出售"
+                price_text = f"售{_format_game_number(price)} 灵石" if price > 0 else "不可出售"
                 lines.append(
                     f"· {item['name']}（{item['class']}｜{item['type']}） {price_text}"
                 )
@@ -32597,8 +32611,8 @@ class ZhutianPlugin(Star):
             current_blood = wallet_mod.xueqi(doc)
             if int(doc.exp) < exp_cost or current_blood < blood_cost:
                 yield event.plain_result(
-                    f"【仙道神精不足】需修为 {exp_cost:,}、血气 {blood_cost:,}；"
-                    f"当前 {int(doc.exp):,}/{current_blood:,}，本次未扣费。")
+                    f"【仙道神精不足】需修为 {_format_game_number(exp_cost)}、血气 {_format_game_number(blood_cost)}；"
+                    f"当前 {_format_game_number(int(doc.exp))}/{_format_game_number(current_blood)}，本次未扣费。")
                 return
             stats = self._stats(doc)
             hp_cur, hp_max = self._hp_pair(doc)
@@ -32622,7 +32636,7 @@ class ZhutianPlugin(Star):
             doc = d
             yield event.plain_result(
                 f"【破王成帝·帝劫启】{doc.name or doc.uid} 引动 30 道大道枷锁。\n"
-                f"路线：{bk_mod.ROUTES[route]['name']}｜已支付修为 {exp_cost:,}、血气 {blood_cost:,}。\n"
+                f"路线：{bk_mod.ROUTES[route]['name']}｜已支付修为 {_format_game_number(exp_cost)}、血气 {_format_game_number(blood_cost)}。\n"
                 "聊天适配省略原版每道 30 秒等待；每五道保存一次进度，进程重启后可继续。")
 
         d = doc.model_copy(deep=True)
@@ -32655,7 +32669,7 @@ class ZhutianPlugin(Star):
             hp_before = max(1, int(d.ext.get("hp", hp_max) or hp_max))
             raw_damage = hp_before * 0.55 * bk_mod.KING_DAMAGE_RATIO
             damage, note = bk_mod.damage(d, stats, raw_damage, wave_rng)
-            output.append(f"第 {strike}/30 道枷锁落下，承受 {damage:,} 劫伤，剩余气血 {int(d.ext.get('hp', 0) or 0):,}/{hp_max:,}。")
+            output.append(f"第 {strike}/30 道枷锁落下，承受 {_format_game_number(damage)} 劫伤，剩余气血 {_format_game_number(int(d.ext.get('hp', 0) or 0))}/{_format_game_number(hp_max)}。")
             if note:
                 output.append(note)
             if strike > 10:
@@ -32664,7 +32678,7 @@ class ZhutianPlugin(Star):
                     king_raw = (max(1, int(stats.atk)) * 0.3 * 8 * 1.5 * era_diff
                                 * bk_mod.KING_DAMAGE_RATIO + hp_max * 2)
                     king_damage, king_note = bk_mod.damage(d, stats, king_raw, wave_rng)
-                    output.append(f"第 30 道枷锁遭八王合击，额外承受 {king_damage:,} 点道伤。")
+                    output.append(f"第 30 道枷锁遭八王合击，额外承受 {_format_game_number(king_damage)} 点道伤。")
                     if king_note:
                         output.append(king_note)
                 else:
@@ -32676,7 +32690,7 @@ class ZhutianPlugin(Star):
                         king_raw = (max(1, int(stats.atk)) * 0.3 * multiplier * era_diff
                                     * bk_mod.KING_DAMAGE_RATIO + int(hp_max * 0.25))
                         king_damage, king_note = bk_mod.damage(d, stats, king_raw, wave_rng)
-                        output.append(f"不朽之王「{king_name}」阻道，造成 {king_damage:,} 点伤害。")
+                        output.append(f"不朽之王「{king_name}」阻道，造成 {_format_game_number(king_damage)} 点伤害。")
                         if king_note:
                             output.append(king_note)
 
@@ -32795,7 +32809,7 @@ class ZhutianPlugin(Star):
             cost = 20_000_000
             if int(guardian.exp) < cost or blood < cost:
                 yield event.plain_result(
-                    f"护道需修为、血气各 {cost:,}；当前 {int(guardian.exp):,}/{blood:,}，本次未扣资源。")
+                    f"护道需修为、血气各 {_format_game_number(cost)}；当前 {_format_game_number(int(guardian.exp))}/{_format_game_number(blood)}，本次未扣资源。")
                 return
             ok, msg = guardian_mod.pledge(target, guardian_uid, time.time())
             if not ok:
@@ -32808,7 +32822,7 @@ class ZhutianPlugin(Star):
                 await self.db.save_player(target.model_dump())
         status = "目标已进入 60 息天劫，结束后自动结算。" if pending else "护道承诺已保存，目标开启四极天劫后生效。"
         yield event.plain_result(
-            f"【四极护道·承诺已立】已为「{target.name or target.uid}」护道，修为、血气各消耗 {cost:,}。\n"
+            f"【四极护道·承诺已立】已为「{target.name or target.uid}」护道，修为、血气各消耗 {_format_game_number(cost)}。\n"
             f"{status}")
     @filter.command(CMD_DZ_PROVE, "证道成帝")
     async def handle_dz_prove(self, event: AstrMessageEvent):
@@ -32907,8 +32921,8 @@ class ZhutianPlugin(Star):
                 source_cost = 10_000_000
                 if int(source_state.get("amount", 0) or 0) < source_cost:
                     yield event.plain_result(
-                        f"【源石不足】四极突破需源石 {source_cost:,}，"
-                        f"当前 {int(source_state.get('amount', 0) or 0):,}；本次未扣费。")
+                        f"【源石不足】四极突破需源石 {_format_game_number(source_cost)}，"
+                        f"当前 {_format_game_number(int(source_state.get('amount', 0) or 0))}；本次未扣费。")
                     return
                 era_state = await self._era_state()
                 era_index = max(0, min(4, int(era_mod.state_of(
@@ -32917,8 +32931,8 @@ class ZhutianPlugin(Star):
                 energy_cost = max(1, int(math.ceil(1_000_000 * era_rate)))
                 if int(doc.exp) < energy_cost or wallet_mod.xueqi(doc) < energy_cost:
                     yield event.plain_result(
-                        f"【四极本源不足】需修为/血气各 {energy_cost:,}；"
-                        f"当前 {int(doc.exp):,}/{wallet_mod.xueqi(doc):,}，本次未扣费。")
+                        f"【四极本源不足】需修为/血气各 {_format_game_number(energy_cost)}；"
+                        f"当前 {_format_game_number(int(doc.exp))}/{_format_game_number(wallet_mod.xueqi(doc))}，本次未扣费。")
                     return
                 updated = doc.model_copy(deep=True)
                 stone_state = source_stone_mod.system_of(updated)
@@ -32938,8 +32952,8 @@ class ZhutianPlugin(Star):
                     async with self.db.transaction():
                         await self.db.save_player(updated.model_dump())
                     yield event.plain_result(
-                        f"【圣体天劫·四极断路】经卷「{scripture}」引路，已支付源石 {source_cost:,}。\n"
-                        f"本次护道成功时消耗修为/血气各 {energy_cost:,}；60 息内请他人发送「{CMD_MIJING_GUARD} @你」，"
+                        f"【圣体天劫·四极断路】经卷「{scripture}」引路，已支付源石 {_format_game_number(source_cost)}。\n"
+                        f"本次护道成功时消耗修为/血气各 {_format_game_number(energy_cost)}；60 息内请他人发送「{CMD_MIJING_GUARD} @你」，"
                         "无人护道将损失修为/血气各 9,999,999、血量降至 1 并跌回第 1 境。")
                     return
                 updated.exp -= energy_cost
@@ -32952,7 +32966,7 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(updated.model_dump())
                 yield event.plain_result(
                     f"【人体秘境·四极通天】经卷「{scripture}」引路，成功晋升至第 7 境。"
-                    f"消耗源石 {source_cost:,}、修为/血气各 {energy_cost:,}。")
+                    f"消耗源石 {_format_game_number(source_cost)}、修为/血气各 {_format_game_number(energy_cost)}。")
                 return
         if extra_mod.selected_track(doc) == "mijing":
             level = extra_mod.level_of(doc, "mijing")
@@ -33148,8 +33162,8 @@ class ZhutianPlugin(Star):
                     doc.ext["hp"] = 1
                     restore_transient_effects()
                     consume_one_shot_protection()
-                    text = (f"第 {wave_no} 道·{item.get('note', '仙古劫光')}：承受 {damage:,} 劫伤，"
-                            f"气血 {hp:,}/{max_hp:,}；未能复活，仙古劫中断。\n" + "\n".join(notes))
+                    text = (f"第 {wave_no} 道·{item.get('note', '仙古劫光')}：承受 {_format_game_number(damage)} 劫伤，"
+                            f"气血 {_format_game_number(hp)}/{_format_game_number(max_hp)}；未能复活，仙古劫中断。\n" + "\n".join(notes))
                     logs.append(text)
                     async with self.db.transaction():
                         await self.db.save_player(doc.model_dump())
@@ -33160,8 +33174,8 @@ class ZhutianPlugin(Star):
             if not avoided:
                 hp = max(0, hp - damage)
             doc.ext["hp"] = max(1, hp)
-            text = (f"第 {wave_no} 道·{item.get('note', '仙古劫光')}：承受 {damage:,} 劫伤，"
-                    f"气血 {hp:,}/{max_hp:,}。")
+            text = (f"第 {wave_no} 道·{item.get('note', '仙古劫光')}：承受 {_format_game_number(damage)} 劫伤，"
+                    f"气血 {_format_game_number(hp)}/{_format_game_number(max_hp)}。")
             if notes:
                 text += "\n" + "\n".join(notes)
             logs.append(text)
@@ -33202,8 +33216,8 @@ class ZhutianPlugin(Star):
             if entry.get("allowed") and not entry.get("ready"):
                 yield event.plain_result(
                     f"【仙气极境·本源不足】挑战第 {entry.get('target_strand')} 道仙气需修为/血气各 "
-                    f"{int(entry.get('energy_cost', 0)):,}、仙道潜力 {int(entry.get('potential_cost', 0))}；"
-                    f"尚缺修为 {int(entry.get('missing_exp', 0)):,}、血气 {int(entry.get('missing_xueqi', 0)):,}、"
+                    f"{_format_game_number(int(entry.get('energy_cost', 0)))}、仙道潜力 {int(entry.get('potential_cost', 0))}；"
+                    f"尚缺修为 {_format_game_number(int(entry.get('missing_exp', 0)))}、血气 {_format_game_number(int(entry.get('missing_xueqi', 0)))}、"
                     f"潜力 {int(entry.get('missing_potential', 0))}。")
             else:
                 yield event.plain_result(str(entry.get("message") or "当前不能挑战下一道仙气。"))
@@ -33237,12 +33251,12 @@ class ZhutianPlugin(Star):
         if not settlement.get("success"):
             yield event.plain_result(
                 f"【神火极境·冲击失败】第 {target} 道仙气未凝聚，既有仙气与境界保留；"
-                f"修为/血气各已消耗 {int(entry.get('energy_cost', 0)):,}，当前气血仅余一成。")
+                f"修为/血气各已消耗 {_format_game_number(int(entry.get('energy_cost', 0)))}，当前气血仅余一成。")
             return
         yield event.plain_result(
             f"【神火极境·第 {target} 道仙气凝聚成功】当前仙气 {dao_mod.xianqi_count(st)}/3；"
             f"仙道潜力 -{int(settlement.get('potential_cost', 0))}，"
-            f"修为/血气各 -{int(entry.get('energy_cost', 0)):,}。")
+            f"修为/血气各 -{_format_game_number(int(entry.get('energy_cost', 0)))}。")
     async def _xiangu_extreme_trial(self, event: AstrMessageEvent, doc: PlayerDoc, route: str):
         from .core import wallet as wallet_mod, xiangu_tribulation as tribulation_mod
         from .core import dao_heart as dao_heart_mod, era as era_mod, extra_cultivation
@@ -33276,7 +33290,7 @@ class ZhutianPlugin(Star):
         energy_cost = int(math.ceil(base_cost * (0.8 if discount else 1.0) / 1000))
         blood = wallet_mod.xueqi(doc)
         if int(doc.exp) < energy_cost or blood < energy_cost:
-            yield event.plain_result(f"【本源不足·{route}劫难成】需修为/血气各 {energy_cost:,}，当前 {int(doc.exp):,}/{blood:,}；本次未扣资源。")
+            yield event.plain_result(f"【本源不足·{route}劫难成】需修为/血气各 {_format_game_number(energy_cost)}，当前 {_format_game_number(int(doc.exp))}/{_format_game_number(blood)}；本次未扣资源。")
             return
         updated = doc.model_copy(deep=True)
         updated.exp -= energy_cost
@@ -33325,7 +33339,7 @@ class ZhutianPlugin(Star):
             if delta:
                 await self.db.add_items(updated.uid, delta)
         reward = "\n获得：" + "、".join(f"{name}×{qty}" for name, qty in delta.items()) if delta else ""
-        yield event.plain_result(f"【仙古极境·{route}渡尽】境界仍为第 {level} 境，仙道潜力 -{potential_cost}、修为/血气各 -{energy_cost:,}。{reward}")
+        yield event.plain_result(f"【仙古极境·{route}渡尽】境界仍为第 {level} 境，仙道潜力 -{potential_cost}、修为/血气各 -{_format_game_number(energy_cost)}。{reward}")
     async def _xiangu_route_charge(self, event: AstrMessageEvent, doc: PlayerDoc):
         """按固定原版阶段表结算独立仙古冲关；战斗效果层保留已声明的端口适配。"""
         from .core import extra_cultivation as extra_mod, wallet as wallet_mod, selfdao as selfdao_mod
@@ -33411,7 +33425,7 @@ class ZhutianPlugin(Star):
             energy_cost = int(math.ceil(energy_cost * 0.8))
         blood = wallet_mod.xueqi(doc)
         if int(doc.exp) < energy_cost or blood < energy_cost:
-            yield event.plain_result(f"【本源不足·{target_name}难成】需修为/血气各 {energy_cost:,}，当前 {int(doc.exp):,}/{blood:,}；本次未扣资源。")
+            yield event.plain_result(f"【本源不足·{target_name}难成】需修为/血气各 {_format_game_number(energy_cost)}，当前 {_format_game_number(int(doc.exp))}/{_format_game_number(blood)}；本次未扣资源。")
             return
 
         stats = self._stats(doc)
@@ -33495,7 +33509,7 @@ class ZhutianPlugin(Star):
             await self.db.save_player(updated.model_dump())
             if delta:
                 await self.db.add_items(updated.uid, delta)
-        text = f"【仙古今世法·{target_name}】冲关成功至第 {target_id} 境；修为/血气各 -{energy_cost:,}、仙道潜力 -{potential_cost}。\n" + "\n".join(trial.get("log") or [])
+        text = f"【仙古今世法·{target_name}】冲关成功至第 {target_id} 境；修为/血气各 -{_format_game_number(energy_cost)}、仙道潜力 -{potential_cost}。\n" + "\n".join(trial.get("log") or [])
         if delta:
             text += "\n获得：" + "、".join(f"{name}×{qty}" for name, qty in delta.items())
         if trial.get("adaptation"):
@@ -34950,11 +34964,11 @@ class ZhutianPlugin(Star):
                 sold = bool(item.get("soldTo"))
                 lines.append(
                     f"{item.get('id')}. {name}｜{item.get('desc') or '稀有商品'}｜"
-                    + ("已售罄" if sold else f"{int(item.get('price', 0) or 0):,} 源石｜购买："
+                    + ("已售罄" if sold else f"{_format_game_number(int(item.get('price', 0) or 0))} 源石｜购买："
                         f"{CMD_PE_XW_BUY if merchant_name == '白须仙翁' else CMD_PE_HEIM_BUY if merchant_name == '黑衣神秘人' else '#购买道人商品'} {item.get('id')}")
                 )
         elif merchant_name == "绝美仙子":
-            lines.extend([f"每签 {pe_mod.XIANGZI_COST:,} 灵石；问道、历练、寻缘三选一，本次相逢限求一次。",
+            lines.extend([f"每签 {_format_game_number(pe_mod.XIANGZI_COST)} 灵石；问道、历练、寻缘三选一，本次相逢限求一次。",
                           "发送 #求取 问道签 / 历练签 / 寻缘签。"])
         else:
             lines.append("本次未带来可购买的货物。")
@@ -35005,7 +35019,7 @@ class ZhutianPlugin(Star):
                         inventory = await self.db.get_inventory(uid)
                         price = max(0, int(stock.get("price", 0) or 0))
                         if int(inventory.get("源石", 0) or 0) < price:
-                            return f"购买需源石 {price:,}，当前有 {int(inventory.get('源石', 0) or 0):,}。"
+                            return f"购买需源石 {_format_game_number(price)}，当前有 {_format_game_number(int(inventory.get('源石', 0) or 0))}。"
                         if not await self.db.remove_item(uid, "源石", price):
                             return "源石数量已变化，请重新查看纳戒后购买。"
                         quantity = max(1, int(stock.get("quantity", 1) or 1))
@@ -35018,7 +35032,7 @@ class ZhutianPlugin(Star):
                         cal[rev_mod.EVENT_KEY] = events
                         await self.db.save_calamity(cal)
                         response = (f"【{merchant_name}·交易完成】获得「{item_name}」×{quantity}，"
-                                    f"消耗源石 {price:,}。")
+                                    f"消耗源石 {_format_game_number(price)}。")
         return response
 
     @filter.command("#白须仙翁", "查看限时现身的白须仙翁货单")
@@ -35298,7 +35312,7 @@ class ZhutianPlugin(Star):
             if resource_name == "源石":
                 available = int(doc.ext.get("yuanshi", 0) or 0)
                 if available < amount:
-                    return False, prefix + f"源石不足：需 {amount:,}，现有 {available:,}。"
+                    return False, prefix + f"源石不足：需 {_format_game_number(amount)}，现有 {_format_game_number(available)}。"
                 old_yuanshi = available
                 support_cost = (resource_name, amount)
             else:
@@ -35307,7 +35321,7 @@ class ZhutianPlugin(Star):
                     return False, prefix + f"纳戒中「{resource_name}」不足，需要 {amount}。"
                 support_cost = (resource_name, amount)
             options.update({"contribution": contribution,
-                            "resourceLabel": f"{amount:,}{resource_name}",
+                            "resourceLabel": f"{_format_game_number(amount)}{resource_name}",
                             "rarity": rarity})
         result = rev_mod.record_treasure_trial(ev, occurrence, doc.uid, trial, options, random.Random(f"{doc.uid}:xb:{trial}:{int(now)}"))
         if not result.get("ok"):
@@ -35896,7 +35910,7 @@ class ZhutianPlugin(Star):
                         issuer = PlayerDoc(**raw_issuer)
                         issuer.stones += escrow
                         refunds.append(issuer.model_dump())
-                        refund_notices.append(f"{label} 档案已失联，悬赏撤销，托管 {escrow:,} 灵石退还发布者。")
+                        refund_notices.append(f"{label} 档案已失联，悬赏撤销，托管 {_format_game_number(escrow)} 灵石退还发布者。")
                     else:
                         refund_notices.append(f"{label} 档案已失联，悬赏撤销；发布者也已失联，托管灵石解除。")
                     continue
@@ -35911,8 +35925,8 @@ class ZhutianPlugin(Star):
         if not rows:
             lines.append(f"暂无待讨伐玩家悬赏。发「{CMD_BG_POST} @玩家*灵石」设立悬赏。")
         for index, row in enumerate(rows, 1):
-            lines.append(f"{index}. {row['target_name']}｜悬赏 {int(row.get('reward', 0)):,} 灵石｜单号 {row['id']}")
-        lines.extend((f"发布：{CMD_BG_POST} @玩家*灵石（最低 {bt_mod.PLAYER_BOUNTY_MIN:,}，托管）",
+            lines.append(f"{index}. {row['target_name']}｜悬赏 {_format_game_number(int(row.get('reward', 0)))} 灵石｜单号 {row['id']}")
+        lines.extend((f"发布：{CMD_BG_POST} @玩家*灵石（最低 {_format_game_number(bt_mod.PLAYER_BOUNTY_MIN)}，托管）",
                       f"讨伐：{CMD_BG_HUNT} 序号"))
         lines.extend(refund_notices)
         yield event.plain_result("\n".join(lines))
@@ -35928,7 +35942,7 @@ class ZhutianPlugin(Star):
             return
         target_uid = self._at_target(event)
         if not target_uid:
-            yield event.plain_result(f"格式：{CMD_BG_POST} @玩家*灵石（最低 {bt_mod.PLAYER_BOUNTY_MIN:,}）")
+            yield event.plain_result(f"格式：{CMD_BG_POST} @玩家*灵石（最低 {_format_game_number(bt_mod.PLAYER_BOUNTY_MIN)}）")
             return
         match = re.search(r"[*xX×]\s*([\d,]+)\s*$", self._msg_of(event))
         if not match:
@@ -35959,7 +35973,7 @@ class ZhutianPlugin(Star):
             async with self.db.transaction():
                 await self.db.save_player(doc.model_dump())
                 await self.db.save_calamity(state)
-        yield event.plain_result(f"悬赏已发布并托管：目标 {rows[-1]['target_name']}，赏金 {reward:,} 灵石。\n"
+        yield event.plain_result(f"悬赏已发布并托管：目标 {rows[-1]['target_name']}，赏金 {_format_game_number(reward)} 灵石。\n"
                                  f"讨伐后获胜者领取；若猎手战败，托管灵石返还给你。")
 
     @filter.command(CMD_BG_HUNT, "讨伐目标 序号（侠客）")
@@ -36006,7 +36020,7 @@ class ZhutianPlugin(Star):
                         await self.db.save_player(refund_doc)
                     await self.db.save_calamity(state)
             yield event.plain_result(
-                f"悬赏目标档案已不存在，悬赏已撤销并退还发布者 {escrow:,} 灵石。" if refund_doc
+                f"悬赏目标档案已不存在，悬赏已撤销并退还发布者 {_format_game_number(escrow)} 灵石。" if refund_doc
                 else "悬赏目标档案已不存在，悬赏已撤销；发布者也已失联，托管灵石解除。")
             return
         issuer_uid = str(bounty.get("issuer_uid") or "")
@@ -36068,9 +36082,9 @@ class ZhutianPlugin(Star):
                     if winner != 0 and refund_doc:
                         await self.db.save_player(refund_doc)
                     await self.db.save_calamity(state)
-        label = (f"猎手胜出，领取托管赏金 {reward:,} 灵石；目标损失 100 万灵石、魔道值 -50、气血归零。"
+        label = (f"猎手胜出，领取托管赏金 {_format_game_number(reward)} 灵石；目标损失 100 万灵石、魔道值 -50、气血归零。"
                  if winner == 0 else
-                 (f"猎手败北，本次悬赏撤下并向发布者返还 {reward:,} 灵石；未向失败猎手发放赏金。"
+                 (f"猎手败北，本次悬赏撤下并向发布者返还 {_format_game_number(reward)} 灵石；未向失败猎手发放赏金。"
                   if refund_doc else "猎手败北；发布者档案已不存在，托管赏金已从悬赏账本解除。"))
         yield event.plain_result("\n".join(log[-12:]) + "\n" + label)
 
@@ -36119,7 +36133,7 @@ class ZhutianPlugin(Star):
         rows = sorted(ledger.values(), key=lambda r: (-int(r.get("gold", 0) or 0), -int(r.get("kills", 0) or 0)))
         lines = ["--- 赏金榜 ---"]
         for i, r in enumerate(rows[:10], 1):
-            lines.append(f"{i}. {r.get('name')}｜刺杀 {int(r.get('kills', 0) or 0)} 次｜累计赏金 {int(r.get('gold', 0) or 0):,}")
+            lines.append(f"{i}. {r.get('name')}｜刺杀 {int(r.get('kills', 0) or 0)} 次｜累计赏金 {_format_game_number(int(r.get('gold', 0) or 0))}")
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_BG_RANK_CLEAR, "清空赏金榜（管理员）")
@@ -37272,7 +37286,7 @@ class ZhutianPlugin(Star):
                      f"效果：{authority.get((getattr(doc, 'ext', {}) or {}).get('dt', {}).get('authority'), '无')}",
                      f"终极功法：{(getattr(doc, 'ext', {}) or {}).get('dt', {}).get('technique') or '未推演'}",
                      f"大道界：{(getattr(doc, 'ext', {}) or {}).get('dt', {}).get('dao_world') or '未开辟'}",
-                     f"属性：固定三维各 +{dt_mod.FLAT_ALL:,}（最终加算），套装层加法 +{dt_mod.RATIO_ALL:g}；完整度不缩放，暴击 0",
+                     f"属性：固定三维各 +{_format_game_number(dt_mod.FLAT_ALL)}（最终加算），套装层加法 +{dt_mod.RATIO_ALL:g}；完整度不缩放，暴击 0",
                      f"状态：{'已装备' if equipped else '未装备'}｜器名需用 #大道至宝改名 设置。"]
             async for r in self._smart(event, "\n".join(lines), title):
                 yield r
@@ -38374,7 +38388,7 @@ class ZhutianPlugin(Star):
                     w, lot_kind, name, str(doc.uid), rng, now)
                 if countered:
                     result = (result[0], result[1] +
-                              f"\n【天骄仇恨介入】「{name}」反价至 {price:,} "
+                              f"\n【天骄仇恨介入】「{name}」反价至 {_format_game_number(price)} "
                               f"{xg_mod.currency_of(lot_kind)}！", result[2])
         xg_mod.set_world(state, w)
         await self.db.save_calamity(state)
@@ -38848,7 +38862,7 @@ class ZhutianPlugin(Star):
                     f"（周键 {tb_mod.week_key(t)}，周一 0 点北京时间重置）\n"
                     f"持有「{tb_mod.TOKEN}」：{tokens}\n"
                     f"不吃 24h 讨伐 CD；结算：{CMD_TB_SETTLE}*N（N ≤ {tb_mod.BATCH_LIMIT}，# 可省）\n"
-                    f"每轮 {tb_mod.MOJUN_STONES:,} 灵石 + 5 组随机奖励，扣 1 令牌。"):
+                    f"每轮 {_format_game_number(tb_mod.MOJUN_STONES)} 灵石 + 5 组随机奖励，扣 1 令牌。"):
             yield r
 
     @filter.command(CMD_TB_ENABLE, "管理员开启团本系统")
@@ -39163,8 +39177,8 @@ class ZhutianPlugin(Star):
         result.log.extend(proficiency_lines)
         lines = [
             f"--- 迎战帝尊 · 队伍 {code} ---",
-            f"全队 {len(fighters)} 人｜均攻 {avg:,}｜{result.rounds} 回合",
-            f"帝尊气血：{result.boss_hp:,} / {boss.hp_max:,}",
+            f"全队 {len(fighters)} 人｜均攻 {_format_game_number(avg)}｜{result.rounds} 回合",
+            f"帝尊气血：{_format_game_number(result.boss_hp)} / {_format_game_number(boss.hp_max)}",
             f"阶段：{'、'.join(result.phases) or '无'}｜存活 {len(result.survivors)}/{len(fighters)} 人",
             "",
         ]
@@ -40074,7 +40088,7 @@ class ZhutianPlugin(Star):
             f"{doc.name or '修士'}{body}",
             "",
             f"秘境背包物品：{bag['item_count']} 件｜道种：{bag['seed_count']} 枚｜"
-            f"源石：{bag['source_stone']:,}",
+            f"源石：{_format_game_number(bag['source_stone'])}",
             f"撤离准备时间：{_dur} 秒",
             "",
             f"等待结束后再次发送 {cmd} 或 #确认撤离。",
@@ -40164,15 +40178,15 @@ class ZhutianPlugin(Star):
             f"- 获得道种：{bag['seed_count']} 枚"
             + (f"（{'、'.join(str(s) for s in seed_names[:5])}{'等' if len(seed_names) > 5 else ''}）"
                if seed_names else ""),
-            f"- 源石：+{bag['source_stone']:,}",
+            f"- 源石：+{_format_game_number(bag['source_stone'])}",
         ]
         if conv["lingshi"] > 0:
-            lines.append(f"- 灵石：+{conv['lingshi']:,}")
+            lines.append(f"- 灵石：+{_format_game_number(conv['lingshi'])}")
         if conv["refined"] > 0:
             lines.append(f"- 残兵熔炼：庚金玄土 ×{conv['refined']}")
-        lines.append(f"- 修为：+{bag['xiuwei']:,}｜血气：+{bag['xueqi']:,}")
+        lines.append(f"- 修为：+{_format_game_number(bag['xiuwei'])}｜血气：+{_format_game_number(bag['xueqi'])}")
         if bag["potential"] > 0:
-            lines.append(f"- 仙道潜力：+{bag['potential']:,}")
+            lines.append(f"- 仙道潜力：+{_format_game_number(bag['potential'])}")
         lines += [
             f"- 道韵领悟：{summary.get('daoyun', 0)} 点",
             f"- 击杀：{summary.get('kill_delta', 0)}｜凶名变化：{summary.get('infamy_delta', 0):+.0f}",
@@ -41977,7 +41991,7 @@ class ZhutianPlugin(Star):
             return
         doc.ext["sellall_pending"] = sellable
         await self._pe_save(doc, {})
-        head = (f"【一键出售确认】物品 {sum(sellable.values())} 件｜预估总价 {total:,} 灵石。\n"
+        head = (f"【一键出售确认】物品 {sum(sellable.values())} 件｜预估总价 {_format_game_number(total)} 灵石。\n"
                 + "> 会出售清单内全部物品。\n" + list_text)
         yield event.plain_result(head)
         # W33：原版 UserSellAll L1619 确认按钮

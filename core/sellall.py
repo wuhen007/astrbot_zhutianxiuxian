@@ -14,6 +14,10 @@ rng 约定：无随机。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -69,7 +73,7 @@ def jyh_choose(doc: Any, choice: int, consume_token: Callable[[str, int], bool])
         stones = JYH_STONES
         delta[JYH_PILL] = 3
         doc.stones = int(getattr(doc, "stones", 0) or 0) + stones
-        text = (f"你选了**修炼资源**——灵石 {stones:,} 与剑云海圣药 ×3 归入纳戒，"
+        text = (f"你选了**修炼资源**——灵石 {_format_game_number(stones)} 与剑云海圣药 ×3 归入纳戒，"
                 "剑海之水滋养道基。")
         return True, text, delta, stones
     if choice == 2:
@@ -127,7 +131,7 @@ def preview(doc: Any, inv: Mapping[str, int],
         if sub > MAX_SQLITE_STONES - max(0, int(getattr(doc, "stones", 0) or 0)) - total:
             continue
         total += sub
-        rows.append(f"· {name} × {qty} = {sub:,} 灵石")
+        rows.append(f"· {name} × {qty} = {_format_game_number(sub)} 灵石")
     text = "\n".join(rows[:12]) or "（无可售物品）"
     if len(rows) > 12:
         text += f"\n... 等 {len(rows)} 类"
@@ -164,4 +168,4 @@ def execute(doc: Any, inv: Mapping[str, int], sellable: Mapping[str, int],
         delta[name] = -qty
         n += qty
     doc.stones = int(getattr(doc, "stones", 0) or 0) + total
-    return (f"【一键出售】共售出 {n} 件，灵石 +{total:,}（当前 {int(doc.stones):,}）。"), total, delta
+    return (f"【一键出售】共售出 {n} 件，灵石 +{_format_game_number(total)}（当前 {_format_game_number(int(doc.stones))}）。"), total, delta

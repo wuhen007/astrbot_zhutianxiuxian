@@ -20,6 +20,10 @@ shortcut：原版靠 0.01% 掉落的【奇怪的数据】开启（该入口本�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Mapping
@@ -233,7 +237,7 @@ def activate(doc: Any, now: float | None = None) -> tuple[bool, str]:
     if int(getattr(doc, "realm_index", 0) or 0) < ACTIVATE_REALM:
         return False, f"【记忆命途·境界不足】开启记忆命途需第 {ACTIVATE_REALM + 1} 境以上。"
     if int(doc.stones) < ACTIVATE_COST:
-        return False, f"【记忆命途·灵石不足】开启需 {ACTIVATE_COST:,} 灵石（当前 {int(doc.stones):,}）。"
+        return False, f"【记忆命途·灵石不足】开启需 {_format_game_number(ACTIVATE_COST)} 灵石（当前 {_format_game_number(int(doc.stones))}）。"
     from . import linggen
     doc.stones -= ACTIVATE_COST
     snap = linggen.snapshot(root_of(1))
@@ -364,7 +368,7 @@ def status_text(doc: Any) -> str:
     stage = stage_of(doc)
     if stage <= 0:
         return (f"【记忆命途】尚未开启。\n"
-                f"#开启记忆命途（第 {ACTIVATE_REALM + 1} 境 / {ACTIVATE_COST:,} 灵石）")
+                f"#开启记忆命途（第 {ACTIVATE_REALM + 1} 境 / {_format_game_number(ACTIVATE_COST)} 灵石）")
     st = state_of(doc)
     eff = effects(doc)
     rows = [f"{name}·{TIER_NAMES[int(t)]}" for name, t in st["factors"].items()]

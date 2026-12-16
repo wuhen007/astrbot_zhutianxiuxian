@@ -25,6 +25,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import math
@@ -389,15 +393,15 @@ def attempt_xiangu(doc: PlayerDoc, inv: Mapping[str, int], now: float,
     spirit = yuanshen.ensure(doc)
     spirit_cur = int(spirit.get("cur", 0) or 0)
     if potential < costs["potential"]:
-        return False, f"仙道潜力不足：需 {costs['potential']:,} 点（现有 {potential:,}）。", {}
+        return False, f"仙道潜力不足：需 {_format_game_number(costs['potential'])} 点（现有 {_format_game_number(potential)}）。", {}
     if int(doc.exp) < costs["exp"] or blood < costs["xueqi"]:
-        return False, (f"悟道需修为与血气各 {costs['exp']:,}（当前 "
-                       f"{int(doc.exp):,} / {blood:,}）。"), {}
+        return False, (f"悟道需修为与血气各 {_format_game_number(costs['exp'])}（当前 "
+                       f"{_format_game_number(int(doc.exp))} / {_format_game_number(blood)}）。"), {}
     if life_now <= costs["shouyuan"]:
-        return False, (f"参悟一次需燃烧 {costs['shouyuan']:,} 年寿元（现有 {life_now:,}）——"
+        return False, (f"参悟一次需燃烧 {_format_game_number(costs['shouyuan'])} 年寿元（现有 {_format_game_number(life_now)}）——"
                        "寿元将尽，先服寿命丹。"), {}
     if spirit_cur < costs["spirit"]:
-        return False, f"悟道需元神 {costs['spirit']:,}（当前 {spirit_cur:,}）。", {}
+        return False, f"悟道需元神 {_format_game_number(costs['spirit'])}（当前 {_format_game_number(spirit_cur)}）。", {}
 
     main_state = state_of(doc)  # 古茶准备状态共用，路线进度各自独立。
     use_tea = bool(main_state.get("tea"))
@@ -436,8 +440,8 @@ def attempt_xiangu(doc: PlayerDoc, inv: Mapping[str, int], now: float,
         return True, (f"【悟道·{node['name']}·失败】识海震荡，道则方聚又散。\n"
                      f"成功率：{chance:.0%}｜资源损失：{loss_pct:.1f}%"
                      f"{'（古茶护道，损失减半）' if use_tea else ''}\n"
-                     f"潜力 -{spent['potential']:,}｜修为 -{spent['exp']:,}｜血气 -{spent['xueqi']:,}\n"
-                     f"寿元 -{spent['shouyuan']:,} 年｜元神 -{spent['spirit']:,}（道途进度不变）"), delta
+                     f"潜力 -{_format_game_number(spent['potential'])}｜修为 -{_format_game_number(spent['exp'])}｜血气 -{_format_game_number(spent['xueqi'])}\n"
+                     f"寿元 -{_format_game_number(spent['shouyuan'])} 年｜元神 -{_format_game_number(spent['spirit'])}（道途进度不变）"), delta
 
     try:
         from .mingge import signed_bonus
@@ -467,8 +471,8 @@ def attempt_xiangu(doc: PlayerDoc, inv: Mapping[str, int], now: float,
     return True, (f"【悟道 · {node['name']}】{'顿悟！道则如江河灌顶' if epiphany else '静参道则，有所精进'}"
                   f"（成功率 {chance:.0%}）\n道则进度 {path['exp'][node['key']]}/{node['exp']}"
                   f"｜收益 +{gain}{'（双倍）' if epiphany else ''}{done}\n"
-                  f"潜力 -{spent['potential']:,}｜修为血气各 -{spent['exp']:,}｜"
-                  f"寿元 -{spent['shouyuan']:,} 年｜元神 -{spent['spirit']:,}"), delta
+                  f"潜力 -{_format_game_number(spent['potential'])}｜修为血气各 -{_format_game_number(spent['exp'])}｜"
+                  f"寿元 -{_format_game_number(spent['shouyuan'])} 年｜元神 -{_format_game_number(spent['spirit'])}"), delta
 
 
 def attempt(doc: PlayerDoc, inv: Mapping[str, int], now: float | None = None,
@@ -516,12 +520,12 @@ def attempt(doc: PlayerDoc, inv: Mapping[str, int], now: float | None = None,
     if pot < c["potential"]:
         return False, f"仙道潜力不足：需 {c['potential']} 点（现有 {pot}）。", {}
     if int(getattr(doc, "exp", 0) or 0) < c["exp"] or xueqi < c["xueqi"]:
-        return False, (f"悟道需修为与血气各 {c['exp']:,}（当前 "
-                       f"{int(getattr(doc, 'exp', 0) or 0):,} / {xueqi:,}）。"), {}
+        return False, (f"悟道需修为与血气各 {_format_game_number(c['exp'])}（当前 "
+                       f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(xueqi)}）。"), {}
     if int(getattr(doc, "stones", 0) or 0) < c["stones"]:
-        return False, f"悟道需灵石 {c['stones']:,}（现有 {int(getattr(doc, 'stones', 0) or 0):,}）。", {}
+        return False, f"悟道需灵石 {_format_game_number(c['stones'])}（现有 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}）。", {}
     if shouyuan <= c["shouyuan"]:
-        return False, (f"参悟一次需燃烧 {c['shouyuan']:,} 年寿元（现有 {shouyuan:,}）——"
+        return False, (f"参悟一次需燃烧 {_format_game_number(c['shouyuan'])} 年寿元（现有 {_format_game_number(shouyuan)}）——"
                        "寿元将尽，先服寿命丹。"), {}
 
     # 古茶 buff：本次结算消耗
@@ -582,8 +586,8 @@ def attempt(doc: PlayerDoc, inv: Mapping[str, int], now: float | None = None,
         doc.stones += refund_stones
         save(doc, st)
         return True, (f"【悟道 · {node['name']}】神游太虚，道则晦暗——参悟失败。\n"
-                      f"成功率 {chance:.0%}｜损失 {frac:.0%}：修为 -{c['exp'] - refund_exp:,}、"
-                      f"灵石 -{c['stones'] - refund_stones:,}（潜力与寿元不退）"
+                      f"成功率 {chance:.0%}｜损失 {frac:.0%}：修为 -{_format_game_number(c['exp'] - refund_exp)}、"
+                      f"灵石 -{_format_game_number(c['stones'] - refund_stones)}（潜力与寿元不退）"
                       + ("｜古茶护道，损失减半" if use_tea else "")), delta
 
     try:
@@ -615,7 +619,7 @@ def attempt(doc: PlayerDoc, inv: Mapping[str, int], now: float | None = None,
     return True, (f"【悟道 · {node['name']}】{head}（成功率 {chance:.0%}）\n"
                   f"道则进度 {_node_exp(st, node['name'])}/{node['exp']}"
                   f"｜收益 +{gain}{'（双倍）' if epiphany else ''}"
-                  f"｜潜力 -{c['potential']}、寿元 -{c['shouyuan']:,} 年{done_msg}"), delta
+                  f"｜潜力 -{c['potential']}、寿元 -{_format_game_number(c['shouyuan'])} 年{done_msg}"), delta
 
 
 def tea(doc: Any, inv: Mapping[str, int]) -> tuple[bool, str, dict[str, int]]:
@@ -642,7 +646,7 @@ def panel(doc: Any) -> str:
     node = current_node(st)
     shouyuan = int(float((getattr(doc, "ext", {}) or {}).get("shouyuan", 0) or 0))
     lines = ["--- 我的道途 ---",
-             f"真实寿元：{shouyuan:,} 年（悟道会燃烧寿元，量入为出）"]
+             f"真实寿元：{_format_game_number(shouyuan)} 年（悟道会燃烧寿元，量入为出）"]
     if node is None:
         lines.append("八重己道尽皆圆满——红尘仙道已至尽头。")
     else:
@@ -651,8 +655,8 @@ def panel(doc: Any) -> str:
         cur = _node_exp(st, node["name"])
         lines.append(f"当前节点：【{node['name']}】{stage_of(cur, node['exp'])}"
                      f"｜道则 {cur}/{node['exp']}")
-        lines.append(f"单次消耗：潜力 {c['potential']}｜修为血气各 {c['exp']:,}"
-                     f"｜灵石 {c['stones']:,}｜寿元 {c['shouyuan']:,} 年")
+        lines.append(f"单次消耗：潜力 {c['potential']}｜修为血气各 {_format_game_number(c['exp'])}"
+                     f"｜灵石 {_format_game_number(c['stones'])}｜寿元 {_format_game_number(c['shouyuan'])} 年")
         lines.append(f"今日已悟 {st.get('count', 0)}/{DAILY_LIMIT} 次"
                      f"｜古茶：{'已酝酿' if st.get('tea') else '未服'}")
     done = list(st.get("completed") or [])

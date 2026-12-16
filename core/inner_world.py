@@ -18,6 +18,10 @@ shortcut：元神（凝练/法门/神游/精神宇宙）见 B2b；原版内景�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -76,8 +80,8 @@ def upgrade_cost(st: Mapping[str, Any]) -> int:
 
 def open_text() -> str:
     return (f"【内景地·未开】\n"
-            f"以神识在识海开辟一方天地：{OPEN_COST:,} 灵石。\n"
-            f"容量 = 等级 × {CAPACITY_PER_LEVEL} 格；升级消耗「等级 × {UPGRADE_BASE:,} 灵石」。\n"
+            f"以神识在识海开辟一方天地：{_format_game_number(OPEN_COST)} 灵石。\n"
+            f"容量 = 等级 × {CAPACITY_PER_LEVEL} 格；升级消耗「等级 × {_format_game_number(UPGRADE_BASE)} 灵石」。\n"
             f"占格：装备 ×2、仙宠 ×3、丹药/草药/食材/仙宠口粮 ×0.5，其余 ×1。")
 
 
@@ -85,7 +89,7 @@ def open_world(doc: Any) -> tuple[bool, str]:
     if state_of(doc) is not None:
         return False, "内景地已开辟。"
     if int(doc.stones) < OPEN_COST:
-        return False, f"开辟内景地需 {OPEN_COST:,} 灵石（当前 {int(doc.stones):,}）。"
+        return False, f"开辟内景地需 {_format_game_number(OPEN_COST)} 灵石（当前 {_format_game_number(int(doc.stones))}）。"
     doc.stones -= OPEN_COST
     set_state(doc, {"level": 1, "items": {}})
     return True, (f"识海轰鸣，一方内景地自虚无中展开——容量 {CAPACITY_PER_LEVEL} 格。\n"
@@ -100,7 +104,7 @@ def upgrade(doc: Any) -> tuple[bool, str]:
         return False, f"内景地已至 {LEVEL_CAP} 级上限。"
     cost = upgrade_cost(st)
     if int(doc.stones) < cost:
-        return False, f"【内景地·灵石不足】升级需 {cost:,} 灵石（当前 {int(doc.stones):,}）。"
+        return False, f"【内景地·灵石不足】升级需 {_format_game_number(cost)} 灵石（当前 {_format_game_number(int(doc.stones))}）。"
     doc.stones -= cost
     st["level"] = int(st["level"]) + 1
     set_state(doc, st)
@@ -207,7 +211,7 @@ def panel(doc: Any, cls_of) -> str:
             lines.append(f"{i}. {name} ×{qty}（{weight_of(cls_of(name)):g} 格/件）")
         if len(st["items"]) > 20:
             lines.append(f"……另有 {len(st['items']) - 20} 种。")
-    lines.append(f"升级：{upgrade_cost(st):,} 灵石 → {capacity(st) + CAPACITY_PER_LEVEL} 格")
+    lines.append(f"升级：{_format_game_number(upgrade_cost(st))} 灵石 → {capacity(st) + CAPACITY_PER_LEVEL} 格")
     lines.append("#存入内景地 物品 [数量]｜#取出内景地 物品 [数量]｜#一键存入内景地｜#一键取出内景地 [类别]")
     return "\n".join(lines)
 

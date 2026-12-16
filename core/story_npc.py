@@ -16,6 +16,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import copy
@@ -803,7 +807,7 @@ def engrave_check(s: dict, name: str, now: float, stones: int) -> tuple[bool, st
     if int(c.get("engrave_count", 0)) >= limit:
         return False, f"黑皇今日已刻 {limit} 阵，累得直吐舌头。明日再来。", None
     if stones < int(f["cost"]):
-        return False, f"刻「{name}」需 {int(f['cost']):,} 灵石（当前 {stones:,}）。", None
+        return False, f"刻「{name}」需 {_format_game_number(int(f['cost']))} 灵石（当前 {_format_game_number(stones)}）。", None
     return True, "", f
 
 
@@ -913,7 +917,7 @@ def formations_text(s: dict, stones: int) -> str:
         else:
             mark = f"🔒{f['favor']}"
         mats = "、".join(f"{k}×{v}" for k, v in (f.get("mats") or {}).items())
-        lines.append(f"{mark} {f['name']}｜{int(f['cost']):,} 灵石"
+        lines.append(f"{mark} {f['name']}｜{_format_game_number(int(f['cost']))} 灵石"
                      + (f"＋{mats}" if mats else ""))
         lines.append(f"    {f['desc']}")
     cur = arrays_text(s)

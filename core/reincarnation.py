@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 import uuid
 from collections.abc import Mapping
@@ -288,7 +292,7 @@ def list_text(world: Mapping | None, plane: str | None = None, now: float | None
         pos = f"（{coords.get('x')},{coords.get('y')}）" if coords else ""
         left = max(0, int(float(d.get("exp") or 0) - (now or time.time()))) // 3600
         lines.append(f"{i}. {d.get('name')}｜{d.get('plane')}{pos}｜"
-                     f"灵石 {int(d.get('stones', 0)):,}｜剩 {left} 小时｜编号 {d.get('id')}")
+                     f"灵石 {_format_game_number(int(d.get('stones', 0)))}｜剩 {left} 小时｜编号 {d.get('id')}")
     lines.append("查看详情：#查询纳戒 编号｜捡取：#捡取纳戒 编号")
     return "\n".join(lines)
 
@@ -352,7 +356,7 @@ def detail_text(row: Mapping, now: float) -> str:
     left = max(0, int(float(row.get("exp") or 0) - now)) // 3600
     lines = [f"【遗落纳戒·{row.get('name')}】",
              f"位面：{row.get('plane')}{pos}｜剩 {left} 小时｜编号 {row.get('id')}",
-             f"灵石：{int(row.get('stones', 0)):,}｜源石：{int(row.get('source_stones', 0)):,}"]
+             f"灵石：{_format_game_number(int(row.get('stones', 0)))}｜源石：{_format_game_number(int(row.get('source_stones', 0)))}"]
     items = row.get("items") or {}
     lines.append("遗物：" + ("、".join(f"{k}×{v}" for k, v in items.items()) or "无"))
     return "\n".join(lines)
@@ -374,8 +378,8 @@ def claim(world: dict, row: Mapping, now: float,
     st["drops"] = [drop for drop in st.get("drops", [])
                    if str(drop.get("id")) != str(row.get("id"))]
     put(world, st)
-    message = (f"你拾起「{current.get('name')}」的遗落纳戒：灵石 {int(current.get('stones', 0)):,}，"
-               f"源石 {int(current.get('source_stones', 0)):,}，"
+    message = (f"你拾起「{current.get('name')}」的遗落纳戒：灵石 {_format_game_number(int(current.get('stones', 0)))}，"
+               f"源石 {_format_game_number(int(current.get('source_stones', 0)))}，"
                f"遗物 {'、'.join(f'{name}×{qty}' for name, qty in (current.get('items') or {}).items()) or '无'}。")
     contents = dict(current.get("items") or {})
     if int(current.get("source_stones", 0) or 0) > 0:

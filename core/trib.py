@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any
@@ -327,13 +331,13 @@ def trib_check(doc: PlayerDoc, table: list[dict], stats: Any, hp_cur: float, hp_
             return f"元神尚未恢复，强行渡劫恐有魂飞魄散之险！还需 {left / 60:.0f} 分钟。"
         spirit = _spirit_current(doc)
         if spirit < 500_000:
-            return f"元神强度不足（需至少 500,000，当前 {spirit:,}）。"
+            return f"元神强度不足（需至少 500,000，当前 {_format_game_number(spirit)}）。"
         return None
     if hp_cur < hp_max * MIN_SPIRIT_RATIO:
         return "血量亏损，强行渡劫恐有性命之忧（需 90% 满血）。"
     need = int(table[min(TRIB_REALM, len(table) - 1)].get("exp", 0) or 0) if table else 0
     if doc.exp < need:
-        return f"修为不足，再积累 {need - doc.exp:,} 修为后方可渡劫。"
+        return f"修为不足，再积累 {_format_game_number(need - doc.exp)} 修为后方可渡劫。"
     # Dao-wound protection is an additional port-specific gate; surface it before the new spirit gate.
     try:
         from . import zhengdao as _dz
@@ -345,7 +349,7 @@ def trib_check(doc: PlayerDoc, table: list[dict], stats: Any, hp_cur: float, hp_
         pass
     spirit = _spirit_current(doc)
     if spirit < 500_000:
-        return f"元神强度不足（需至少 500,000，当前 {spirit:,}）。"
+        return f"元神强度不足（需至少 500,000，当前 {_format_game_number(spirit)}）。"
     return None
 def root_bonus_of(doc: PlayerDoc) -> float:
     linggen_type = str((doc.ext.get("linggen") or {}).get("type") or "")
@@ -399,7 +403,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
         hp_after = current_hp - damage
         # The fixed original always disarms the wave for Physique_id == 43.
         return {"wave": wave, "success": True, "hp": max(1, hp_after),
-                "damage": damage, "description": f"肉身打散雷劫，承受气血损失 {damage:,}。",
+                "damage": damage, "description": f"肉身打散雷劫，承受气血损失 {_format_game_number(damage)}。",
                 "bonus": 100_000 * wave if wave >= tribulation_rounds(doc) else 0}
 
     x = thunder_resist(doc, stats)
@@ -432,7 +436,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
         hp_after = max(1, current_hp - damage)
         bonus = 500_000 * wave if wave >= tribulation_rounds(doc) else 0
         return {"wave": wave, "success": True, "hp": hp_after, "damage": damage,
-                "herbs_used": herbs_used, "description": f"天劫被肉身炼化，损失 {damage:,} 点气血。",
+                "herbs_used": herbs_used, "description": f"天劫被肉身炼化，损失 {_format_game_number(damage)} 点气血。",
                 "bonus": bonus}
     chip = 0
     after_chip = current_hp
@@ -453,7 +457,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
                        max(0, max_hp - current))
             current += heal
             zhe["remaining"] = max(0, int(zhe["remaining"]) - 1)
-            effect_messages.append(f"者字秘减伤并恢复 {heal:,} 气血")
+            effect_messages.append(f"者字秘减伤并恢复 {_format_game_number(heal)} 气血")
 
         willow = effects.get("柳神法") or effects.get("如月长存")
         if isinstance(willow, dict):
@@ -473,7 +477,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
             thunder["current_resist"] = min(0.9, float(thunder.get("current_resist", 0) or 0)
                                             + float(thunder.get("resist_gain", 0.1) or 0.1))
             thunder["remaining"] = max(0, int(thunder.get("remaining", 0) or 0) - 1)
-            effect_messages.append(f"雷帝宝术转化伤害并恢复 {heal:,} 气血")
+            effect_messages.append(f"雷帝宝术转化伤害并恢复 {_format_game_number(heal)} 气血")
 
         phoenix = effects.get("真凰宝术")
         if isinstance(phoenix, dict) and phoenix.get("immune") and damage >= current:
@@ -488,7 +492,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
                        max(0, max_hp - current))
             current += heal
             immortal["remaining"] = max(0, int(immortal["remaining"]) - 1)
-            effect_messages.append(f"不灭经减伤并恢复 {heal:,} 气血")
+            effect_messages.append(f"不灭经减伤并恢复 {_format_game_number(heal)} 气血")
 
         wan = effects.get("万化圣诀")
         if isinstance(wan, dict) and wan.get("immune") and damage >= current:
@@ -516,7 +520,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
                 hp_after += heal
                 willow["regen_rounds"] = regen - 1
                 if heal:
-                    effect_messages.append(f"柳神/月华持续恢复 {heal:,}")
+                    effect_messages.append(f"柳神/月华持续恢复 {_format_game_number(heal)}")
         survived = hp_after > 1
         bonus = ((500_000 if physique > 43 else 100_000) * wave
                  if survived and wave >= tribulation_rounds(doc) else 0)
@@ -524,7 +528,7 @@ def roll_body_wave(doc: PlayerDoc, stats: Any, rng: random.Random, wave: int,
         effect_text = (" " + "、".join(effect_messages) + "。" if effect_messages else "")
         return {"wave": wave, "success": survived, "hp": hp_after,
                 "damage": chip + int(max(0.0, damage)), "herbs_used": herbs_used,
-                "description": f"第 {wave} 道雷劫落下，雷抗 {x:.2f}，承伤 {chip + int(max(0.0, damage)):,}。{herb_text}{effect_text}",
+                "description": f"第 {wave} 道雷劫落下，雷抗 {x:.2f}，承伤 {_format_game_number(chip + int(max(0.0, damage)))}。{herb_text}{effect_text}",
                 "bonus": bonus}
     return {"wave": wave, "success": False, "hp": 0, "damage": chip + after_chip,
             "description": f"第 {wave} 道雷劫未能抵挡，雷抗 {x:.2f}，气血崩散。"}
@@ -543,8 +547,8 @@ def finish_body_wave(doc: PlayerDoc, result: dict[str, Any], selected_skill: str
                 current[key] = max(0, int(current.get(key, 0) or 0)) + bonus
             doc.ext["tribulation_bonus"] = current
             doc.ext["hp"] = int(doc.ext["hp"]) + bonus
-            return "success", (f"{result['description']}\n肉身劫圆满，攻击、防御、生命上限各 +{bonus:,}。")
-        return "continue", result["description"] + f"剩余气血 {int(result['hp']):,}。"
+            return "success", (f"{result['description']}\n肉身劫圆满，攻击、防御、生命上限各 +{_format_game_number(bonus)}。")
+        return "continue", result["description"] + f"剩余气血 {_format_game_number(int(result['hp']))}。"
 
     choices = available_revival_skills(doc)
     if choices:
@@ -561,7 +565,7 @@ def finish_body_wave(doc: PlayerDoc, result: dict[str, Any], selected_skill: str
     doc.ext["hp"] = 1
     lost = int(doc.exp) - int(doc.exp * 0.5)
     doc.exp = int(doc.exp * 0.5)
-    return "failed", (result["description"] + f"\n渡劫失败，修为 -{lost:,}，气血归一。")
+    return "failed", (result["description"] + f"\n渡劫失败，修为 -{_format_game_number(lost)}，气血归一。")
 
 
 def run_spirit_tribulation(doc: PlayerDoc, rng: random.Random) -> tuple[bool, str]:
@@ -581,7 +585,7 @@ def run_spirit_tribulation(doc: PlayerDoc, rng: random.Random) -> tuple[bool, st
             # failed-roll cooldown or damaging spirit/virtual conversion.
             doc.ext["power"] = 1
             yuanshen.save(doc, {**st, "cur": spirit, "max": spirit_max})
-            return False, f"元神第 {turn} 转枯竭（需 {cost:,}）；肉身劫已过，补足元神后可重渡。"
+            return False, f"元神第 {turn} 转枯竭（需 {_format_game_number(cost)}）；肉身劫已过，补足元神后可重渡。"
         strength = max(0.05, factor + rng.uniform(-0.15, 0.15))
         difficulty = 0.1 * (1.3 ** turn)
         if strength <= difficulty:
@@ -595,7 +599,7 @@ def run_spirit_tribulation(doc: PlayerDoc, rng: random.Random) -> tuple[bool, st
             doc.ext["power"] = 1
             yuanshen.save(doc, {**st, "cur": spirit, "max": spirit_max})
             return False, (f"元神化真第 {turn} 转失败，虚实转化率 -{damage:.1%}，"
-                           f"元神受损 {spirit_damage:,.0f}；30 分钟后可重渡。")
+                           f"元神受损 {_format_game_number(spirit_damage, precision=0)}；30 分钟后可重渡。")
         spirit -= cost
         spirit_max += int(cost * 0.1)
         virtual += 0.125
@@ -607,7 +611,7 @@ def run_spirit_tribulation(doc: PlayerDoc, rng: random.Random) -> tuple[bool, st
     doc.ext["power"] = 2
     doc.ext["真实掌握度"] = 1.0
     doc.ext.pop("spirit_fail_ts", None)
-    return True, f"元神化真完成！九转虚实圆满，元神 {spirit:,}/{spirit_max:,}，虚实转化率 {virtual:.1%}。"
+    return True, f"元神化真完成！九转虚实圆满，元神 {_format_game_number(spirit)}/{_format_game_number(spirit_max)}，虚实转化率 {virtual:.1%}。"
 
 
 def trib_run(doc: PlayerDoc, stats: Any, rng: random.Random,
@@ -752,7 +756,7 @@ def apply_revive(doc: PlayerDoc, exp_before: int, hp_before: float, skill: str |
     doc.ext["tribulation_effects"] = active
     set_revival_cooldown(doc, skill)
     doc.ext.pop("pending_revive", None)
-    return (f"【复活功法·{skill}】渡劫损耗挽回，恢复气血 {doc.ext['hp']:,}/{hp_max:,}；"
+    return (f"【复活功法·{skill}】渡劫损耗挽回，恢复气血 {_format_game_number(doc.ext['hp'])}/{_format_game_number(hp_max)}；"
             f"生命本源 -50（剩余 {remaining:g}），功法冷却 {REVIVE_COOLDOWNS[skill]} 回合。")
 
 
@@ -808,7 +812,7 @@ def ascend_run(doc: PlayerDoc, table: list[dict], discount: float = 0.0) -> tupl
     """登仙：无妄真劫境 → 地仙，消耗当前境界 exp（命格·渡劫修为减少可折减）。"""
     need = ascend_cost(table, discount)
     if doc.exp < need:
-        return False, f"登仙需修为 {need:,}（当前 {doc.exp:,}）。"
+        return False, f"登仙需修为 {_format_game_number(need)}（当前 {_format_game_number(doc.exp)}）。"
     frm = table[TRIB_REALM].get("level", "无妄真劫境")
     to = table[min(ASCEND_REALM, len(table) - 1)].get("level", "地仙")
     doc.exp -= need
@@ -816,4 +820,4 @@ def ascend_run(doc: PlayerDoc, table: list[dict], discount: float = 0.0) -> tupl
     return True, (f"≡≡≡ 羽化登仙 ≡≡≡\n"
                   f"仙门大开，{frm} → 【{to}】！\n"
                   f"自此寿元悠长、法力通玄，仙人之下皆蝼蚁。\n"
-                  f"消耗修为 {need:,}。")
+                  f"消耗修为 {_format_game_number(need)}。")

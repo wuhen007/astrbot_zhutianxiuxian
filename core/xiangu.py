@@ -25,6 +25,10 @@ rng 约定：只使用 rng.random()。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import json
 import random
 import time
@@ -1071,8 +1075,8 @@ def bag_format(bag: Mapping) -> str:
                           for t in s["techniques"]) or "无"
     return "\n".join([
         "【仙古秘境背包】",
-        f"修为：{s['xiuwei']:,}", f"血气：{s['xueqi']:,}",
-        f"源石：{s['source_stone']:,}", f"仙道潜力：{s['potential']:,}",
+        f"修为：{_format_game_number(s['xiuwei'])}", f"血气：{_format_game_number(s['xueqi'])}",
+        f"源石：{_format_game_number(s['source_stone'])}", f"仙道潜力：{_format_game_number(s['potential'])}",
         f"物品：{item_text}", f"道种：{seed_text}", f"功法：{tech_text}",
         f"战利品单位：{s['loot_units']}",
     ])
@@ -1933,7 +1937,7 @@ def move(doc: Any, st: dict, key: str, steps: int, cfg: Mapping,
     if map_st.get("fragment_id") == "chaos_mosquito":
         loss = _mosquito_drain(doc)
         events["hp_loss"] = max(events["hp_loss"], loss)
-        msg += f"\n🦟 混沌蚊群疯狂吸血！生命力在流逝（-{loss:,}）..."
+        msg += f"\n🦟 混沌蚊群疯狂吸血！生命力在流逝（-{_format_game_number(loss)}）..."
         if _hp_of(doc) <= _hp_max_of(doc) * 0.1:
             msg += "\n⚠️ 血气过低！速离此地！"
     return msg, events
@@ -2015,7 +2019,7 @@ def move_to_zone(doc: Any, st: dict, target: str, cfg: Mapping,
         if encounter in ("伏击", "时空乱流"):
             hp_loss = int(_hp_of(doc) * 0.1)
             _set_hp(doc, max(1, _hp_of(doc) - hp_loss))
-            travel_lines += [f"【移动意外·{encounter}】你在穿越途中受伤，血量 -{hp_loss:,}。"]
+            travel_lines += [f"【移动意外·{encounter}】你在穿越途中受伤，血量 -{_format_game_number(hp_loss)}。"]
         else:
             travel_lines += [f"【移动意外·{encounter}】你避开途中险情，继续前行。"]
 
@@ -2084,7 +2088,7 @@ def _cell_treasure(doc: Any, st: dict, map_st: dict, pos: Mapping,
             f"{getattr(doc, 'name', '')}在{frag.get('name', zone)}深处感应到一枚道种，",
             "仙古法则齐鸣，神话仙种破土而出！" if sd.get("顶级道种") else "道种在残存的仙古法则中缓缓搏动...", "",
             f"获得：{sd['名称']} [{sd['品质']}]｜融合成功率 {(sd['融合成功率'] * 100):.0f}%",
-            f"修为 +{rw['xiuwei']:,}｜血气 +{rw['xueqi']:,}", "",
+            f"修为 +{_format_game_number(rw['xiuwei'])}｜血气 +{_format_game_number(rw['xueqi'])}", "",
             f"提示：前往核心区域使用 #借助{sd['名称']}点燃神火"])
     roll = rng.random()
     if zone == "核心区域" and roll < 0.25:
@@ -2097,7 +2101,7 @@ def _cell_treasure(doc: Any, st: dict, map_st: dict, pos: Mapping,
             return "\n".join([
                 f"💎✨【机缘·稀世宝物·{item.get('rarity', '稀有')}】",
                 f"{getattr(doc, 'name', '')}在{frag.get('name', zone)}深处发现一件宝物...", "",
-                f"获得：{item['name']} × 1｜修为 +{rw['xiuwei']:,}｜血气 +{rw['xueqi']:,}"])
+                f"获得：{item['name']} × 1｜修为 +{_format_game_number(rw['xiuwei'])}｜血气 +{_format_game_number(rw['xueqi'])}"])
     def _pool_run() -> str:
         kind = _weighted_pick(
             [("daoyun", 0.25), ("stone", 0.30), ("blood", 0.20), ("faqi", 0.15), ("mind", 0.10)],
@@ -2108,12 +2112,12 @@ def _cell_treasure(doc: Any, st: dict, map_st: dict, pos: Mapping,
             xw, xq = calc_rewards(doc, risk_mult, rng)
             rw = grant_growth(doc, xw, xq, stone_rolls=0)
             bag_add_growth(st["bag"], source_stone=stone)
-            return (f"发现小型源石矿脉！\n秘境背包：源石 +{stone:,}｜"
-                    f"修为 +{rw['xiuwei']:,}｜血气 +{rw['xueqi']:,}")
+            return (f"发现小型源石矿脉！\n秘境背包：源石 +{_format_game_number(stone)}｜"
+                    f"修为 +{_format_game_number(rw['xiuwei'])}｜血气 +{_format_game_number(rw['xueqi'])}")
         if key == "blood":
             xq = max(1, int((2_000 + rng.random() * 8_000) * risk_mult / 10))
             bag_add_growth(st["bag"], xueqi=xq)
-            return f"寻得古兽残留精血...\n获得：血气 +{xq:,}"
+            return f"寻得古兽残留精血...\n获得：血气 +{_format_game_number(xq)}"
         if key == "faqi":
             fn = _pick(rng, ["残破战戟", "断裂古剑", "破碎神甲碎片", "古盾残片", "仙古符骨"])
             bag_add_item(st["bag"], {"name": fn, "type": "材料",
@@ -2122,8 +2126,8 @@ def _cell_treasure(doc: Any, st: dict, map_st: dict, pos: Mapping,
             xw, xq = calc_rewards(doc, risk_mult, rng)
             rw = grant_growth(doc, xw, xq)
             bag_add_growth(st["bag"], source_stone=stone)
-            return (f"挖出{fn}，源石矿脉同时喷薄！\n秘境背包：源石 +{stone:,}｜"
-                    f"修为 +{rw['xiuwei']:,}｜血气 +{rw['xueqi']:,}")
+            return (f"挖出{fn}，源石矿脉同时喷薄！\n秘境背包：源石 +{_format_game_number(stone)}｜"
+                    f"修为 +{_format_game_number(rw['xiuwei'])}｜血气 +{_format_game_number(rw['xueqi'])}")
         if key == "mind":
             st.setdefault("gains", {})
             st["gains"]["daoyun"] = int(st["gains"].get("daoyun", 0) or 0) + 3
@@ -2133,8 +2137,8 @@ def _cell_treasure(doc: Any, st: dict, map_st: dict, pos: Mapping,
         st["gains"]["daoyun"] = int(st["gains"].get("daoyun", 0) or 0) + dg
         xw, xq = calc_rewards(doc, risk_mult, rng)
         rw = grant_growth(doc, xw, xq)
-        return (f"盘膝感悟道则...\n获得：{dg} 道韵｜修为 +{rw['xiuwei']:,}｜"
-                f"血气 +{rw['xueqi']:,}")
+        return (f"盘膝感悟道则...\n获得：{dg} 道韵｜修为 +{_format_game_number(rw['xiuwei'])}｜"
+                f"血气 +{_format_game_number(rw['xueqi'])}")
 
     body = _pool_run()
     return "\n".join([f"💎【机缘搜刮】", f"{getattr(doc, 'name', '')}{body}",
@@ -2174,12 +2178,12 @@ def _cell_danger(doc: Any, st: dict, map_st: dict, pos: Mapping, zone: str,
                 f"⚡🐲【遭遇·{name}】", "",
                 *log_lines[-4:], "",
                 f"⚔️【Boss击败】力战{name}！",
-                f"秘境背包：源石 +{stone:,}｜道韵 +{dg}｜凶名 +10"]) + drop_txt
+                f"秘境背包：源石 +{_format_game_number(stone)}｜道韵 +{dg}｜凶名 +10"]) + drop_txt
         hp_loss = int(_hp_of(doc) * 0.3)
         _set_hp(doc, max(1, _hp_of(doc) - hp_loss))
         apply_heavy_injury(st, now)
         return "\n".join([f"⚡🐲【遭遇·{name}】", "", *log_lines[-4:], "",
-                          f"【战败】血量 -{hp_loss:,}，陷入重伤。"])
+                          f"【战败】血量 -{_format_game_number(hp_loss)}，陷入重伤。"])
 
     dangers = (
         {"name": "道则陷阱", "desc": "脚下道则突然炸裂，杀阵启动！",
@@ -2196,7 +2200,7 @@ def _cell_danger(doc: Any, st: dict, map_st: dict, pos: Mapping, zone: str,
     loss = max(1, int(_hp_of(doc) * (lo + rng.random() * (hi - lo)) * risk_mult / 1.0))
     _set_hp(doc, max(1, _hp_of(doc) - loss))
     map_st["grid"][y][x] = CELL_EXPLORED
-    body = f"当前血量 -{loss:,}｜剩余 {_hp_of(doc):,}"
+    body = f"当前血量 -{_format_game_number(loss)}｜剩余 {_format_game_number(_hp_of(doc))}"
     extra = ""
     if danger.get("daoyun"):
         dg = 1 + int(rng.random() * 3)
@@ -2206,7 +2210,7 @@ def _cell_danger(doc: Any, st: dict, map_st: dict, pos: Mapping, zone: str,
     elif danger.get("herb") and rng.random() < 0.3:
         xw, _ = calc_rewards(doc, risk_mult * 0.5, rng)
         grant_growth(doc, xiuwei=xw)
-        extra = f"\n毒瘴中竟生长着稀有灵药！修为 +{xw:,}"
+        extra = f"\n毒瘴中竟生长着稀有灵药！修为 +{_format_game_number(xw)}"
     elif danger.get("teleport") and rng.random() < 0.3:
         cands = [{"x": tx, "y": ty} for ty in range(int(map_st["h"]))
                  for tx in range(int(map_st["w"]))
@@ -2249,11 +2253,11 @@ def _cell_void(doc: Any, st: dict, map_st: dict, pos: Mapping,
         bag_add_growth(st["bag"], source_stone=stone)
         map_st["grid"][y][x] = CELL_EXPLORED
         return "\n".join(["🌀【虚空宝藏】", "裂缝中竟有源石喷薄！",
-                          f"将 {stone:,} 源石收入秘境背包。"])
+                          f"将 {_format_game_number(stone)} 源石收入秘境背包。"])
     loss = 500 + int(rng.random() * 2000)
     _set_hp(doc, max(1, _hp_of(doc) - loss))
     return "\n".join(["🌀【虚空风暴】", "裂缝中涌出虚空风暴，被波及受伤！",
-                      f"损失生命：-{loss:,}｜剩余血量：{_hp_of(doc):,}"])
+                      f"损失生命：-{_format_game_number(loss)}｜剩余血量：{_format_game_number(_hp_of(doc))}"])
 
 
 def _cell_unique(doc: Any, st: dict, map_st: dict, pos: Mapping,
@@ -2353,7 +2357,7 @@ def _cell_marrow(doc: Any, st: dict, map_st: dict, pos: Mapping,
             "🩸【万道仙髓池·伏杀】",
             "假池为饵，伏兵自杀阵中齐出！你拼死突围，身受重伤。", "",
             *log_lines[-3:], "",
-            f"【损失】血量 -{hp_loss:,}｜状态：重伤"])
+            f"【损失】血量 -{_format_game_number(hp_loss)}｜状态：重伤"])
     rw = marrow_rewards(doc, cfg["mult"], rng)
     bag_add_growth(st["bag"], xiuwei=rw["xiuwei"], xueqi=rw["xueqi"])
     bag_add_potential(st["bag"], cfg["potential"])
@@ -2367,7 +2371,7 @@ def _cell_marrow(doc: Any, st: dict, map_st: dict, pos: Mapping,
         "池中承载着仙古残存的万道精粹，入池浸泡，根骨与道基一同蜕变。", "",
         "【浸泡所得】",
         f"仙道潜力 +{cfg['potential']}",
-        f"修为 +{rw['xiuwei']:,}", f"血气 +{rw['xueqi']:,}",
+        f"修为 +{_format_game_number(rw['xiuwei'])}", f"血气 +{_format_game_number(rw['xueqi'])}",
         f"（寻宝算法 ×{cfg['mult']:.0f}）"])
 
 
@@ -2592,7 +2596,7 @@ def status_text(doc: Any, st: Mapping, lc: Mapping, world_year: int) -> str:
         f"👣 步数：{map_st.get('steps', 0)}｜揭示 {revealed}/{int(map_st.get('w', 11)) * int(map_st.get('h', 11))} 格",
         f"💎 道韵：{int(gains.get('daoyun', 0) or 0)}｜唯一机缘：{int(gains.get('unique_found', 0) or 0)}",
         f"🎒 背包：物品 {bag['item_count']}｜道种 {bag['seed_count']}｜"
-        f"源石 {bag['source_stone']:,}｜战利品单位 {bag['loot_units']}",
+        f"源石 {_format_game_number(bag['source_stone'])}｜战利品单位 {bag['loot_units']}",
         f"😈 凶名：{int(st.get('infamy', 0) or 0)}｜击杀：{int(st.get('kills', 0) or 0)}"
         + ("｜🩸重伤中" if explore_efficiency(st, time.time()) < 1 else "")
         + evac_line,
@@ -2689,7 +2693,7 @@ def explore_turn(doc: Any, st: dict, rng: Callable[[], float], now_ms: float,
         lines += [f"· {p}" for p in perceptions[:6]]
     if map_st.get("fragment_id") == "chaos_mosquito":
         loss = _mosquito_drain(doc)
-        lines.append(f"🦟 混沌蚊群疯狂吸血！生命力在流逝（-{loss:,}）...")
+        lines.append(f"🦟 混沌蚊群疯狂吸血！生命力在流逝（-{_format_game_number(loss)}）...")
         if _hp_of(doc) <= _hp_max_of(doc) * 0.1:
             lines.append("⚠️ 血气过低！速离此地！")
 

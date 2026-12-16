@@ -1,6 +1,10 @@
 """Stateful port of the original mist-terminal reincarnation run."""
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import json
 import math
@@ -693,7 +697,7 @@ def settle(doc: Any) -> tuple[bool, str]:
     st["grade"] = settlement.get("evaluation", "D")
     base_text = (f"【无尽轮回·结算】世界评价：{st['grade']}\n"
                  f"世界：{settlement.get('worldName', '终点站·雾海市')}\n"
-                 f"本次轮回点 +{earned:,}｜可用点数 {st['points']:,}｜"
+                 f"本次轮回点 +{_format_game_number(earned)}｜可用点数 {_format_game_number(st['points'])}｜"
                  f"世界线干涉 {int(settlement.get('worldline', 0) or 0)}｜"
                  f"NPC 归还 {int(settlement.get('returnedNpcs', 0) or 0)}/{int(settlement.get('totalNpcs', 0) or 0)}｜"
                  f"击破异常体 {len(settlement.get('defeatedMonsters') or [])}（额外 +{int(settlement.get('monsterBonus', 0) or 0)} 点）")
@@ -814,7 +818,7 @@ def archive_text(doc: Any) -> str:
     meta = archive.get("lastEnding") if isinstance(archive.get("lastEnding"), dict) else {}
     lines = ["--- 无尽轮回·档案 ---",
              f"状态：{'进行中' if st.get('active') else '待投放'}｜当前职业：{st.get('job') or '—'}",
-             f"轮回点：{int(st.get('points', 0) or 0):,}｜历史最高：{int(st.get('best', 0) or 0):,} 点（{base.grade_of(int(st.get('best', 0) or 0))}）",
+             f"轮回点：{_format_game_number(int(st.get('points', 0) or 0))}｜历史最高：{_format_game_number(int(st.get('best', 0) or 0))} 点（{base.grade_of(int(st.get('best', 0) or 0))}）",
              f"已封存结局：{meta.get('name') or '尚无'}｜评价：{meta.get('evaluation') or '—'}",
              f"完成世界：{int(archive.get('completedWorlds', 0) or 0)}｜结局记录：{len([row for row in history if isinstance(row, dict) and row.get('ending_id')])} 次"]
     rights = archive.get("branchRights") or {}
@@ -822,7 +826,7 @@ def archive_text(doc: Any) -> str:
     lines.append("最高评价：" + str(archive.get("highestEvaluation") or "D"))
     for index, row in enumerate(reversed(history[-5:]), 1):
         if isinstance(row, dict):
-            lines.append(f"{index}. {row.get('ending_name') or row.get('name') or '无名结局'}｜{row.get('evaluation') or row.get('grade') or '—'}｜{int(row.get('points', 0) or 0):,} 点")
+            lines.append(f"{index}. {row.get('ending_name') or row.get('name') or '无名结局'}｜{row.get('evaluation') or row.get('grade') or '—'}｜{_format_game_number(int(row.get('points', 0) or 0))} 点")
     lines.extend([gene_lock_text(doc), "指令：#无尽轮回 / #轮回档案 NPC姓名 / #基因锁"])
     return "\n".join(lines)
 
@@ -853,7 +857,7 @@ def exchange(doc: Any, name: str) -> tuple[bool, str]:
         if legacy:
             return base.exchange(doc, legacy)
         lines = "\n".join(
-            f"· {row['name']}｜{row['pointCost']:,} 点｜{row['description']}"
+            f"· {row['name']}｜{_format_game_number(row['pointCost'])} 点｜{row['description']}"
             for row in EXCHANGES
         )
         return False, "--- 轮回兑换 ---\n" + lines + "\n用法：#轮回兑换 名称"
@@ -871,7 +875,7 @@ def exchange(doc: Any, name: str) -> tuple[bool, str]:
     # JavaScript Math.round semantics: half-up, including odd base prices.
     cost = math.floor(int(product["pointCost"]) * (1 + count * 0.5) + 0.5)
     if int(st.get("points", 0) or 0) < cost:
-        return False, f"点数不足：{product['name']} 需 {cost:,}（现有 {st['points']:,}）。"
+        return False, f"点数不足：{product['name']} 需 {_format_game_number(cost)}（现有 {_format_game_number(st['points'])}）。"
 
     st["points"] -= cost
     counts[product["key"]] = count + 1
@@ -885,7 +889,7 @@ def exchange(doc: Any, name: str) -> tuple[bool, str]:
     attrs["*"] = int(attrs.get("*", 0) or 0) + int(product.get("allAttributes", 0) or 0)
     st["geneLockStability"] = int(st.get("geneLockStability", 0) or 0) + int(product.get("geneStability", 0) or 0)
     save(doc, st)
-    return True, f"【轮回兑换·{product['name']}】{product['description']}（消耗 {cost:,} 点，已购买 {count + 1} 次）。"
+    return True, f"【轮回兑换·{product['name']}】{product['description']}（消耗 {_format_game_number(cost)} 点，已购买 {count + 1} 次）。"
 
 
 def _task_status(st: dict, scene_id: str, success_flag: str, failure_flag: str | None = None) -> str:

@@ -10,6 +10,10 @@ shortcut: 原版靠剧情解锁（搬血极境 / 石村、源术事件），本�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from collections.abc import Mapping
 from typing import Any
@@ -151,10 +155,10 @@ def talk(doc: Any, who: str, action: str, question: str, now: float,
     amount = int(base) * _triple_scale(doc)
     if who == LIUSHEN:
         res = {"exp": amount, "xueqi": amount}
-        tail = f"修为 +{amount:,}，血气 +{amount:,}，好感 +{favor_gain}（{row['favor']}）"
+        tail = f"修为 +{_format_game_number(amount)}，血气 +{_format_game_number(amount)}，好感 +{favor_gain}（{row['favor']}）"
     else:
         res = {"yuanshi": amount}
-        tail = f"源石 +{amount:,}，好感 +{favor_gain}（{row['favor']}）"
+        tail = f"源石 +{_format_game_number(amount)}，好感 +{favor_gain}（{row['favor']}）"
     if gain:
         tail += "；另得 " + "、".join(f"{k}×{v}" for k, v in gain.items())
     msg = f"{line}\n{tail}"
@@ -198,7 +202,7 @@ def claim_level_rewards(doc: Any, who: str) -> tuple[bool, str, int, str]:
         amount = 10000 * scale * (level - claimed)
         save(doc, st)
         return True, (f"【柳神奖励补发】关系提升至 {level} 级，"
-                      f"补发修为与血气各 {amount:,}。"), amount, "exp_xueqi"
+                      f"补发修为与血气各 {_format_game_number(amount)}。"), amount, "exp_xueqi"
     amount = 200000 * scale * (level - claimed)
     save(doc, st)
-    return True, f"【张五爷奖励补发】关系提升至 {level} 级，补发源石 {amount:,}。", amount, "yuanshi"
+    return True, f"【张五爷奖励补发】关系提升至 {level} 级，补发源石 {_format_game_number(amount)}。", amount, "yuanshi"

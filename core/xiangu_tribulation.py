@@ -7,6 +7,10 @@ aggregate attack, which is reported as an adapter.
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 from typing import Any
@@ -111,24 +115,24 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
     if reduction > 0:
         saved = int(damage * min(.95, reduction))
         damage -= saved
-        messages.append(f"【{special_label}】体质/本源减伤 {saved:,}。")
+        messages.append(f"【{special_label}】体质/本源减伤 {_format_game_number(saved)}。")
 
     if special and special not in {"真我刻印", "始源领域", "始源之理", "希望之光"}:
         if special == "神王再生术":
             if hp < hp_max * .30:
                 heal = min(hp_max - hp, int(hp_max * .25))
                 ext["hp"] = hp + heal
-                messages.append(f"【神王再生术】恢复 {heal:,} 气血。")
+                messages.append(f"【神王再生术】恢复 {_format_game_number(heal)} 气血。")
         elif special == "神灵之泪":
             heal = min(hp_max - hp, int(hp_max * .08))
             ext["hp"] = hp + heal
-            messages.append(f"【神灵之泪】恢复 {heal:,} 气血。")
+            messages.append(f"【神灵之泪】恢复 {_format_game_number(heal)} 气血。")
         elif special in _BODY_SPECIALS:
             chance, rate = _BODY_SPECIALS[special]
             if rng.random() < chance:
                 saved = int(damage * rate)
                 damage -= saved
-                messages.append(f"【{special}】异象护体，额外减免 {saved:,} 劫伤。")
+                messages.append(f"【{special}】异象护体，额外减免 {_format_game_number(saved)} 劫伤。")
 
     # The source consumes a queued Black Emperor formation once per tribulation.
     try:
@@ -142,7 +146,7 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
         if shift:
             before = damage
             damage = max(1, int(damage * (1 + shift / 100)))
-            messages.append(f"欺天阵纹区间偏移 {shift:+d} 点，伤害映射 {before:,}→{damage:,}。")
+            messages.append(f"欺天阵纹区间偏移 {shift:+d} 点，伤害映射 {_format_game_number(before)}→{_format_game_number(damage)}。")
     except Exception:
         adaptations.append("欺天阵纹读取失败，本波未应用阵纹效果。")
 
@@ -161,7 +165,7 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
                 if rng.random() < probability:
                     saved = int(damage * reduction_rate)
                     damage = max(1, damage - saved)
-                    messages.append(f"【本命帝兵护主·{rank}】自主复苏，减免 {saved:,} 劫伤。")
+                    messages.append(f"【本命帝兵护主·{rank}】自主复苏，减免 {_format_game_number(saved)} 劫伤。")
     except (ValueError, TypeError, AttributeError):
         adaptations.append("本命帝兵品阶读取失败，本波未应用帝兵护主。")
 
@@ -179,7 +183,7 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
             heal = min(hp_max - current_hp, int(hp_max * float(zhe.get("heal_ratio", .05) or 0)))
             current_hp += max(0, heal)
             zhe["remaining"] = max(0, int(zhe["remaining"]) - 1)
-            messages.append(f"【者字秘】减伤 {saved:,}，恢复 {max(0, heal):,} 气血。")
+            messages.append(f"【者字秘】减伤 {_format_game_number(saved)}，恢复 {_format_game_number(max(0, heal))} 气血。")
         immortal = states.get("不灭经")
         if isinstance(immortal, dict) and int(immortal.get("remaining", 0) or 0) > 0:
             rate = max(0.0, min(.95, float(immortal.get("reduction", .4) or 0)))
@@ -188,13 +192,13 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
             heal = min(hp_max - current_hp, int(hp_max * float(immortal.get("heal_ratio", .3) or 0)))
             current_hp += max(0, heal)
             immortal["remaining"] = max(0, int(immortal["remaining"]) - 1)
-            messages.append(f"【不灭经】减伤 {saved:,}，恢复 {max(0, heal):,} 气血。")
+            messages.append(f"【不灭经】减伤 {_format_game_number(saved)}，恢复 {_format_game_number(max(0, heal))} 气血。")
         phoenix = states.get("真凰宝术")
         if isinstance(phoenix, dict) and float(phoenix.get("stage_reduction", 0) or 0) > 0:
             saved = int(damage * min(.95, float(phoenix["stage_reduction"])))
             damage = max(0, damage - saved)
             phoenix["stage_reduction"] = 0
-            messages.append(f"【真凰宝术】阶段减伤 {saved:,}。")
+            messages.append(f"【真凰宝术】阶段减伤 {_format_game_number(saved)}。")
         for key in ("柳神法", "如月长存"):
             willow = states.get(key)
             if not isinstance(willow, dict):
@@ -203,14 +207,14 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
                 saved = int(damage * max(0.0, min(.95, float(willow.get("reduction", .45) or 0))))
                 damage = max(0, damage - saved)
                 willow["layers"] = max(0, int(willow["layers"]) - 1)
-                messages.append(f"【{key}】护道减伤 {saved:,}，剩余护持 {willow['layers']} 层。")
+                messages.append(f"【{key}】护道减伤 {_format_game_number(saved)}，剩余护持 {willow['layers']} 层。")
             regen_rounds = int(willow.get("regen_rounds", 0) or 0)
             if regen_rounds > 0:
                 heal = min(hp_max - current_hp,
                            int(hp_max * float(willow.get("regen_ratio", .15) or 0)))
                 current_hp += max(0, heal)
                 willow["regen_rounds"] = regen_rounds - 1
-                messages.append(f"【{key}】持续恢复 {max(0, heal):,} 气血。")
+                messages.append(f"【{key}】持续恢复 {_format_game_number(max(0, heal))} 气血。")
             ext["hp"] = current_hp
             break
         nirvana = states.get("涅槃仙功")
@@ -218,20 +222,20 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
             saved = int(damage * max(0.0, min(.95, float(nirvana.get("reduction", .2) or 0))))
             damage = max(0, damage - saved)
             nirvana["remaining"] = max(0, int(nirvana["remaining"]) - 1)
-            messages.append(f"【涅槃仙功】减伤 {saved:,}。")
+            messages.append(f"【涅槃仙功】减伤 {_format_game_number(saved)}。")
         leidi = states.get("雷帝宝术")
         if isinstance(leidi, dict) and int(leidi.get("remaining", 0) or 0) > 0:
             rate = min(.4, max(0.0, float(leidi.get("conversion", .4) or 0)))
             heal = min(int(max(0, int(raw_damage)) * rate), hp_max - current_hp)
             current_hp += max(0, heal)
             leidi["remaining"] = max(0, int(leidi["remaining"]) - 1)
-            messages.append(f"【雷帝宝术】转化治疗 {max(0, heal):,} 气血。")
+            messages.append(f"【雷帝宝术】转化治疗 {_format_game_number(max(0, heal))} 气血。")
         phoenix_trial = ext.get("凰劫效果")
         if isinstance(phoenix_trial, dict) and float(phoenix_trial.get("阶段减伤", 0) or 0) > 0:
             saved = int(damage * max(0.0, min(.95, float(phoenix_trial["阶段减伤"]))))
             damage = max(0, damage - saved)
             phoenix_trial["阶段减伤"] = 0
-            messages.append(f"【凰劫再生术】减伤 {saved:,}。")
+            messages.append(f"【凰劫再生术】减伤 {_format_game_number(saved)}。")
         ext["hp"] = current_hp
         ext["tribulation_effects"] = states
     try:
@@ -240,7 +244,7 @@ def apply_wave_defenses(doc: Any, raw_damage: int, rng: random.Random) -> dict[s
         if guard < 1.0:
             saved = int(damage * (1.0 - guard))
             damage -= saved
-            messages.append(f"【先天至宝护劫】减伤 {saved:,}。")
+            messages.append(f"【先天至宝护劫】减伤 {_format_game_number(saved)}。")
     except Exception:
         adaptations.append("先天至宝渡劫减伤状态读取失败，未应用该层护劫效果。")
 
@@ -428,7 +432,7 @@ def resolve(doc: Any, max_hp: int, attack: int, rng: random.Random,
             continue
         hp -= int(event["damage"])
         completed += 1
-        logs.append(f"第{event['wave']}道（阶段{event['stage']}）{event['note']}，承受 {event['damage']:,} 劫伤，剩余 {max(0,hp):,}/{max_hp:,}（{event['cap']}）。")
+        logs.append(f"第{event['wave']}道（阶段{event['stage']}）{event['note']}，承受 {_format_game_number(event['damage'])} 劫伤，剩余 {_format_game_number(max(0,hp))}/{_format_game_number(max_hp)}（{event['cap']}）。")
         if hp <= 0:
             doc.ext["hp"] = 1
             return {"supported": True, "success": False, "hp": 1, "waves": completed,

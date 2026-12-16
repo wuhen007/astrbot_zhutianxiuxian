@@ -15,6 +15,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any
@@ -123,14 +127,14 @@ def roam(doc: PlayerDoc, stats: Any, build_fighter_fn: Any, rng: random.Random,
             gains["exp"] = exp_g
             # 原版每场阶段战结算纪元积累：基础胜 3-5；本战对应 triad 阶段，胜利 ×3。
             era_gained = _grant_era(doc, rng.randint(*ERA_WIN) * TRIAD_ERA_MULT)
-            lines.append(f"苍、鸿、羽三帝败退于长河——岁月沉淀 +{c}，修为 +{exp_g:,}，"
+            lines.append(f"苍、鸿、羽三帝败退于长河——岁月沉淀 +{c}，修为 +{_format_game_number(exp_g)}，"
                          f"纪元积累 +{era_gained}。")
         else:
             gains["crystal"] = CRYSTAL_LOSE
             losses = int(doc.exp * 0.1)
             gains["exp"] = -losses
             era_gained = _grant_era(doc, rng.randint(*ERA_LOSE))
-            lines.append(f"长河反噬，岁月沉淀 +{CRYSTAL_LOSE}，修为 -{losses:,}，"
+            lines.append(f"长河反噬，岁月沉淀 +{CRYSTAL_LOSE}，修为 -{_format_game_number(losses)}，"
                          f"纪元积累 +{era_gained}。")
         gains["hp"] = max(0, int(me_f.hp))
     elif roll < 0.70:
@@ -156,7 +160,7 @@ def roam(doc: PlayerDoc, stats: Any, build_fighter_fn: Any, rng: random.Random,
         exp_g, favor_used = calamity.consume_favor_for_wudao(doc, exp_g)
         gains["exp"] = exp_g
         gains["insight"] = 3
-        lines.append(f"你在长河之畔静观一个纪元的兴衰——修为 +{exp_g:,}，功法感悟 +3。")
+        lines.append(f"你在长河之畔静观一个纪元的兴衰——修为 +{_format_game_number(exp_g)}，功法感悟 +3。")
         if favor_used:
             lines.append(f"【位面青睐】天地垂青，此番感悟 +20%（消耗青睐 {favor_used} 点）。")
     elif roll < 0.88:
@@ -164,7 +168,7 @@ def roam(doc: PlayerDoc, stats: Any, build_fighter_fn: Any, rng: random.Random,
         stones = 50_000 * (int(doc.realm_index) + 1) * rng.randint(2, 5)
         gains["stones"] = stones
         gains["crystal"] = 1
-        lines.append(f"拾得上游漂来的时光遗物——灵石 +{stones:,}，岁月沉淀 +1。")
+        lines.append(f"拾得上游漂来的时光遗物——灵石 +{_format_game_number(stones)}，岁月沉淀 +1。")
     else:
         # 荒天帝传道
         taught = int(st.get("teachings", 0) or 0)
@@ -176,7 +180,7 @@ def roam(doc: PlayerDoc, stats: Any, build_fighter_fn: Any, rng: random.Random,
         else:
             exp_g = 1_000_000 * (int(doc.realm_index) + 1)
             gains["exp"] = exp_g
-            lines.append(f"荒天帝笑而不语：「传道已足，此番予你岁月造化。」修为 +{exp_g:,}。")
+            lines.append(f"荒天帝笑而不语：「传道已足，此番予你岁月造化。」修为 +{_format_game_number(exp_g)}。")
         gains["crystal"] = rng.randint(2, 4)
 
     st["crystal"] = int(st.get("crystal", 0) or 0) + gains["crystal"]
@@ -195,7 +199,7 @@ def roam(doc: PlayerDoc, stats: Any, build_fighter_fn: Any, rng: random.Random,
         if name:
             lines.append(f"传道落定：{name}")
     from . import fashan as fashan_mod
-    header = (f"【时间长河·终局战报】\n岁月沉淀：{int(st['crystal']):,}"
+    header = (f"【时间长河·终局战报】\n岁月沉淀：{_format_game_number(int(st['crystal']))}"
               f"｜纪元积累 {fashan_mod.era_of(doc)}/{fashan_mod.ERA_CAP}")
     return header + "\n" + "\n".join(lines), gains
 
@@ -219,7 +223,7 @@ def text(doc: PlayerDoc) -> str:
     st = state_of(doc)
     return "\n".join([
         "--- 时间长河 ---",
-        f"岁月沉淀：{int(st.get('crystal', 0) or 0):,}",
+        f"岁月沉淀：{_format_game_number(int(st.get('crystal', 0) or 0))}",
         f"荒天帝传道：{int(st.get('teachings', 0) or 0)}/{TEACHING_MAX} 次",
         f"纪元积累：{fashan_mod.era_of(doc)}/{fashan_mod.ERA_CAP}",
         f"门槛：权柄 {GATE_AUTHORITY}/21｜冷却 {ROAM_CD // 60} 分钟",

@@ -19,6 +19,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -200,7 +204,7 @@ def support(war: dict, uid: str, amount: int, now: float = 0.0) -> tuple[bool, s
     except (TypeError, ValueError):
         amt = 0
     if amt < MIN_SUPPORT or amt > MAX_SUPPORT:
-        return False, f"单次战资须为 {MIN_SUPPORT:,} 至 {MAX_SUPPORT:,} 源石。", {}
+        return False, f"单次战资须为 {_format_game_number(MIN_SUPPORT)} 至 {_format_game_number(MAX_SUPPORT)} 源石。", {}
     contribution = max(1, min(30, round(math.log10(amt / 1000 + 1) * 6)))
     supplies = max(1, round(contribution * 1.5))
     seal = max(1, round(contribution / 3)) if war.get("mode") == "frontier" else 0
@@ -221,7 +225,7 @@ def support(war: dict, uid: str, amount: int, now: float = 0.0) -> tuple[bool, s
         war["support_log"] = war["support_log"][-100:]
     lines = [
         "【圣战战资·交割完成】",
-        f"投入源石：{amt:,}（第 {p['support_count']}/{MAX_SUPPORTS} 批）",
+        f"投入源石：{_format_game_number(amt)}（第 {p['support_count']}/{MAX_SUPPORTS} 批）",
         f"增加辎重：+{supplies}%（当前 {meters['supplies']}%）"
         + (f"｜封印：+{seal}%（{meters['seal']}%）" if seal else ""),
         f"获得战功：+{contribution}｜个人总贡献：{p['contribution']}",
@@ -325,7 +329,7 @@ def ranking_text(war: Mapping, event: Mapping | None = None, my_merits: int = 0)
     outcome = war.get("outcome")
     if isinstance(outcome, Mapping) and outcome.get("title"):
         lines.append(f"结局：{outcome['title']}")
-    lines.append(f"个人圣地战功余额：{int(my_merits or 0):,}（#战功商店 查看可兑）")
+    lines.append(f"个人圣地战功余额：{_format_game_number(int(my_merits or 0))}（#战功商店 查看可兑）")
     return "\n".join(lines)
 
 

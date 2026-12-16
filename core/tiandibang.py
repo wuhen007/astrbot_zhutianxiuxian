@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import datetime as _dt
 import time
@@ -146,7 +150,7 @@ def join(s: dict, uid: str, name: str, realm: int,
         return False, "你已报名天地榜，无需重复参赛。"
     s["entries"].append(new_entry(uid, name, realm, stats, now))
     return True, f"参赛成功！{name} 已入天地榜，快照三维 " \
-                 f"{int(stats.get('atk', 1)):,}/{int(stats.get('defense', 1)):,}/{int(stats.get('hp', 1)):,}。" \
+                 f"{_format_game_number(int(stats.get('atk', 1)))}/{_format_game_number(int(stats.get('defense', 1)))}/{_format_game_number(int(stats.get('hp', 1)))}。" \
                  "可发「#比试」挑战前一名。"
 
 
@@ -167,8 +171,8 @@ def sync(s: dict, uid: str, name: str, realm: int,
         "combat": copy.deepcopy(dict(stats.get("combat") or {})),
         "combat_doc": copy.deepcopy(dict(stats.get("combat_doc") or {})),
     })
-    return True, f"属性已更新：攻击 {e['atk']:,}｜防御 {e['defense']:,}｜血量 {e['hp']:,}" \
-                 f"｜暴击 {int(e['bao'] * 100)}%｜积分 {e['score']:,}", e
+    return True, f"属性已更新：攻击 {_format_game_number(e['atk'])}｜防御 {_format_game_number(e['defense'])}｜血量 {_format_game_number(e['hp'])}" \
+                 f"｜暴击 {int(e['bao'] * 100)}%｜积分 {_format_game_number(e['score'])}", e
 
 
 def combat_doc(entry: Mapping[str, Any]) -> PlayerDoc:
@@ -262,8 +266,8 @@ def duel(s: dict, uid: str, outcome: str, kind: str, foe_name: str,
     e["earned"] = int(e["earned"]) + stones
     s["entries"].sort(key=lambda x: -int(x.get("score", 0)))
     verb = {"win": "击败", "lose": "不敌", "draw": "战平"}[outcome]
-    msg = (f"{e['name']}{verb}了「{foe_name}」，积分 +{gain:,} → {e['score']:,}，"
-           f"获得灵石 {stones:,}。今日剩余 {e['chances']} 次。")
+    msg = (f"{e['name']}{verb}了「{foe_name}」，积分 +{_format_game_number(gain)} → {_format_game_number(e['score'])}，"
+           f"获得灵石 {_format_game_number(stones)}。今日剩余 {e['chances']} 次。")
     return True, msg, stones
 
 
@@ -313,8 +317,8 @@ def maybe_settle(s: dict, now: float, force: bool = False) -> tuple[str, list[di
             "uid": str(e["uid"]), "name": str(e["name"]), "score": int(e["score"]),
             "position": r["position"], "stones": r["stones"], "box": r["box"],
         })
-        lines.append(f"第 {r['position']} 名 {e['name']}｜积分 {int(e['score']):,}"
-                     f"｜灵石 {r['stones']:,} + 「{BOX_NAME}」×{r['box']}")
+        lines.append(f"第 {r['position']} 名 {e['name']}｜积分 {_format_game_number(int(e['score']))}"
+                     f"｜灵石 {_format_game_number(r['stones'])} + 「{BOX_NAME}」×{r['box']}")
     if not top:
         lines.append("本周无正积分玩家，不发放排名奖励。")
     for e in s["entries"]:
@@ -399,9 +403,9 @@ def buy(s: dict, uid: str, raw: str, table: Iterable[Mapping[str, Any]],
     cost = int(row["price"]) * qty
     e = _norm(s["entries"][i])
     if int(e["score"]) < cost:
-        return False, f"积分不足，还差 {cost - int(e['score']):,} 分兑换「{name}」×{qty}。", "", 0, 0
+        return False, f"积分不足，还差 {_format_game_number(cost - int(e['score']))} 分兑换「{name}」×{qty}。", "", 0, 0
     e["score"] = int(e["score"]) - cost
-    return True, (f"【天机榜·兑换】兑换成功！获得「{name}」×{qty}，剩余积分 {e['score']:,}。"
+    return True, (f"【天机榜·兑换】兑换成功！获得「{name}」×{qty}，剩余积分 {_format_game_number(e['score'])}。"
                   "可在「#我的纳戒」中查看。"), name, qty, cost
 
 
@@ -415,18 +419,18 @@ def board_lines(s: dict, uid: str, now: float) -> list[str]:
         lines.append("榜单空无一人，可发「#报名比赛」入榜。")
         return lines
     for i, e in enumerate(es[:TOP_N], 1):
-        lines.append(f"{i}. {e['name']} — {int(e['score']):,} 分（第 {int(e['realm'])} 境）")
+        lines.append(f"{i}. {e['name']} — {_format_game_number(int(e['score']))} 分（第 {int(e['realm'])} 境）")
     my = next((i for i, e in enumerate(es) if str(e.get("uid")) == str(uid)), -1)
     if my >= TOP_N:
         lines.append("--- 我的附近 ---")
         for i in range(max(TOP_N, my - 2), min(len(es), my + 3)):
             mark = " ←我" if i == my else ""
-            lines.append(f"{i + 1}. {es[i]['name']} — {int(es[i]['score']):,} 分{mark}")
+            lines.append(f"{i + 1}. {es[i]['name']} — {_format_game_number(int(es[i]['score']))} 分{mark}")
     if my >= 0:
         e = _norm(es[my])
         lines.append(f"--- 我的名次：第 {my + 1} 名 ---")
-        lines.append(f"积分 {int(e['score']):,}｜今日剩余 {int(e['chances'])} 次"
-                     f"｜累计灵石 {int(e['earned']):,}｜第 {int(e['realm'])} 境")
+        lines.append(f"积分 {_format_game_number(int(e['score']))}｜今日剩余 {int(e['chances'])} 次"
+                     f"｜累计灵石 {_format_game_number(int(e['earned']))}｜第 {int(e['realm'])} 境")
     else:
         lines.append("（你尚未报名，可发「#报名比赛」）")
     lines.append(f"下周结算：{week_key(now + 7 * 86400)}｜周奖励前三名得灵石与「{BOX_NAME}」")
@@ -438,19 +442,19 @@ def panel_lines(e: Mapping[str, Any]) -> list[str]:
     _norm(e)
     return [
         "--- 天地榜 · 我的档案（报名快照）---",
-        f"名号：{e['name']}｜第 {int(e['realm'])} 境｜积分 {int(e['score']):,}",
-        f"攻击 {int(e['atk']):,}｜防御 {int(e['defense']):,}｜血量 {int(e['hp']):,}｜暴击 {int(float(e['bao']) * 100)}%",
-        f"今日剩余 {int(e['chances'])} 次｜累计灵石 {int(e['earned']):,}",
+        f"名号：{e['name']}｜第 {int(e['realm'])} 境｜积分 {_format_game_number(int(e['score']))}",
+        f"攻击 {_format_game_number(int(e['atk']))}｜防御 {_format_game_number(int(e['defense']))}｜血量 {_format_game_number(int(e['hp']))}｜暴击 {int(float(e['bao']) * 100)}%",
+        f"今日剩余 {int(e['chances'])} 次｜累计灵石 {_format_game_number(int(e['earned']))}",
         "三维是报名时冻结的快照，变强后请发「#更新属性」刷新。",
     ]
 
 
 def shop_lines(table: Iterable[Mapping[str, Any]], score: int, now: float) -> list[str]:
-    lines = [f"--- 天地堂（我的积分 {int(score):,}）---",
+    lines = [f"--- 天地堂（我的积分 {_format_game_number(int(score))}）---",
              "兑换格式：「#积分兑换 名称*数量」；仅周日开放。" if not is_sunday(now)
              else "兑换格式：「#积分兑换 名称*数量」；今日周日，货架开放。"]
     for r in shop_rows(table):
-        lines.append(f"{r['name']}（{r['class']}）— {r['price']:,} 分｜{r['desc']}")
+        lines.append(f"{r['name']}（{r['class']}）— {_format_game_number(r['price'])} 分｜{r['desc']}")
     lines.append(f"「{TICKET_NAME}」可在挑战次数归零时自动兑换 1 次额外挑战。")
     return lines
 

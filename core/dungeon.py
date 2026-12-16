@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -194,9 +198,9 @@ def begin_original_expedition(
         if fake_map:
             map_fee = 0 if pass_available or free_entry else 50_000
             if int(getattr(doc, "stones", 0) or 0) < map_fee:
-                return False, f"购买地图需 {map_fee:,} 灵石。", None
+                return False, f"购买地图需 {_format_game_number(map_fee)} 灵石。", None
             doc.stones = int(doc.stones) - map_fee
-            return False, f"仙府地图显示「{map_place}」，实为游乐场，损失 {map_fee:,} 灵石后未能入府。", None
+            return False, f"仙府地图显示「{map_place}」，实为游乐场，损失 {_format_game_number(map_fee)} 灵石后未能入府。", None
         name = map_place
 
     found = original_find(name, content)
@@ -223,9 +227,9 @@ def begin_original_expedition(
         quote["xueqi"] = 0
         quote["shouyuan"] = 0
         if int(getattr(doc, "stones", 0) or 0) < int(quote["price"]):
-            return False, f"仙府入府需 {int(quote['price']):,} 灵石。", None
+            return False, f"仙府入府需 {_format_game_number(int(quote['price']))} 灵石。", None
         if int(getattr(doc, "exp", 0) or 0) < int(quote["experience"]):
-            return False, f"进入仙府需积累 {int(quote['experience']):,} 修为。", None
+            return False, f"进入仙府需积累 {_format_game_number(int(quote['experience']))} 修为。", None
     route = quote.get("route") or {}
     minutes = original_duration_minutes(doc, kind, daofa_active, extra_reduction,
                                          configured_minutes or int(route.get("minutes", 0) or 0))
@@ -278,8 +282,8 @@ def begin_original_expedition(
     doc.state = "秘境中"
     doc.state_start = float(now)
     return True, (f"已开始「{map_place}」历练，预计 {minutes} 分钟后归来；"
-                  f"消耗 {action['price_paid']:,} 灵石、{action['experience_paid']:,} 修为、"
-                  f"{action['xueqi_paid']:,} 血气、{action['shouyuan_paid']:,} 寿元。"), action
+                  f"消耗 {_format_game_number(action['price_paid'])} 灵石、{_format_game_number(action['experience_paid'])} 修为、"
+                  f"{_format_game_number(action['xueqi_paid'])} 血气、{_format_game_number(action['shouyuan_paid'])} 寿元。"), action
 
 
 def plane_addict_rate(doc: Any, row: Mapping) -> float:
@@ -323,12 +327,12 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     xueqi = int(quote.get("xueqi", 0) or 0) * mult
     shouyuan = int(quote.get("shouyuan", 0) or 0) * mult
     if price and int(getattr(doc, "stones", 0) or 0) < price:
-        return False, f"没有灵石寸步难行，攒到 {price:,} 灵石才够哦～"
+        return False, f"没有灵石寸步难行，攒到 {_format_game_number(price)} 灵石才够哦～"
     if experience and int(getattr(doc, "exp", 0) or 0) < experience:
-        return False, f"你需要积累 {experience:,} 修为，才能抵抗{kind}魔气！"
+        return False, f"你需要积累 {_format_game_number(experience)} 修为，才能抵抗{kind}魔气！"
     blood = int(ext.get("xueqi", 0) or 0)
     if xueqi and blood < xueqi:
-        return False, f"血气不足：需 {xueqi:,}。"
+        return False, f"血气不足：需 {_format_game_number(xueqi)}。"
     if shouyuan:
         try:
             from . import lifespan
@@ -370,7 +374,7 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     doc.ext = ext
     doc.state = "历练中"
     doc.state_start = float(now)
-    cost_parts = [f"{label}×{amount:,}" for label, amount in
+    cost_parts = [f"{label}×{_format_game_number(amount)}" for label, amount in
                   (("灵石", price), ("修为", experience), ("血气", xueqi), ("寿元", shouyuan)) if amount]
     if entry_keys:
         cost_parts.append(f"秘境之匙×{entry_keys}")
@@ -641,7 +645,7 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
               "protector": dict(protector), "event_text": event_text,
               "duplicate": False,
               "resource_extra": 0}
-    text = f"【{place}】{'胜利' if raw_won else '战败'}，修为 +{resources['exp']:,}、血气 +{resources['xueqi']:,}。"
+    text = f"【{place}】{'胜利' if raw_won else '战败'}，修为 +{_format_game_number(resources['exp'])}、血气 +{_format_game_number(resources['xueqi'])}。"
     item_lines = [f"{name}×{amount}" for name, amount in gains.items() if int(amount or 0) > 0]
     return True, "\n".join([text, *item_lines, *notes]), gains, result
 
@@ -868,7 +872,7 @@ def begin_sect_addiction(doc: Any, place: str, count: int, now: float,
         return False, "已有进行中的沉迷行动，先发送 #沉迷收获。", 0
     price = int(row.get("Price", 0) or 0) * ADDICT_ROUNDS_PER_COUNT * count
     if price and int(getattr(doc, "stones", 0) or 0) < price:
-        return False, f"没有灵石寸步难行，攒到 {price:,} 灵石才够哦～", 0
+        return False, f"没有灵石寸步难行，攒到 {_format_game_number(price)} 灵石才够哦～", 0
     if int(keys or 0) < count:
         return False, f"你没有足够数量的秘境之匙（需 {count} 把）。", 0
     doc.stones = max(0, int(getattr(doc, "stones", 0) or 0) - price)
@@ -898,7 +902,7 @@ def begin_sect_addiction(doc: Any, place: str, count: int, now: float,
     doc.state_start = float(now)
     return True, (f"开始探索「{row.get('name')}」宗门秘境 ×{count} 组：共 {rounds} 轮，"
                   f"总时长 {total_minutes} 分钟，逐轮自动结算。\n"
-                  f"消耗 灵石 {price:,}、秘境之匙×{count}（其中 {int(price * 0.05):,} 灵石注入宗门灵石池）。"
+                  f"消耗 灵石 {_format_game_number(price)}、秘境之匙×{count}（其中 {_format_game_number(int(price * 0.05))} 灵石注入宗门灵石池）。"
                   f"\n再次发送原指令或 #沉迷收获 查看进度并领取已到轮次。"), sect_fund_delta
 
 
@@ -1733,17 +1737,17 @@ def original_entry_quote(
     # 位面天骄独占专属零费用位面等规则由上层依据完整装备/体系状态判断。
     shortages = []
     if current < price:
-        shortages.append(f"灵石不足：需 {price:,}，当前 {current:,}。")
+        shortages.append(f"灵石不足：需 {_format_game_number(price)}，当前 {_format_game_number(current)}。")
     if max(0, int(getattr(doc, "exp", 0) or 0)) < experience:
-        shortages.append(f"修为不足：需 {experience:,}。")
+        shortages.append(f"修为不足：需 {_format_game_number(experience)}。")
     blood = int((getattr(doc, "ext", {}) or {}).get("xueqi", 0) or 0)
     if blood < xueqi:
-        shortages.append(f"血气不足：需 {xueqi:,}。")
+        shortages.append(f"血气不足：需 {_format_game_number(xueqi)}。")
     ext = getattr(doc, "ext", {}) or {}
     current_lifespan = int(ext.get("shouyuan", (int(getattr(doc, "realm_index", 0) or 0) + 1) * 500)
                             or 0) if isinstance(ext, Mapping) else 0
     if current_lifespan < lifespan:
-        shortages.append(f"寿元不足：需 {lifespan:,}。")
+        shortages.append(f"寿元不足：需 {_format_game_number(lifespan)}。")
     if shortages:
         return {"ok": False, "reason": "\n".join(shortages), "price": price,
                 "experience": experience, "xueqi": xueqi, "shouyuan": lifespan}
@@ -1839,4 +1843,4 @@ def rewards_of(row: Mapping, floor: int) -> tuple[int, int]:
 
 def brief(row: Mapping) -> str:
     return (f"{row.get('name')}（{row.get('Grade') or '副本'}）｜"
-            f"门票 {fee_of(row.get('Price', 0)):,} 灵石｜门槛第 {gate_of(row.get('Price', 0)) + 1} 境")
+            f"门票 {_format_game_number(fee_of(row.get('Price', 0)))} 灵石｜门槛第 {gate_of(row.get('Price', 0)) + 1} 境")

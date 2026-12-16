@@ -11,6 +11,10 @@ shortcut：无方图高维位面只应用维度壁垒/仙帝权柄规则；传�
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 from . import timed_action
 from . import plane_travel_rules
@@ -672,11 +676,11 @@ def mark_coordinate(doc: Any, plane: str, now: float) -> tuple[bool, str]:
     if plane in st["marks"]:
         return False, f"传送阵上已刻画「{plane}」坐标，无需重复刻画。"
     if int(doc.stones) < MARK_COST:
-        return False, f"在传送阵上刻画「{plane}」坐标需 {MARK_COST:,} 灵石（当前 {int(doc.stones):,}）。"
+        return False, f"在传送阵上刻画「{plane}」坐标需 {_format_game_number(MARK_COST)} 灵石（当前 {_format_game_number(int(doc.stones))}）。"
     doc.stones -= MARK_COST
     st["marks"][plane] = {"at": float(now)}
     return True, (f"【阵纹刻画·坐标已镌】你将已知位面「{plane}」的抽象星路锚点刻入传送阵，"
-                  f"灵石 -{MARK_COST:,}。")
+                  f"灵石 -{_format_game_number(MARK_COST)}。")
 
 
 def _quote_foreign_route(doc: Any, src: str, target: str, st: Mapping) -> dict:
@@ -985,16 +989,16 @@ def begin_travel(doc: Any, target: str, data: Mapping, now: float,
         return False, (f"你不知「{target}」的星空坐标。\n"
                        f"可 `#记坐标 {target}`、`#求购位面线索 {target}` 或每日 `#探索位面线索` 获取。")
     if int(doc.exp) < q["exp"]:
-        return False, f"横渡【{target}】需修为 {q['exp']:,}（当前 {int(doc.exp):,}）。"
+        return False, f"横渡【{target}】需修为 {_format_game_number(q['exp'])}（当前 {_format_game_number(int(doc.exp))}）。"
     xueqi = float(doc.ext.get("xueqi", 0) or 0)
     if xueqi < q["xueqi"]:
-        return False, f"横渡【{target}】需血气 {q['xueqi']:,}（当前 {int(xueqi):,}）。"
+        return False, f"横渡【{target}】需血气 {_format_game_number(q['xueqi'])}（当前 {_format_game_number(int(xueqi))}）。"
     lifespan_cost = int(q.get("shouyuan", 0) or 0)
     if lifespan_cost:
         from . import lifespan
         lifespan_now = lifespan.shouyuan_of(doc)
         if lifespan_now < lifespan_cost:
-            return False, f"横渡【{target}】需寿元 {lifespan_cost:,}（当前 {lifespan_now:,}）。"
+            return False, f"横渡【{target}】需寿元 {_format_game_number(lifespan_cost)}（当前 {_format_game_number(lifespan_now)}）。"
 
     from . import plane_relay
     quoted_minutes = float(q["minutes"] or 0)
@@ -1023,7 +1027,7 @@ def begin_travel(doc: Any, target: str, data: Mapping, now: float,
         else:
             arrival_style = "【岁云剑尊·云月横渡】你御岁云剑光横渡"
         lines = [f"{arrival_style}，【{src}】→【{target}】。",
-                 f"修为 -{q['exp']:,}｜血气 -{q['xueqi']:,}｜寿元 -{lifespan_cost:,}。",
+                 f"修为 -{_format_game_number(q['exp'])}｜血气 -{_format_game_number(q['xueqi'])}｜寿元 -{_format_game_number(lifespan_cost)}。",
                  *travel_notes]
         if progress:
             lines.append(f"【天地无拘】横渡位面：{progress}/3。")
@@ -1042,7 +1046,7 @@ def begin_travel(doc: Any, target: str, data: Mapping, now: float,
     travel_note_text = ("\n" + "\n".join(travel_notes)) if travel_notes else ""
     return True, (f"【穿梭·{src} → {target}】\n"
                  f"你斩断周身空间涟漪，踏入星空古路。\n"
-                 f"预计 {travel_minutes} 分钟后抵达，消耗修为 {q['exp']:,}、血气 {q['xueqi']:,}、寿元 {lifespan_cost:,}。"
+                 f"预计 {travel_minutes} 分钟后抵达，消耗修为 {_format_game_number(q['exp'])}、血气 {_format_game_number(q['xueqi'])}、寿元 {_format_game_number(lifespan_cost)}。"
                  f"{travel_note_text}\n抵达后发送「#抵达」落位。")
 
 
@@ -1102,7 +1106,7 @@ def settle(doc: Any, data: Mapping, now: float,
         xueqi_loss = min(current_xueqi, 5_000_000)
         doc.exp = max(0, int(doc.exp) - exp_loss)
         doc.ext["xueqi"] = current_xueqi - xueqi_loss
-        message += f"\n【虚空乱流·星路偏移】修为 -{exp_loss:,}｜血气 -{xueqi_loss:,}。"
+        message += f"\n【虚空乱流·星路偏移】修为 -{_format_game_number(exp_loss)}｜血气 -{_format_game_number(xueqi_loss)}。"
     if target == FOREIGN_REALM:
         from . import story_quest
         quest_note = story_quest.record_foreign_hunt_arrival(doc, target)
@@ -1134,7 +1138,7 @@ def move_to(doc: Any, data: Mapping, x: int, y: int) -> tuple[bool, str]:
         sites.append(str(leaf.get("id")))
         doc.stones = int(doc.stones) + SITE_STONES
         doc.exp = int(doc.exp) + SITE_EXP
-        bonus = f"\n【初至】灵石 +{SITE_STONES:,}｜修为 +{SITE_EXP:,}"
+        bonus = f"\n【初至】灵石 +{_format_game_number(SITE_STONES)}｜修为 +{_format_game_number(SITE_EXP)}"
     else:
         bonus = ""
     desc = str(leaf.get("desc") or "")
@@ -1169,12 +1173,12 @@ def buy_clue(doc: Any, plane: str) -> tuple[bool, str]:
     if plane in known_of(st):
         return False, f"你已记住「{plane}」的坐标，无需求购。"
     if int(doc.stones) < CLUE_COST:
-        return False, f"求购「{plane}」线索需 {CLUE_COST:,} 灵石（当前 {int(doc.stones):,}）。"
+        return False, f"求购「{plane}」线索需 {_format_game_number(CLUE_COST)} 灵石（当前 {_format_game_number(int(doc.stones))}）。"
     doc.stones = int(doc.stones) - CLUE_COST
     st["known"].append(plane)
     return True, (f"【重金求购·星路入识】\n"
                   f"你从跨界行商手中换得「{plane}」的完整星图线索，神识推演后坐标已烙入识海。\n"
-                  f"灵石 -{CLUE_COST:,}")
+                  f"灵石 -{_format_game_number(CLUE_COST)}")
 
 
 def explore_clue(doc: Any, now: float, rng: Any) -> tuple[bool, str]:
@@ -1260,13 +1264,13 @@ def plane_text(doc: Any, data: Mapping, realm_names: Sequence[str], now: float,
         elif q.get("needs_coordinate", True) and p not in known:
             mark = "？ 抽象锚点未知（#记坐标）" if p == FOREIGN_REALM else "？ 坐标未知"
         elif p == FOREIGN_REALM:
-            mark = f"✔ 无方图横渡｜{q['minutes']} 分｜修为 {q['exp']:,}｜血气 {q['xueqi']:,}｜寿元 {q['shouyuan']:,}"
+            mark = f"✔ 无方图横渡｜{q['minutes']} 分｜修为 {_format_game_number(q['exp'])}｜血气 {_format_game_number(q['xueqi'])}｜寿元 {_format_game_number(q['shouyuan'])}"
         else:
-            mark = f"✔ {q['minutes']} 分｜修为 {q['exp']:,}｜血气 {q['xueqi']:,}"
+            mark = f"✔ {q['minutes']} 分｜修为 {_format_game_number(q['exp'])}｜血气 {_format_game_number(q['xueqi'])}"
         lines.append(f"· {p}（Lv{LEVELS[p]:g}）{mark}")
     lines.append("")
     lines.append("记忆：#记坐标 位面｜#求购位面线索 位面｜#探索位面线索｜#穿梭 位面")
-    lines.append(f"传送阵：#刻画坐标 位面名（需先记下该位面坐标，消耗 {MARK_COST:,} 灵石）")
+    lines.append(f"传送阵：#刻画坐标 位面名（需先记下该位面坐标，消耗 {_format_game_number(MARK_COST)} 灵石）")
     return "\n".join(lines)
 
 
@@ -1289,7 +1293,7 @@ def memory_text(doc: Any, data: Mapping, realm_names: Sequence[str], now: float)
     lines.append(f"总计：{len(known)}/{len(PLANES)} 位面｜地点探索 {total_found}/{total_sites}")
     day = day_key(now)
     lines.append(f"今日线索：{'已推演' if str(st.get('clue_day') or '') == day else '未推演（#探索位面线索）'}")
-    lines.append(f"#记坐标 位面（星图×1 或灵石 {STAR_MAP_ALT_COST:,}）｜#求购位面线索 位面（{CLUE_COST:,} 灵石）")
+    lines.append(f"#记坐标 位面（星图×1 或灵石 {_format_game_number(STAR_MAP_ALT_COST)}）｜#求购位面线索 位面（{_format_game_number(CLUE_COST)} 灵石）")
     return "\n".join(lines)
 
 

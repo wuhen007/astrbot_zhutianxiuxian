@@ -12,6 +12,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import hashlib
 import math
 import secrets
@@ -247,19 +251,19 @@ def trigger_flower_pollen_skill(attacker: Any, defender: Any,
             wanted = math.floor(attack * multiplier)
             hp[side] = min(int(getattr(attacker, "hp_max", before) or before), before + wanted)
             gained = hp[side] - before
-            log.append(f"【{skill['name']}】{attacker.name}周身宝光流转，汲取生机，恢复{gained:,}点生命！")
+            log.append(f"【{skill['name']}】{attacker.name}周身宝光流转，汲取生机，恢复{_format_game_number(gained)}点生命！")
         elif effect == "weaken":
             stage = _field_stage(tags.get("shengxu_field_stage", 0))
             weakened = math.floor(max(0, int(getattr(defender, "atk", 0) or 0))
                                   * multiplier * (1 + stage * FIELD_WEAKEN_PER_STAGE))
             defender.atk = max(0, int(getattr(defender, "atk", 0) or 0) - weakened)
-            log.append(f"【{skill['name']}】{attacker.name}以场域镇压{defender.name}（场域{stage}重天），其攻击降低{weakened:,}！")
+            log.append(f"【{skill['name']}】{attacker.name}以场域镇压{defender.name}（场域{stage}重天），其攻击降低{_format_game_number(weakened)}！")
         elif effect == "multi":
             hits = max(2, int(skill.get("hits", 2) or 2))
             damage = sum(math.floor(attack * multiplier * seven_bonus) for _ in range(hits))
             hp[foe] = max(0, int(hp[foe]) - damage)
             bonus_text = f"（七妙加成×{seven_bonus:.2f}）" if seven_bonus > 1 else ""
-            log.append(f"【{skill['name']}】{attacker.name}化身{hits}道神影轮番轰击，对{defender.name}共造成{damage:,}点伤害{bonus_text}！")
+            log.append(f"【{skill['name']}】{attacker.name}化身{hits}道神影轮番轰击，对{defender.name}共造成{_format_game_number(damage)}点伤害{bonus_text}！")
         elif effect == "time":
             damage = math.floor(attack * multiplier * seven_bonus)
             hp[foe] = max(0, int(hp[foe]) - damage)
@@ -267,12 +271,12 @@ def trigger_flower_pollen_skill(attacker: Any, defender: Any,
             if isinstance(effects, dict):
                 effects["stun_turns"] = max(1, int(effects.get("stun_turns", 0) or 0))
             bonus_text = f"（七妙加成×{seven_bonus:.2f}）" if seven_bonus > 1 else ""
-            log.append(f"【{skill['name']}】{attacker.name}禁锢{defender.name}，造成{damage:,}点伤害并定身一瞬{bonus_text}！")
+            log.append(f"【{skill['name']}】{attacker.name}禁锢{defender.name}，造成{_format_game_number(damage)}点伤害并定身一瞬{bonus_text}！")
         else:
             damage = math.floor(attack * multiplier * seven_bonus)
             hp[foe] = max(0, int(hp[foe]) - damage)
             bonus_text = f"（七妙加成×{seven_bonus:.2f}）" if seven_bonus > 1 else ""
-            log.append(f"【{skill['name']}】{attacker.name}施展神术，对{defender.name}造成{damage:,}点伤害{bonus_text}！")
+            log.append(f"【{skill['name']}】{attacker.name}施展神术，对{defender.name}造成{_format_game_number(damage)}点伤害{bonus_text}！")
         return True
     return False
 
@@ -463,7 +467,7 @@ def shortages(doc: Any, cost: Mapping[str, int]) -> list[str]:
     out = []
     for field, key in (("修为", "xiuwei"), ("血气", "xueqi"), ("灵石", "lingshi"), ("寿元", "shouyuan")):
         if have[field] < int(cost[key]):
-            out.append(f"{field}需{int(cost[key]):,}，现有{have[field]:,}")
+            out.append(f"{field}需{_format_game_number(int(cost[key]))}，现有{_format_game_number(have[field])}")
     return out
 
 
@@ -522,8 +526,8 @@ def begin(doc: Any, name: str, count: int, now: float, era_index: int | None = N
     st["action"] = {"settlement_id": secrets.token_hex(16), "dungeon": dun["name"], "count": n, "start": float(now),
                     "end": float(now) + minutes * 60, "minutes": minutes}
     return True, (f"你踏入圣墟【{dun['name']}】（{dun['chapter']}）×{n}。\n"
-                  f"消耗：修为 {cost['xiuwei']:,}｜血气 {cost['xueqi']:,}｜"
-                  f"灵石 {cost['lingshi']:,}｜寿元 {cost['shouyuan']}\n"
+                  f"消耗：修为 {_format_game_number(cost['xiuwei'])}｜血气 {_format_game_number(cost['xueqi'])}｜"
+                  f"灵石 {_format_game_number(cost['lingshi'])}｜寿元 {cost['shouyuan']}\n"
                   f"预计 {minutes} 分钟（呼吸法与「天空」权柄提速后），到期后再发「#探索圣墟」结算。")
 
 
@@ -662,8 +666,8 @@ def settle(doc: Any, st: dict, now: float, rng: Any,
         st["actor_hp_max"] = max(1, int(getattr(dun, "hp_max", 0) or 0))
         lines.append(f"第 {i + 1} 次：【胜利】{dun['medium']}×{dun['amount']}｜"
                      f"进化积淀 +{dun['accum']}｜石罐线索 +1｜"
-                     f"修为+{5_000_000 * lv:,}｜血气+{5_000_000 * lv:,}｜"
-                     f"灵石+{2_000_000 * lv:,}" + field_note + tier_note)
+                     f"修为+{_format_game_number(5_000_000 * lv)}｜血气+{_format_game_number(5_000_000 * lv)}｜"
+                     f"灵石+{_format_game_number(2_000_000 * lv)}" + field_note + tier_note)
         if page.get("ok"):
             if page.get("learned"):
                 add_accum(doc, int(page.get("reward") or 0))
@@ -883,8 +887,8 @@ def dungeons_catalog_data(doc: Any) -> dict[str, Any]:
         if d.get("skills"):
             chances.append("神术：" + "、".join(name for name, _chance in d["skills"]))
 
-        guaranteed = (f"{d['medium']}×{d['amount']}｜修为+{5_000_000 * req:,}｜"
-                      f"血气+{5_000_000 * req:,}｜灵石+{2_000_000 * req:,}｜积淀+{d['accum']}")
+        guaranteed = (f"{d['medium']}×{d['amount']}｜修为+{_format_game_number(5_000_000 * req)}｜"
+                      f"血气+{_format_game_number(5_000_000 * req)}｜灵石+{_format_game_number(2_000_000 * req)}｜积淀+{d['accum']}")
         if d.get("field_page"):
             guaranteed += "｜场域残图"
         tiers = reward_tiers_of(d)
@@ -894,7 +898,7 @@ def dungeons_catalog_data(doc: Any) -> dict[str, Any]:
         desc = "\n".join((
             status,
             f"门槛：花粉境 {req} 阶｜位面 {need_plane}（当前：{current_plane}）",
-            f"耗时：{minutes_of(doc, d)} 分钟｜消耗：修为 {cost['xiuwei']:,}、血气 {cost['xueqi']:,}、灵石 {cost['lingshi']:,}、寿元 {cost['shouyuan']}",
+            f"耗时：{minutes_of(doc, d)} 分钟｜消耗：修为 {_format_game_number(cost['xiuwei'])}、血气 {_format_game_number(cost['xueqi'])}、灵石 {_format_game_number(cost['lingshi'])}、寿元 {cost['shouyuan']}",
             f"通关保底：{guaranteed}",
             "随机机缘：" + "、".join(chances),
             "额外奖励池（级联抽取）：" + tier_text,
@@ -928,8 +932,8 @@ def dungeons_text(doc: Any) -> str:
             status = f"需身处{need_plane}"
         lines.append(f"· {d['name']}｜需花粉境 {d['req']} 阶｜位面 {need_plane}｜"
                      f"{minutes_of(doc, d)} 分钟｜{status}")
-        lines.append(f"  入场消耗：修为 {cost['xiuwei']:,}｜血气 {cost['xueqi']:,}｜"
-                     f"灵石 {cost['lingshi']:,}｜寿元 {cost['shouyuan']}")
+        lines.append(f"  入场消耗：修为 {_format_game_number(cost['xiuwei'])}｜血气 {_format_game_number(cost['xueqi'])}｜"
+                     f"灵石 {_format_game_number(cost['lingshi'])}｜寿元 {cost['shouyuan']}")
         fruit_chance = min(0.28, 0.08 + int(d["req"]) * 0.01)
         chances = [f"异果 {fruit_chance:.0%}", f"{d['gongfa']}传承 {float(d['gongfa_rate']):.0%}",
                    f"祖种 {ANCESTOR_SEED_CHANCE:.2%}"]
@@ -937,8 +941,8 @@ def dungeons_text(doc: Any) -> str:
             chances.append(f"本源圣药 {float(d['herb_rate']):.0%}")
         if d.get("skills"):
             chances.append("神术：" + "、".join(name for name, _chance in d["skills"]))
-        guaranteed = f"通关保底：{d['medium']}×{d['amount']}｜修为+{5_000_000 * int(d['req']):,}｜"
-        guaranteed += f"血气+{5_000_000 * int(d['req']):,}｜灵石+{2_000_000 * int(d['req']):,}｜积淀+{d['accum']}"
+        guaranteed = f"通关保底：{d['medium']}×{d['amount']}｜修为+{_format_game_number(5_000_000 * int(d['req']))}｜"
+        guaranteed += f"血气+{_format_game_number(5_000_000 * int(d['req']))}｜灵石+{_format_game_number(2_000_000 * int(d['req']))}｜积淀+{d['accum']}"
         if d.get("field_page"):
             guaranteed += "｜场域残图"
         lines.append(guaranteed + "；随机机缘：" + "、".join(chances))

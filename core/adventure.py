@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -115,7 +119,7 @@ def tower_fight(
         d2["hp"] = me_hp + reward * 21  # 原版直接加气血，不截到血量上限
         msg = (f"镇妖塔第 {floor + 1} 层·未知妖物被斩落！\n"
                + "\n".join(log[-4:])
-               + f"\n✅ 层数 +5（当前 {d2['tower_floor']}），灵石 +{reward:,}，气血回复 {reward * 21:,}")
+               + f"\n✅ 层数 +5（当前 {d2['tower_floor']}），灵石 +{_format_game_number(reward)}，气血回复 {_format_game_number(reward * 21)}")
         return True, msg, d2, {"stones": reward}
     if me_hp > 0:  # 1000-round implementation guard; no loss/reward on a stalled fight
         return True, f"【镇妖塔】战斗达到1000合安全上限，未结算损失。\n" + "\n".join(log[-4:]), d2, {"stones": 0}
@@ -123,7 +127,7 @@ def tower_fight(
     penalty = reward * 2
     msg = (f"镇妖塔第 {floor + 1} 层·不敌未知妖物……\n"
            + "\n".join(log[-4:])
-           + f"\n❌ 灵石 −{penalty:,}（养伤费用），层数不变。变强再来！")
+           + f"\n❌ 灵石 −{_format_game_number(penalty)}（养伤费用），层数不变。变强再来！")
     return True, msg, d2, {"stones": -penalty}
 
 
@@ -174,12 +178,12 @@ def pet_explore_start(doc: Mapping, now: float, rng: random.Random) -> tuple[boo
     if ext.get("pet_explore"):
         return False, f"{ext['pet_explore'].get('name')} 正在秘境探索中，耐心等候其归来！", {}
     if int(doc.stones) < PET_EXPLORE_COST:
-        return False, f"需要 {PET_EXPLORE_COST:,} 灵石作为寻宝资费！", {}
+        return False, f"需要 {_format_game_number(PET_EXPLORE_COST)} 灵石作为寻宝资费！", {}
     place = rng.choice(TOWER_PLACES)
     st = {"name": str(pet["name"]), "ts": now, "place": place}
     lines = (
         f"{pet['name']}长啸一声，化作一道流光遁入「{place}」寻访仙缘！\n"
-        f"（消耗灵石 {PET_EXPLORE_COST:,}；{PET_EXPLORE_MIN_MINUTES} 分钟后可 #结束仙宠寻宝，"
+        f"（消耗灵石 {_format_game_number(PET_EXPLORE_COST)}；{PET_EXPLORE_MIN_MINUTES} 分钟后可 #结束仙宠寻宝，"
         f"每 4 分钟计 1 次收获，最多 {PET_EXPLORE_MAX_COUNT} 次）"
     )
     return True, lines, st

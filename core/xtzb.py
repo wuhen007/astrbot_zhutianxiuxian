@@ -34,6 +34,10 @@ shortcut：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 import time
@@ -604,7 +608,7 @@ def catalog(name: str = "") -> str:
         info = CATALOG[key]
         lines = [f"【{key}】{info['title']}",
                  f"被动：{info['passive']}",
-                 f"本体：三维各 +{int(FLAT_ALL * info.get('flat_mult', 1)):,}｜暴击 +{BAO_FLAT:.0%}"]
+                 f"本体：三维各 +{_format_game_number(int(FLAT_ALL * info.get('flat_mult', 1)))}｜暴击 +{BAO_FLAT:.0%}"]
         auths = info.get("auth") or ()
         lines.append("权柄：" + ("、".join(auths) if auths else "无主动权柄（纯被动）"))
         for a in auths:
@@ -648,7 +652,7 @@ def panel(doc: Any, world: Mapping[str, Any], now: float | None = None) -> str:
 def rules_text() -> str:
     return "\n".join([
         "【先天至宝规则】",
-        f"· 共 {len(CATALOG)} 件；本体三维各 +{FLAT_ALL:,}、暴击 +{BAO_FLAT:.0%}（逐装备槽累计）。",
+        f"· 共 {len(CATALOG)} 件；本体三维各 +{_format_game_number(FLAT_ALL)}、暴击 +{BAO_FLAT:.0%}（逐装备槽累计）。",
         "· 一人同时只执掌 1 件；全服本体唯一（owners 单键），重复择主只能得 7 日投影（属性为 0）。",
         "· 获取：参与「#观摩灵宝」或「#至宝择主」加入位面坐标上的 24 小时公开争夺；冠军得本体、次席与第三名得七日投影。",
         "· 权柄统一网关：执掌校验 → CD（原版毫秒，本移植秒）→ 落库。",
@@ -1310,7 +1314,7 @@ def capture_landscape(doc: Any, world: dict[str, Any], arg: str,
                   "invited": list(st.get("landscape_invite") or [])})
     _mark_cd(st, "收摄山河", now)
     save(doc, st)
-    return _ok(f"【收摄山河】{src} 投影展开 6 小时，每小时修为 +{base:,} / 灵石 +{base // 2:,}。\n"
+    return _ok(f"【收摄山河】{src} 投影展开 6 小时，每小时修为 +{_format_game_number(base)} / 灵石 +{_format_game_number(base // 2)}。\n"
                f"#山河收获 领取累计产出（受邀者共享）。")
 
 
@@ -1357,7 +1361,7 @@ def landscape_harvest(doc: Any, world: dict[str, Any],
     stones = int(mine["hourly"]["stones"]) * hours
     doc.exp = int(getattr(doc, "exp", 0) or 0) + exp
     doc.stones = int(getattr(doc, "stones", 0) or 0) + stones
-    return _ok(f"【山河收获】{hours} 个时辰：修为 +{exp:,}｜灵石 +{stones:,}。")
+    return _ok(f"【山河收获】{hours} 个时辰：修为 +{_format_game_number(exp)}｜灵石 +{_format_game_number(stones)}。")
 
 
 def decree(doc: Any, world: dict[str, Any], arg: str,
@@ -1411,7 +1415,7 @@ def borrow_decree(doc: Any, world: dict[str, Any], now: float,
     world["decree"] = d
     doc.exp = int(getattr(doc, "exp", 0) or 0) + exp
     doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + blood
-    return _ok(f"【借人皇气运修炼】同位面领取 1200 分钟闭关收益：修为 +{exp:,}｜血气 +{blood:,}。")
+    return _ok(f"【借人皇气运修炼】同位面领取 1200 分钟闭关收益：修为 +{_format_game_number(exp)}｜血气 +{_format_game_number(blood)}。")
 
 
 def protect_reincarnation(doc: Any, world: Mapping[str, Any], target: str,
@@ -1779,7 +1783,7 @@ def bodhi(doc: Any, world: Mapping[str, Any],
     _mark_cd(st, "菩提悟道", now)
     save(doc, st)
     return _ok(f"【菩提悟道】72 时辰闭关收益（修炼倍率 ×{cultivation_multiplier:g}）："
-               f"修为与血气各 +{exp:,}。\n{enlightenment}")
+               f"修为与血气各 +{_format_game_number(exp)}。\n{enlightenment}")
 
 
 def cleanse_causality(doc: Any, world: Mapping[str, Any],
@@ -1806,7 +1810,7 @@ def temper_spirit(doc: Any, world: Mapping[str, Any],
         y["max"] = cur_max + gain
         y["cur"] = min(int(y["max"]), int(y.get("cur", 0) or 0) + max(1, int(y["max"] * 0.5)))
         _ys.save(doc, y)
-        txt = f"元神上限 +{gain:,}（现 {y['max']:,}），回 50% 元神"
+        txt = f"元神上限 +{_format_game_number(gain)}（现 {_format_game_number(y['max'])}），回 50% 元神"
     except Exception:
         txt = "元神尚未凝练，权柄暂存为淬神层数"
     st["temper"] = int(st.get("temper", 0) or 0) + 1
@@ -1825,7 +1829,7 @@ def synthesize_eternal(doc: Any, inv: Mapping[str, int], world: dict[str, Any],
             return _no("永恒仙图正在他人手中孕育。")
         elapsed = max(0, int(world_year) - int(e.get("started_world_year", 0) or 0))
         if elapsed < ETERNAL_GESTATION:
-            return _ok(f"【永恒仙图】仍在孕育（诸天纪年 {elapsed:,}/{ETERNAL_GESTATION:,} 年）。")
+            return _ok(f"【永恒仙图】仍在孕育（诸天纪年 {_format_game_number(elapsed)}/{_format_game_number(ETERNAL_GESTATION)} 年）。")
         e["status"] = "formed"
         e["formed_at"] = now
         e["formed_world_year"] = int(world_year)
@@ -1888,7 +1892,7 @@ def synthesize_eternal(doc: Any, inv: Mapping[str, int], world: dict[str, Any],
                         "ready_world_year": int(world_year) + ETERNAL_GESTATION}
     save(doc, st)
     return _ok("【合成永恒仙图】九宝归位、界核×9 / 宇宙核心×1 / 鸿蒙道火入炉，\n"
-               f"仙图开始孕育 {ETERNAL_GESTATION:,} 个世界年，到期后再次发送 #合成永恒仙图 令其成形。", delta)
+               f"仙图开始孕育 {_format_game_number(ETERNAL_GESTATION)} 个世界年，到期后再次发送 #合成永恒仙图 令其成形。", delta)
 
 
 def eternal_history(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:

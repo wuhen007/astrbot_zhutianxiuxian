@@ -7217,7 +7217,7 @@ async def main():
     assert adm52.invite_pack(3)[1]["超越宝盒"] == 15, "档 3 叠加后共 15"
     assert adm52.invite_pack(4)[0] and set(adm52.invite_pack(4)[1]) == set(adm52.INVITE_BASE_ITEMS)
     assert not adm52.invite_pack(5)[0]
-    assert "灵石 ×100,000,000" in adm52.invite_text(2, "甲")
+    assert "灵石 ×1亿" in adm52.invite_text(2, "甲")
 
     # ⑤ 诸天初始化：二次确认 / 超时 / 码错 / 取消
     st52["init"] = None

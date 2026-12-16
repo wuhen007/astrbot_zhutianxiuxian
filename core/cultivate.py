@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
+
+format_large_number = _format_game_number
 import math
 import random
 import time
@@ -128,7 +134,7 @@ def end_cultivate_with_treasures(
         extra = max(0, int(base_gain * 0.15))
         result.exp += extra
         delta["魔界秘宝"] = -1
-        msg += f"\n消耗【魔界秘宝】，额外修为 +{extra:,}。"
+        msg += f"\n消耗【魔界秘宝】，额外修为 +{_format_game_number(extra)}。"
     linggen = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), dict) else {}
     if (int(inv.get("神界秘宝", 0) or 0) > 0 and modao < 1
             and (str(linggen.get("type") or "") == "转生"
@@ -136,7 +142,7 @@ def end_cultivate_with_treasures(
         extra = max(0, int(base_gain * 0.10))
         result.ext["xueqi"] = int(result.ext.get("xueqi", 0) or 0) + extra
         delta["神界秘宝"] = -1
-        msg += f"\n消耗【神界秘宝】，额外血气 +{extra:,}。"
+        msg += f"\n消耗【神界秘宝】，额外血气 +{_format_game_number(extra)}。"
     return ok, msg, result, delta
 
 
@@ -194,13 +200,13 @@ def _end_cultivate(
     if transformed:
         awarded = int(gained * max(0.0, float(lian.get("ratio", 1.0))))
         d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + awarded
-        buff_notes.append(f"炼神之力发动，本次修炼化为血气 +{awarded:,}")
+        buff_notes.append(f"炼神之力发动，本次修炼化为血气 +{_format_game_number(awarded)}")
     else:
         d.exp += gained
     imperial_blood = int(gained * 0.35) if decree_active else 0
     if imperial_blood:
         d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + imperial_blood
-        buff_notes.append(f"人皇敕令额外淬炼血气 +{imperial_blood:,}")
+        buff_notes.append(f"人皇敕令额外淬炼血气 +{_format_game_number(imperial_blood)}")
     if int(float(big.get("times", 0) or 0)) > 0:
         left = int(float(big["times"])) - 1
         if left > 0:
@@ -325,8 +331,8 @@ def end_work(
     d.stones += gained
     tail = "（已到计划时长，按计划结算）" if planned and credited >= int(planned) else ""
     return True, (
-        f"降妖归来（{int(elapsed)} 分钟，计 {floored} 分钟）：灵石 +{gained:,}{tail}。\n"
-        f"当前家底：{d.stones:,} 灵石"
+        f"降妖归来（{int(elapsed)} 分钟，计 {floored} 分钟）：灵石 +{_format_game_number(gained)}{tail}。\n"
+        f"当前家底：{_format_game_number(d.stones)} 灵石"
     ), d
 
 
@@ -519,7 +525,7 @@ def body_breakthrough(
         return False, f"仙道潜力不足：本次破体需 {potential_cost} 点（当前 {potential}）。", 0
     cost = int(round(float(row.get("exp", 0) or 0) * talent_cost) * cost_scale * factor + 0.999)
     if xueqi < cost:
-        return False, f"突破【{nxt['level']}】需血气 {cost:,}（当前 {int(xueqi):,}）。", 0
+        return False, f"突破【{nxt['level']}】需血气 {_format_game_number(cost)}（当前 {_format_game_number(int(xueqi))}）。", 0
     prob = max(0.01, 1 - (idx + 1) / 60) + max(-0.9, float(success_bonus or 0)) + talent_rate + float(rate_bonus)
     if luck:
         prob += (1 - prob) * 0.5
@@ -528,14 +534,14 @@ def body_breakthrough(
         doc.physique_index = idx + 1
         doc.ext["potential"] = max(0, potential - potential_cost)
         return True, (f"炼体突破成功，肉身升华！\n"
-                      f"【{row['level']}】→【{nxt['level']}】｜血气 -{cost:,}｜潜力 -{potential_cost}"), cost
+                      f"【{row['level']}】→【{nxt['level']}】｜血气 -{_format_game_number(cost)}｜潜力 -{potential_cost}"), cost
     roll = rng.random()
     if one_key:
         loss_rate = (0.4, 0.2, 0.1, 0.05, 0.0)[min(4, int(roll * 5))]
     else:
         loss_rate = 0.4 if roll > 0.9 else 0.2 if roll > 0.8 else 0.1 if roll > 0.7 else 0.0
     lost = int(cost * loss_rate)
-    return False, ("炼体突破失败！" + (f"气血逆冲，损失 {lost:,} 血气。" if lost else "")), lost
+    return False, ("炼体突破失败！" + (f"气血逆冲，损失 {_format_game_number(lost)} 血气。" if lost else "")), lost
 
 
 def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
@@ -547,11 +553,11 @@ def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
     lines = [
         "--- 炼体 ---",
         f"境界：{row['level']}（第 {int(doc.physique_index) + 1} 重）",
-        f"肉身：攻 {int(row.get('基础攻击', 0)):,}｜防 {int(row.get('基础防御', 0)):,}"
-        f"｜血 {int(row.get('基础血量', 0)):,}｜暴 {float(row.get('基础暴击', 0)):.0%}",
+        f"肉身：攻 {_format_game_number(int(row.get('基础攻击', 0)))}｜防 {_format_game_number(int(row.get('基础防御', 0)))}"
+        f"｜血 {_format_game_number(int(row.get('基础血量', 0)))}｜暴 {float(row.get('基础暴击', 0)):.0%}",
     ]
     if nxt:
-        lines.append(f"下境：{nxt['level']}｜突破耗血气 {cost:,}"
+        lines.append(f"下境：{nxt['level']}｜突破耗血气 {_format_game_number(cost)}"
                      f"｜潜力 {player_breakthrough_potential_cost(doc, int(doc.physique_index) + 1)}"
                      f"｜成功率 ≥{max(1, int((1 - (int(doc.physique_index) + 1) / 60
                                                    + physique_breakthrough_bonus(doc)[1]) * 100))}%")

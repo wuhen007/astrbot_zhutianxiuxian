@@ -12,6 +12,10 @@ W7-1：补命宫拓碑扩槽（≤3）、轮回命签抽取附加词条、主+�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from typing import Any, Mapping
 
@@ -319,7 +323,7 @@ def reroll(doc: PlayerDoc, content: Any, rng: random.Random,
     if isinstance(doc.ext.get("mingge_pending"), dict):
         return False, "请先选择或保留当前批量重抽结果，再改换主命格。"
     if int(doc.stones) < REROLL_COST:
-        return False, f"改命需 {REROLL_COST:,} 灵石逆天改运（当前 {int(doc.stones):,}）。"
+        return False, f"改命需 {_format_game_number(REROLL_COST)} 灵石逆天改运（当前 {_format_game_number(int(doc.stones))}）。"
     new = roll(content, rng)
     if not new:
         return False, "命格天机暂不可测（词条表缺失）。"
@@ -331,7 +335,7 @@ def reroll(doc: PlayerDoc, content: Any, rng: random.Random,
     doc.ext["mingge"] = dict(new)
     apply_initial(doc, era_index)
     return True, (f"【改命】天机重演——{old_name} → 【{new.get('name')}】\n"
-                  f"灵石 -{REROLL_COST:,}\n\n{draw_message(new, doc.name or '道友')}")
+                  f"灵石 -{_format_game_number(REROLL_COST)}\n\n{draw_message(new, doc.name or '道友')}")
 
 def text(doc: PlayerDoc) -> str:
     m = identity_of(doc)
@@ -350,7 +354,7 @@ def text(doc: PlayerDoc) -> str:
              f"总效果：{'、'.join(f'{k} {v:g}' if not isinstance(v, bool) else k for k, v in effects_of(doc).items()) or '无'}"]
     for i, e in enumerate(extras, 1):
         lines.append(f"· 附加 {i}【{e.get('name')}】{'⚠负面' if e.get('isNegative') else ''}")
-    lines.append(f"改命：#改命（{REROLL_COST:,} 灵石）｜拓碑：#命宫拓碑（{SLOT_ITEM}×1）"
+    lines.append(f"改命：#改命（{_format_game_number(REROLL_COST)} 灵石）｜拓碑：#命宫拓碑（{SLOT_ITEM}×1）"
                  f"｜抽词条：#抽取命格词条（{EXTRACT_ITEM}×1）")
     return "\n".join(lines)
 

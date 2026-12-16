@@ -15,6 +15,10 @@ shortcut: 10 条数值无上游出处（data.jineng 缺失），按同档位技�
 
 from __future__ import annotations
 
+try:
+    from ...infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from collections.abc import Mapping
 from typing import Any
@@ -213,7 +217,7 @@ def _apply_skill(duel: dict[str, Any], key: str, name: str, rnd: int,
     elif kind == "heal_self":
         gain = max(1, int(me["hp_max"] * pr))
         me["hp"] = min(me["hp_max"], me["hp"] + gain)
-        log.append(f"{me['name']} 回复 {gain:,} 气血。")
+        log.append(f"{me['name']} 回复 {_format_game_number(gain)} 气血。")
     elif kind == "hot":
         _stack(me, "hot", pr, until)
     elif kind in ("atk_down", "def_down"):
@@ -239,7 +243,7 @@ def _act(duel: dict[str, Any], key: str, rnd: int, log: list[str],
     if hot > 0:
         gain = max(1, int(me["hp_max"] * hot))
         me["hp"] = min(me["hp_max"], me["hp"] + gain)
-        log.append(f"{me['name']} 受祝水咒滋养，回复 {gain:,} 气血。")
+        log.append(f"{me['name']} 受祝水咒滋养，回复 {_format_game_number(gain)} 气血。")
 
     name = str(duel["actions"].get(key) or "")
     if name and _active(me["buff"], "sealed", rnd) > 0:
@@ -258,8 +262,8 @@ def _act(duel: dict[str, Any], key: str, rnd: int, log: list[str],
     orb = int(atk * float(me.get("orb") or 0.0))
     dmg = int((dmg + orb + int(me["defense"] * 0.1)) * mult)
     foe["hp"] = max(0, int(foe["hp"]) - dmg)
-    log.append(f"{me['name']} {'暴击' if crit else '普攻'}造成 {dmg:,} 伤害，"
-               f"{foe['name']} 剩余 {foe['hp']:,}/{foe['hp_max']:,}。")
+    log.append(f"{me['name']} {'暴击' if crit else '普攻'}造成 {_format_game_number(dmg)} 伤害，"
+               f"{foe['name']} 剩余 {_format_game_number(foe['hp'])}/{_format_game_number(foe['hp_max'])}。")
     return name
 
 
@@ -305,8 +309,8 @@ def status_text(duel: Mapping[str, Any], uid: str, now: float) -> str:
     me = duel[key] if key else duel["a"]
     foe = duel["b" if key == "a" else "a"]
     lines = [f"【斗法】第 {duel['round']} 回合｜{duel['phase']}",
-             f"{me['name']} {me['hp']:,}/{me['hp_max']:,}（{int(me['hp'] / max(1, me['hp_max']) * 100)}%）",
-             f"{foe['name']} {foe['hp']:,}/{foe['hp_max']:,}（{int(foe['hp'] / max(1, foe['hp_max']) * 100)}%）"]
+             f"{me['name']} {_format_game_number(me['hp'])}/{_format_game_number(me['hp_max'])}（{int(me['hp'] / max(1, me['hp_max']) * 100)}%）",
+             f"{foe['name']} {_format_game_number(foe['hp'])}/{_format_game_number(foe['hp_max'])}（{int(foe['hp'] / max(1, foe['hp_max']) * 100)}%）"]
     if me["picks"]:
         lines.append("你的技能：" + "｜".join(
             f"{n}(CD{me['cd'].get(n, 0)})" for n in me["picks"]))

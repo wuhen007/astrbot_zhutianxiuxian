@@ -15,6 +15,10 @@
 
 from __future__ import annotations
 
+try:
+    from ...infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Mapping, MutableMapping
@@ -97,7 +101,7 @@ def _try_revive(f: Fighter, hp: Any, idx: int | str, log: list[str], rng: random
             hp[idx] = max(1, int(round(f.hp_max * heal_pct)))
             f.hp = int(hp[idx])
             log.append(f"【春秋蝉·逆流光阴】{f.name}体内春秋蝉振翅，"
-                       f"光阴逆流至致命一击发生之前！（{hp[idx]:,} 气血）")
+                       f"光阴逆流至致命一击发生之前！（{_format_game_number(hp[idx])} 气血）")
             return True
     rev = f.eff("revive")
     if f.eff("revive_disabled") or f.eff("sealed") or not isinstance(rev, dict) or rev.get("used"):
@@ -207,7 +211,7 @@ def _endless_procs_tick(atk_u: Fighter, def_u: Fighter, hp: list[int], i: int, j
         dealt, absorbed = _endless_hit_enemy(def_u, hp, j, amount)
         log.append(f"第{round_no}回合：{label}追加 {dealt} 点伤害"
                    + (f"（护盾吸收 {absorbed}）" if absorbed else "")
-                   + f"，{def_u.name}剩余 {hp[j]:,}")
+                   + f"，{def_u.name}剩余 {_format_game_number(hp[j])}")
         if proc.get("selfDamagePct"):
             rate = _endless_proc_self_damage(proc, atk_u)
             if rate > 0:
@@ -334,7 +338,7 @@ def _dao_treasure_law_damage(attacker: Fighter, defender: Fighter, damage: int,
     attacker.effects["dao_treasure_law_counter"] = 0
     cap = max(1, int(defender.hp_max * (0.1 if defender.tags.get("boss") else 0.3)))
     extra = max(1, min(int(max(0, damage) * 0.7), cap))
-    log.append(f"【万法反演】三道法痕归一，追加 {extra:,} 点法则伤害。")
+    log.append(f"【万法反演】三道法痕归一，追加 {_format_game_number(extra)} 点法则伤害。")
     return damage + extra
 
 
@@ -363,7 +367,7 @@ def _low_hp_shield(target: Fighter, hp_before: int, damage: int) -> tuple[int, i
     target.effects["shield"] = int(target.eff("shield", 0) or 0) + shield - absorbed
     target.effects["low_hp_shield_used"] = True
     hp_after = max(0, threshold_hp - (spill - absorbed))
-    return hp_after, hp_before - hp_after, f"（低血护盾触发，生成 {shield:,}）"
+    return hp_after, hp_before - hp_after, f"（低血护盾触发，生成 {_format_game_number(shield)}）"
 
 
 # ------------------------------------------------------- 技能池结算（W1-5）
@@ -421,7 +425,7 @@ def try_heal_skills(f: Fighter, hp: list[int], idx: int, rng: random.Random,
         hp[idx] = min(f.hp_max, hp[idx] + gained)
         _spend(f, sk)
         log.append(f"【{sk.get('name')}】{sk.get('msg1', '')}"
-                   f"｜{f.name} 回复 {hp[idx] - before:,}，血量 {hp[idx]}")
+                   f"｜{f.name} 回复 {_format_game_number(hp[idx] - before)}，血量 {hp[idx]}")
 
 
 def roll_attack_skills(
@@ -584,7 +588,7 @@ def _tick_gongfa_negative(unit: Fighter, hp: Any, index: int | str, log: list[st
     hp[index] = max(0, int(hp[index]) - damage)
     unit.hp = hp[index]
     negative["turns"] = max(0, int(negative.get("turns", 0) or 0) - 1)
-    log.append(f"【{negative.get('name') or '负面效果'}】{unit.name}受到持续伤害 {damage:,}，剩余 {hp[index]:,} 气血。")
+    log.append(f"【{negative.get('name') or '负面效果'}】{unit.name}受到持续伤害 {_format_game_number(damage)}，剩余 {_format_game_number(hp[index])} 气血。")
     if not negative["turns"]:
         unit.effects.pop("gongfa_negative", None)
     return hp[index] <= 0
@@ -663,7 +667,7 @@ def roll_defense_skills(
             hp[attacker_index] = max(0, int(hp[attacker_index]) - reflected)
             attacker.hp = hp[attacker_index]
             if reflected:
-                extra.append(f"【{sk.get('name')}】反弹 {reflected:,} 点伤害。")
+                extra.append(f"【{sk.get('name')}】反弹 {_format_game_number(reflected)} 点伤害。")
         sr = float(sk.get("持续减伤", 0) or 0)
         if sr > 0 and int(sk.get("持续减伤回合", 0) or 0) > 0:
             def_u.effects["damage_reduction"] = max(
@@ -1414,7 +1418,7 @@ def run_raid(
                 state["ordinary_revive_used"] = True
 
             player.hp = hp[pk]
-            log.append(f"【{name}】{player.name} {revive.get('msg2') or '生机重燃'}，恢复 {hp[pk]:,} 点气血！")
+            log.append(f"【{name}】{player.name} {revive.get('msg2') or '生机重燃'}，恢复 {_format_game_number(hp[pk])} 点气血！")
             if attack_bonus or defense_bonus:
                 log.append(f"复生三维成长：攻 +{attack_bonus:.1%} / 防 +{defense_bonus:.1%}。")
             if immunity:
@@ -1436,8 +1440,8 @@ def run_raid(
             hp[pk] = player.hp = player.hp_max
             log.append(
                 f"【鹿目圆·契约】{player.name}化身为「圆神」，"
-                f"攻击 {original[0]:,}→{player.atk:,}、防御 {original[1]:,}→{player.defense:,}、"
-                f"生命 {original[2]:,}→{player.hp_max:,}。"
+                f"攻击 {_format_game_number(original[0])}→{_format_game_number(player.atk)}、防御 {_format_game_number(original[1])}→{_format_game_number(player.defense)}、"
+                f"生命 {_format_game_number(original[2])}→{_format_game_number(player.hp_max)}。"
             )
             return True
         return False
@@ -1591,7 +1595,7 @@ def run_raid(
                     phases.append(phase_name)
                     log.append(
                         f"【{phase_name}】{boss.name} 气血尽而复生，三维 ×{phase_mult:g}，"
-                        f"满血 {hp[bkey]:,}！（剩余复活 {phase_left} 次）"
+                        f"满血 {_format_game_number(hp[bkey])}！（剩余复活 {phase_left} 次）"
                     )
                 elif hp[bkey] <= 0:
                     win = True
@@ -1617,7 +1621,7 @@ def run_raid(
     }
     log.append("--- 讨伐结束 ---")
     log.append(f"【{'玩家胜利' if win else 'BOSS胜利'}】共 {rounds} 回合，"
-               f"{boss.name} 剩余气血 {hp[bkey]:,} / {boss.hp_max:,}，"
+               f"{boss.name} 剩余气血 {_format_game_number(hp[bkey])} / {_format_game_number(boss.hp_max)}，"
                f"存活 {len(survivors)}/{len(players)} 人")
     return RaidResult(
         win=win, log=log, damage=damage, boss_hp=max(0, hp[bkey]),

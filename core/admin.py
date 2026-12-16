@@ -18,6 +18,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any, Iterable, Mapping
 
@@ -405,7 +409,7 @@ def invite_text(tier: int, target: str) -> str:
     _ok, items, bonus = invite_pack(tier)
     lines = [f"--- 拉新奖励 · 档{tier} ---", f"已发放给 {target}："]
     lines += [f"· {n} ×{q}" for n, q in items.items()]
-    lines.append(f"· 灵石 ×{INVITE_BASE_STONES:,}")
+    lines.append(f"· 灵石 ×{_format_game_number(INVITE_BASE_STONES)}")
     lines.append(f"附加：{bonus}")
     return "\n".join(lines)
 

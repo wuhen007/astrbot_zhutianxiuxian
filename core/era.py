@@ -21,6 +21,10 @@ shortcut（与原版差异）：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from datetime import datetime, timedelta
@@ -410,16 +414,16 @@ def panel(state: Mapping, now: float, tick_seconds: float = DEFAULT_TICK_HOURS *
     one, two, three = seal_rates(st)
     lines = [
         "--- 当前时代 ---",
-        f"{cur['icon']} {cur['name']}｜第 {cur['epoch']} 纪元·第 {cur['years']:,} 年",
+        f"{cur['icon']} {cur['name']}｜第 {cur['epoch']} 纪元·第 {_format_game_number(cur['years'])} 年",
         f"{cur['desc']}",
         f"时代进度：{bar} {cur['years'] / ERA_YEARS:.1%}"
-        f"（{remain:,} 年后入{nxt['name']}，约 {hours_left:.1f} 小时）",
+        f"（{_format_game_number(remain)} 年后入{nxt['name']}，约 {hours_left:.1f} 小时）",
         "--- 天地法则 ---",
         f"练气：突破成功率 {cur['qi_rate'] * 100:+.0f}%｜消耗 ×{cur['qi_cost']:.1f}",
         f"炼体：突破成功率 {cur['body_rate'] * 100:+.0f}%｜消耗 ×{cur['body_cost']:.1f}",
         f"秘境出金：低 {one:.2f}｜中 {two:.2f}｜高 {three:.2f}",
         f"修行建议：{advice(cur)}",
-        f"世界总年数：{st['years_total']:,}｜被封印修士：{sealed_count} 人",
+        f"世界总年数：{_format_game_number(st['years_total'])}｜被封印修士：{sealed_count} 人",
     ]
     return "\n".join(lines)
 

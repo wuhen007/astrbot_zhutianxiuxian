@@ -7,6 +7,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -291,7 +295,7 @@ def sign_in(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
     remembered, _note = plane.remember(doc, "太初星墟")
     message = (
         f"【巡界签到】\n连续签到：{streak} 天｜累计：{total} 天\n"
-        f"获得修为与血气各 {gain:,}、巡界玉符×{passes}"
+        f"获得修为与血气各 {_format_game_number(gain)}、巡界玉符×{passes}"
         + (f"、{'、'.join(extras)}" if extras else "")
         + ("\n巡界司已将「太初星墟」坐标烙入你的星图。" if remembered else "")
         + "\n连续签到可为裂界探索提供最高 7% 成功率加成。"
@@ -374,7 +378,7 @@ def _payout(g: dict, doc: Any, rift: Mapping, status: str) -> str:
     doc.ext["xueqi"] = int(float(doc.ext.get("xueqi", 0) or 0) + gain)
     label = {"cleared": "通关", "withdrew": "撤离", "expired": "裂界闭合", "failed": "远征失败"}.get(status, status)
     note = (f"【{label}】战利品 {secured} × 锚定加成 {multiplier:.2f} → 界源 +{source}\n"
-            f"修为 +{gain:,}｜血气 +{gain:,}（现有界源 {source_of(doc)}）")
+            f"修为 +{_format_game_number(gain)}｜血气 +{_format_game_number(gain)}（现有界源 {source_of(doc)}）")
     exp.update({"status": status, "settled": True, "secured": secured,
                 "settled_at": time.time(), "settlement_note": note})
     stored = find_rift(g, str(exp.get("id") or ""))

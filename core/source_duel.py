@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 import time
@@ -317,13 +321,13 @@ def format_cut(stones: list[Mapping], base_source: int, source: int,
     for stone in stones:
         lines.append(
             f"· [{stone['id']}] {stone['name']}：{stone['outcome_name']}，"
-            f"{int(stone['source_value']):,} 源石｜{stone['clue']}")
+            f"{_format_game_number(int(stone['source_value']))} 源石｜{stone['clue']}")
     if resonance:
         lines.append(
             f"石相【{resonance['name']}】×{float(resonance['multiplier']):g}"
-            f"（基础 {int(base_source):,} → {int(source):,} 源石）")
+            f"（基础 {_format_game_number(int(base_source))} → {_format_game_number(int(source))} 源石）")
     else:
-        lines.append(f"切源合计：{int(source):,} 源石")
+        lines.append(f"切源合计：{_format_game_number(int(source))} 源石")
     return lines
 
 

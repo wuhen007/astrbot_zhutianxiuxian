@@ -8,6 +8,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from typing import Any
 
 MAX_LAYERS = 10
@@ -31,9 +35,9 @@ def refine(doc: Any, treasure_name: str) -> tuple[bool, str]:
     cost_lingshi = 100_000_000
     cost_yuanshi = 20_000_000
     if int(doc.stones) < cost_lingshi:
-        return False, f"熔炼需要灵石 {cost_lingshi:,}，家底不够。"
+        return False, f"熔炼需要灵石 {_format_game_number(cost_lingshi)}，家底不够。"
     if int(doc.ext.get("yuanshi", {}).get("amount", 0)) < cost_yuanshi:
-        return False, f"熔炼需要源石 {cost_yuanshi:,}，家底不够。"
+        return False, f"熔炼需要源石 {_format_game_number(cost_yuanshi)}，家底不够。"
         
     # 实际扣费
     doc.ext["lingbao_canpian"][treasure_name] = fragments - 20

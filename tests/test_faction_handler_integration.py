@@ -18,6 +18,7 @@ from unittest.mock import patch
 from core import activity, dispatch, extra_cultivation, faction, plane, suiyun, yuanshi
 from core.player import PlayerDoc
 from infra.db import DataBase
+from infra.number_format import format_large_number as _format_game_number
 from infra.player_locks import PlayerLockPool
 
 
@@ -47,6 +48,7 @@ def _extract_handlers():
         type_ignores=[],
     )
     env = {
+        "_format_game_number": _format_game_number,
         "PlayerDoc": PlayerDoc,
         "activity": activity,
         "ac_mod": activity,

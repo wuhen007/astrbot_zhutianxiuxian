@@ -40,6 +40,10 @@ shortcut（与原版的差异，均为折算或裁剪，不是遗漏未察觉）
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Mapping, Sequence
@@ -435,7 +439,7 @@ def settle(doc: Any, now: float, authority21: int,
         st["palace_at"] = float(st.get("palace_at", now) or now) + hours * HOUR
         gain_exp = hours * PALACE_EXP_PER_HOUR * 1000 * (int(getattr(doc, "realm_index", 0) or 0) + 1)
         doc.exp = int(getattr(doc, "exp", 0) or 0) + gain_exp
-        notes.append(f"【月华天宫】{hours} 时辰，修为 +{gain_exp:,}")
+        notes.append(f"【月华天宫】{hours} 时辰，修为 +{_format_game_number(gain_exp)}")
         if int(st.get("stage", 1) or 1) >= 4:
             world = doc.ext.get("xiaoshijie")
             lv = int(world.get("level", 1) or 1) if isinstance(world, Mapping) else 1
@@ -454,7 +458,7 @@ def settle(doc: Any, now: float, authority21: int,
         if stage == 4:
             st["power_at"] = now
         notes.append(f"【岁云·自动晋阶】境界达标，晋升【{STAGES[stage - 1]['name']}】"
-                     f"（炼化本源上限 {STAGES[stage - 1]['cap']:,}）")
+                     f"（炼化本源上限 {_format_game_number(STAGES[stage - 1]['cap'])}）")
         claimed = list(st.get("claimed") or [])
         if stage in (3, 5) and stage not in claimed:
             d, msg = stage_rewards(stage, treasure_taken)
@@ -507,7 +511,7 @@ def cultivate(doc: Any, now: float, rng: random.Random) -> tuple[bool, str, dict
     st["last_cultivate"] = now
     st["moonlight"] = int(st.get("moonlight", 0) or 0) + gain
     _save(doc, st)
-    return _ok(f"【云月修炼】引月华入脉，月华值 +{gain:,}，当前 {st['moonlight']:,} 点。\n"
+    return _ok(f"【云月修炼】引月华入脉，月华值 +{_format_game_number(gain)}，当前 {_format_game_number(st['moonlight'])} 点。\n"
                "月华可用于 #月华救赎；累计炼化所得另计 #云月之莲 养器。")
 
 
@@ -572,9 +576,9 @@ def lotus(doc: Any) -> str:
     total = int(st.get("lotus_moon", 0) or 0)
     lines = [
         "【云月之莲·月华养器】",
-        f"累计炼化月华：{total:,} 点｜每点攻/防/生命上限各 +{per:,}",
-        f"当前固定加成：{(total * per):,} × 三维" + ("（未装备本莲，暂不生效）" if not worn else "（已生效）"),
-        f"月华值（可消耗）：{int(st.get('moonlight', 0) or 0):,}｜炼化本源 {int(st.get('refined', 0) or 0):,}/{_spec(doc)['cap']:,}",
+        f"累计炼化月华：{_format_game_number(total)} 点｜每点攻/防/生命上限各 +{_format_game_number(per)}",
+        f"当前固定加成：{_format_game_number(total * per)} × 三维" + ("（未装备本莲，暂不生效）" if not worn else "（已生效）"),
+        f"月华值（可消耗）：{_format_game_number(int(st.get('moonlight', 0) or 0))}｜炼化本源 {_format_game_number(int(st.get('refined', 0) or 0))}/{_format_game_number(_spec(doc)['cap'])}",
         "注：#云月修炼 所得月华不计入养器，只有 #月华炼化 的收获才算。",
     ]
     return "\n".join(lines)
@@ -592,7 +596,7 @@ def refine(doc: Any, arg: str, now: float, rng: random.Random) -> tuple[bool, st
         return _no(f"禁术调息未毕，还需 {left / 3600:.1f} 小时方可再炼化。")
     cap = int(_spec(doc)["cap"])
     if int(st.get("refined", 0) or 0) >= cap:
-        return _no(f"炼化本源已满 {cap:,}，须晋升下一阶段才会清零。#岁云之力 查看晋阶条件。")
+        return _no(f"炼化本源已满 {_format_game_number(cap)}，须晋升下一阶段才会清零。#岁云之力 查看晋阶条件。")
     text = str(arg or "").strip()
     kind = next((k for k in REFINE_TARGETS if k in text), "邪祟" if text else "玩家")
     ceiling, chance = REFINE_TARGETS[kind]
@@ -624,8 +628,8 @@ def refine(doc: Any, arg: str, now: float, rng: random.Random) -> tuple[bool, st
     if locked:
         doc.exp = int(getattr(doc, "exp", 0) or 0) + 500_000
         extra = "｜【月华锁魂】搜魂必成，另得修为 +500,000"
-    return _ok(f"【月华炼化】{who}的本源融入月华：月华值 +{gain:,}、炼化本源 +{origin:,}"
-               f"（{st['refined']:,}/{cap:,}）｜云月之莲累计 +{gain:,} 点{extra}。")
+    return _ok(f"【月华炼化】{who}的本源融入月华：月华值 +{_format_game_number(gain)}、炼化本源 +{_format_game_number(origin)}"
+               f"（{_format_game_number(st['refined'])}/{_format_game_number(cap)}）｜云月之莲累计 +{_format_game_number(gain)} 点{extra}。")
 
 
 def soul_lock(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
@@ -655,7 +659,7 @@ def redeem(doc: Any, arg: str) -> tuple[bool, str, dict[str, int]]:
     cost = 200 if heavy else 100
     have = int(st.get("moonlight", 0) or 0)
     if have < cost:
-        return _no(f"月华不足：需 {cost:,} 点，当前 {have:,} 点（#云月修炼 / #月华炼化 可得）。")
+        return _no(f"月华不足：需 {_format_game_number(cost)} 点，当前 {_format_game_number(have)} 点（#云月修炼 / #月华炼化 可得）。")
     st["moonlight"] = have - cost
     doc.ext.pop("spirit_fail_ts", None)          # 渡劫失败冷却清除
     try:
@@ -667,8 +671,8 @@ def redeem(doc: Any, arg: str) -> tuple[bool, str, dict[str, int]]:
     doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + gain_xueqi
     _save(doc, st)
     kind = "解放" if heavy else "本源"
-    return _ok(f"【月华救赎·{kind}】消耗月华 {cost:,} 点：气血归满、渡劫反噬消散，"
-               f"生命本源折算永久血气 +{gain_xueqi:,}。")
+    return _ok(f"【月华救赎·{kind}】消耗月华 {_format_game_number(cost)} 点：气血归满、渡劫反噬消散，"
+               f"生命本源折算永久血气 +{_format_game_number(gain_xueqi)}。")
 
 
 def create(doc: Any, arg: str, known: Mapping[str, Any]) -> tuple[bool, str, dict[str, int]]:
@@ -774,7 +778,7 @@ def explore(doc: Any, groups: int, now: float,
         name = rng.choice(list(DUNGEON_POOL))
         delta[name] = delta.get(name, 0) + 1
     _save(doc, st)
-    return _ok(f"【岁云殿堂】免门票免寿元，{g} 组共 {g * 10} 轮：修为 +{exp_gain:,}，"
+    return _ok(f"【岁云殿堂】免门票免寿元，{g} 组共 {g * 10} 轮：修为 +{_format_game_number(exp_gain)}，"
                f"得仙缘 {sum(delta.values())} 件。", delta)
 
 
@@ -790,9 +794,9 @@ def buy(doc: Any, name: str, qty: int, rows: Sequence[Mapping[str, Any]]) -> tup
     unit = max(1, int(row.get("出售价", 0) or 0) // SHOP_PRICE_DIV)
     cost = unit * n
     if int(getattr(doc, "stones", 0) or 0) < cost:
-        return _no(f"灵石不足：{name}×{n} 需 {cost:,}（单价 {unit:,}），当前 {int(getattr(doc, 'stones', 0) or 0):,}。")
+        return _no(f"灵石不足：{name}×{n} 需 {_format_game_number(cost)}（单价 {_format_game_number(unit)}），当前 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}。")
     doc.stones = int(getattr(doc, "stones", 0) or 0) - cost
-    return _ok(f"【剑宫兑换】{name}×{n} 入库，消耗灵石 {cost:,}。", {name: n})
+    return _ok(f"【剑宫兑换】{name}×{n} 入库，消耗灵石 {_format_game_number(cost)}。", {name: n})
 
 
 def shop_text(rows: Sequence[Mapping[str, Any]]) -> str:
@@ -800,7 +804,7 @@ def shop_text(rows: Sequence[Mapping[str, Any]]) -> str:
              "价格已按源石 ÷100 折算为灵石："]
     for r in rows:
         unit = max(1, int(r.get("出售价", 0) or 0) // SHOP_PRICE_DIV)
-        lines.append(f"· {r.get('name')}（{r.get('class') or '物品'}）｜{unit:,} 灵石")
+        lines.append(f"· {r.get('name')}（{r.get('class') or '物品'}）｜{_format_game_number(unit)} 灵石")
     return "\n".join(lines)
 
 
@@ -939,7 +943,7 @@ def pray_trib(doc: Any, arg: str, now: float) -> tuple[bool, str, dict[str, int]
     st = _st(doc)
     cost = 5_000_000
     if int(getattr(doc, "exp", 0) or 0) < cost:
-        return _no(f"生命本源折算需 {cost:,} 修为，当前不足。")
+        return _no(f"生命本源折算需 {_format_game_number(cost)} 修为，当前不足。")
     doc.exp = int(getattr(doc, "exp", 0) or 0) - cost
     st["trib_shield"] = True
     _save(doc, st)
@@ -1000,7 +1004,7 @@ def stages_text() -> str:
     for i, s in enumerate(STAGES, 1):
         suit = "霜月套 ×10" if i == 3 else ("岁云套 ×20" if i == 5 else "—")
         lines.append(f"{i}. {s['name']}｜{s['realm']} 档｜+{s['wudao']:.0%}｜"
-                     f"{s['trib']:.0%}｜{s['loot']}×｜{s['cap']:,}｜{suit}")
+                     f"{s['trib']:.0%}｜{s['loot']}×｜{_format_game_number(s['cap'])}｜{suit}")
     return "\n".join(lines)
 
 
@@ -1016,15 +1020,15 @@ def panel(doc: Any, now: float, reg: Mapping[str, Any] | None = None) -> str:
         f"【岁云之力·{s['name']}】",
         f"传承第 {stage}/5 阶｜觉醒 {int((now - float(st.get('awake_at', now) or now)) / 3600)} 小时"
         + (f"｜道号【{st['title']}】" if st.get("title") else ""),
-        f"月华值 {int(st.get('moonlight', 0) or 0):,}｜炼化本源 "
-        f"{int(st.get('refined', 0) or 0):,}/{s['cap']:,}｜累计炼化月华 {int(st.get('lotus_moon', 0) or 0):,}",
+        f"月华值 {_format_game_number(int(st.get('moonlight', 0) or 0))}｜炼化本源 "
+        f"{_format_game_number(int(st.get('refined', 0) or 0))}/{_format_game_number(s['cap'])}｜累计炼化月华 {_format_game_number(int(st.get('lotus_moon', 0) or 0))}",
         f"岁云之力 {float(st.get('power', 0) or 0):g}（第 4 阶起月华天宫每现实小时产出）",
         f"悟道 +{s['wudao']:.0%}｜渡劫减伤 {s['trib']:.0%}｜物品 {s['loot']}×"
         f"｜秘境 {'免费' if stage >= 3 else '照常收费'}｜幸运 +100%",
-        f"灵根等效：eff {s['eff']:,}｜法球 ×{s['orb']:g}｜灵根三围 {s['attrs']:,}",
+        f"灵根等效：eff {_format_game_number(s['eff'])}｜法球 ×{s['orb']:g}｜灵根三围 {_format_game_number(s['attrs'])}",
         f"套装：{eq.get('武器') or '—'} / {eq.get('护具') or '—'} / {eq.get('法宝') or '—'}"
         f"｜至宝 {eq.get('至宝') or '—'}",
-        f"云月之莲固定加成：{int(lotus_flat(doc)):,} × 三维",
+        f"云月之莲固定加成：{_format_game_number(int(lotus_flat(doc)))} × 三维",
         f"天阙封印 {len(st.get('seals') or {})}/9｜战技 "
         + ("霜剑入月 / 岁云归一 / 白云苍狗 / 岁云常青" if stage >= 3 else "未满三阶，战技未醒"),
     ]

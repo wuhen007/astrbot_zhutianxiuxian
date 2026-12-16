@@ -14,6 +14,10 @@
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 import time
@@ -281,7 +285,7 @@ def status_text(doc: Any, e: dict, ts: float) -> str:
     act = f"{a['title']}（余 {max(0, int((a['end_at'] - ts) // 60))} 分）" if a else "空闲"
     lines = [
         f"---- 复活地球 · {realm_name(e)} ----",
-        f"位置：{e['place']}｜积分 {int(e['credits']):,}｜死亡 {int(e['deaths'])} 世",
+        f"位置：{e['place']}｜积分 {_format_game_number(int(e['credits']))}｜死亡 {int(e['deaths'])} 世",
         f"主线快照：第 {int(e['snapshot']['realm_index']) + 1} 境（离界/放弃可恢复）",
         f"当前行动：{act}｜状态：{e['status']}",
         f"知识：{'、'.join(e['knowledge']) or '无'}｜设施：{'、'.join(e['facilities']) or '无'}",
@@ -332,7 +336,7 @@ def prep_text(e: dict) -> str:
     gaps = [f"{k}×{v - int(e['bag'].get(k, 0) or 0)}" for k, v in br["items"].items()
             if int(e["bag"].get(k, 0) or 0) < v]
     lines.append("材料缺口：" + ("、".join(gaps) if gaps else "无（可用子命令「取出」「制作」「探索」补齐）"))
-    lines.append(f"积分缺口：{max(0, br['credits'] - int(e['credits'])):,}（工作 / 委托 / 交付委托）")
+    lines.append(f"积分缺口：{_format_game_number(max(0, br['credits'] - int(e['credits'])))}（工作 / 委托 / 交付委托）")
     return "\n".join(lines)
 
 
@@ -450,7 +454,7 @@ def resolve_action(e: dict, a: dict, rng: random.Random) -> str:
             debt += d
             e["station"]["contribution"] += cfg["contrib"]
         e["credits"] += got
-        return (f"工作【{p['job']}】×{p['rounds']} 完成：净得 {got:,} 积分，"
+        return (f"工作【{p['job']}】×{p['rounds']} 完成：净得 {_format_game_number(got)} 积分，"
                 f"偿债 {debt}，贡献 +{cfg['contrib'] * p['rounds']}，物资已入随身袋。不自动续工。")
     if k == "study":
         e["knowledge"]["功法"] = True
@@ -679,7 +683,7 @@ def abandon(doc: Any, e: dict, ts: float, confirmed: bool) -> tuple[str, bool]:
     s = e.get("snapshot") or {}
     _restore(doc, e)
     return (f"【复活地球·放弃】已放弃复活地球，主线恢复至第 {int(s.get('realm_index', 0)) + 1} 境 / "
-            f"灵石 {int(s.get('stones', 0)):,}。本世记录已清除。"), True
+            f"灵石 {_format_game_number(int(s.get('stones', 0)))}。本世记录已清除。"), True
 
 
 def ascend(doc: Any, e: dict, ts: float, confirmed: bool) -> tuple[str, bool]:

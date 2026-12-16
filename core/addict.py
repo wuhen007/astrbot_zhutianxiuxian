@@ -20,6 +20,10 @@ shortcut：法身双 actor、HTML 渲染面板、清除记录锁、寿元/秘境
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import random
 import secrets
@@ -286,9 +290,9 @@ def summary_text(rec: Mapping) -> str:
         f"/{int(rec.get('rounds', 0) or 0)} 层｜死亡：{int(rec.get('death_count', rec.get('deaths', 0)) or 0)}",
         f"起止：{_ts(float(rec.get('start_time', rec.get('start', 0)) or 0))}"
         f" → {_ts(float(rec.get('end_time', rec.get('end', 0)) or 0))}",
-        f"灵石：+{int(rec.get('stones', 0) or 0):,}"
-        f"｜修为：+{int(rec.get('xiuwei_gained', rec.get('exp', 0)) or 0):,}"
-        f"｜血气：+{int(rec.get('xueqi_gained', 0) or 0):,}",
+        f"灵石：+{_format_game_number(int(rec.get('stones', 0) or 0))}"
+        f"｜修为：+{_format_game_number(int(rec.get('xiuwei_gained', rec.get('exp', 0)) or 0))}"
+        f"｜血气：+{_format_game_number(int(rec.get('xueqi_gained', 0) or 0))}",
     ]
     lines.append("掉落：" + ("、".join(f"{n}×{q}" for n, q in items.items()) if items else "无"))
     if rec.get("deaths"):

@@ -11,6 +11,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -163,7 +167,7 @@ def redeem_list(rows: Any) -> str:
         masked = code[:2] + "****" + code[-2:] if len(code) > 5 else code[:2] + "****"
         brief = "、".join(f"{k}×{v}" for k, v in items.items())
         if stones:
-            brief += f"｜灵石×{stones:,}" if brief else f"灵石×{stones:,}"
+            brief += f"｜灵石×{_format_game_number(stones)}" if brief else f"灵石×{_format_game_number(stones)}"
         gate = e.get("gate")
         if gate:
             m_min = int(gate.get("mijing", 0) or 0) if isinstance(gate, dict) else 16
@@ -217,4 +221,4 @@ def redeem(doc: PlayerDoc, rows: Any, code: str, now: float,
     doc.stones = int(getattr(doc, "stones", 0) or 0) + stones
     return True, (f"【兑换成功 · {name}】"
                   + "、".join(f"{k}×{v}" for k, v in items.items())
-                  + (f"｜灵石 +{stones:,}" if stones else "")), items, stones
+                  + (f"｜灵石 +{_format_game_number(stones)}" if stones else "")), items, stones

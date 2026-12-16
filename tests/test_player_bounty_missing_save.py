@@ -15,6 +15,7 @@ from core import bounty as bt_mod
 from core import calamity
 from core.player import PlayerDoc
 from infra.db import DataBase
+from infra.number_format import format_large_number as _format_game_number
 
 CMD_PLAYER_BG_LIST = "#玩家悬赏榜"
 CMD_BG_POST = "#悬赏"
@@ -35,6 +36,7 @@ def load_handlers():
         *methods,
     ], type_ignores=[])
     env = {
+        "_format_game_number": _format_game_number,
         "PlayerDoc": PlayerDoc, "bt_mod": bt_mod, "calamity": calamity,
         "time": time, "re": re, "AsyncExitStack": contextlib.AsyncExitStack,
         "CMD_PLAYER_BG_LIST": CMD_PLAYER_BG_LIST, "CMD_BG_POST": CMD_BG_POST,

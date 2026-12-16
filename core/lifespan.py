@@ -12,6 +12,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import time
@@ -279,8 +283,8 @@ def grant_pill(doc: PlayerDoc, base: int, now: float) -> tuple[int, str]:
     gained = max(1, int(int(base) * factor))
     doc.ext["pill_taken"] = n + 1
     cur = grant(doc, gained)
-    return gained, (f"寿元 +{gained:,} 年（今日第 {n + 1} 枚，药力 ×{factor:g}，"
-                    f"现共 {cur:,} 年）")
+    return gained, (f"寿元 +{_format_game_number(gained)} 年（今日第 {n + 1} 枚，药力 ×{factor:g}，"
+                    f"现共 {_format_game_number(cur)} 年）")
 
 
 def text(doc: PlayerDoc) -> str:
@@ -289,7 +293,7 @@ def text(doc: PlayerDoc) -> str:
     disc = TYPE_DISCOUNT.get(t)
     lines = [
         "--- 寿元 ---",
-        f"寿元：{cur:,} 年（第 {int(doc.ext.get('rebirths', 0) or 0) + 1} 世）",
+        f"寿元：{_format_game_number(cur)} 年（第 {int(doc.ext.get('rebirths', 0) or 0) + 1} 世）",
         f"每日流逝：{decay_amount(doc)} 年（签到时结算）",
     ]
     if disc is not None:

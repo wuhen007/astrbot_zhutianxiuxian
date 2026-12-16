@@ -13,6 +13,7 @@ from types import MethodType, SimpleNamespace
 
 from core import boss, calamity
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
 
 SPAWN_TEXT = "【全服公告】妖王已经苏醒,击杀者额外获得100w灵石"
 
@@ -63,7 +64,8 @@ def _load_spawn():
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         *methods,
     ], type_ignores=[])
-    env = {"PlayerDoc": PlayerDoc, "calamity": calamity, "boss": boss, "time": time,
+    env = {"_format_game_number": _format_game_number,
+           "PlayerDoc": PlayerDoc, "calamity": calamity, "boss": boss, "time": time,
            "logger": __import__("logging").getLogger("test-boss")}
     exec(compile(ast.fix_missing_locations(module), "main.py:boss-spawn", "exec"), env)
     return env["_auto_boss_spawn"]
@@ -80,7 +82,7 @@ def _load_ensure():
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         *methods,
     ], type_ignores=[])
-    env = {"calamity": calamity, "boss": boss}
+    env = {"_format_game_number": _format_game_number, "calamity": calamity, "boss": boss}
     exec(compile(ast.fix_missing_locations(module), "main.py:boss-ensure", "exec"), env)
     return env["_ensure_boss"]
 
@@ -93,7 +95,8 @@ def _load_fight_wrapper():
              if ((isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names)
                  or (isinstance(node, ast.ClassDef) and node.name == "_BossLockSetChanged"))]
     module = ast.Module(body=nodes, type_ignores=[])
-    env = {"functools": functools, "contextvars": contextvars,
+    env = {"_format_game_number": _format_game_number,
+           "functools": functools, "contextvars": contextvars,
            "AsyncExitStack": __import__("contextlib").AsyncExitStack}
     exec(compile(ast.fix_missing_locations(module), "main.py:boss-fight-wrapper", "exec"), env)
     return env["_serialized_world_boss_command"], env
