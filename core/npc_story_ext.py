@@ -93,7 +93,9 @@ def _date_key(ts: float) -> str:
 
 
 def unlocked(doc: Any, who: str) -> bool:
-    return int(getattr(doc, "realm_index", 0) or 0) >= GATES.get(who, 0)
+    from . import story_npc
+
+    return story_npc.is_unlocked(doc, NAMES.get(who, who))
 
 
 def _triple_scale(doc: Any) -> int:
@@ -156,6 +158,7 @@ def talk(doc: Any, who: str, action: str, question: str, now: float,
     if gain:
         tail += "；另得 " + "、".join(f"{k}×{v}" for k, v in gain.items())
     msg = f"{line}\n{tail}"
+    save(doc, st)
     return True, msg, gain, favor_gain, res
 
 
@@ -193,7 +196,9 @@ def claim_level_rewards(doc: Any, who: str) -> tuple[bool, str, int, str]:
     scale = _triple_scale(doc)
     if who == LIUSHEN:
         amount = 10000 * scale * (level - claimed)
+        save(doc, st)
         return True, (f"【柳神奖励补发】关系提升至 {level} 级，"
                       f"补发修为与血气各 {amount:,}。"), amount, "exp_xueqi"
     amount = 200000 * scale * (level - claimed)
+    save(doc, st)
     return True, f"【张五爷奖励补发】关系提升至 {level} 级，补发源石 {amount:,}。", amount, "yuanshi"

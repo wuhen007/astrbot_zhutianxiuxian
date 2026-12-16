@@ -18,7 +18,8 @@
 - 世界年直接用 `era_state["years_total"]`（本移植只有一条时间线，原版 epoch/era 推导作废）。
 - 原版 `RealmEvents` 整档 JSON + redis 锁 → `calamity_state["realm_event"]` 单例；帝关整档
   JSON → `calamity_state["imperial_pass"]`。db 恒 v17。
-- cron 触发 / 5 分钟检查 → 指令入口惰性 `maybe_spawn()` / `maybe_tick()`。
+- 自然事件由时代推进任务触发并播报；副本探索可独立随机触发，管理员可手动强制触发。
+- 玩家指令只读取当前事件、结算过期竞赛或推进帝关状态，不负责惰性创建事件。
 - 圣地大战、秦门兵字秘仍未接入本事件档；万化天魔传承使用专属入口。
   先天至宝择主之争挂在 `realm_event.active[*].contest`，参与时绕过通用修为奖励，过期后按试炼与道心结算。
 - 原版奖励里的 `mijinglevel_id`（秘境阶）改由独立额外境界状态提供，旧档缺字段时按现行境界投影迁移。
@@ -43,7 +44,7 @@ from .xtzb import CONTESTABLE
 # ---------------------------------------------------------------- 位面大事件常量
 
 ERA_TRIGGER_CHANCE = 0.35          # 原版 DEFAULT_ERA_TRIGGER_CHANCE
-DUNGEON_TRIGGER_CHANCE = 0.002     # 原版 DEFAULT_DUNGEON_TRIGGER_CHANCE（本批只留常量，副本未接）
+DUNGEON_TRIGGER_CHANCE = 0.002     # 原版 DEFAULT_DUNGEON_TRIGGER_CHANCE
 EVENT_COOLDOWN_YEARS = 2000        # 原版 getDefaultEventConfig().eventCooldown
 EVENT_DURATION = 24 * 3600         # 原版 DEFAULT_EVENT_DURATION_MS
 MAX_ACTIVE_EVENTS = 3              # 原版 DEFAULT_MAX_ACTIVE_EVENTS
@@ -125,6 +126,7 @@ def _default_event(world_year: int = 0) -> dict[str, Any]:
         "enabled": True,
         "active": [],
         "history": [],
+        "pending_broadcasts": [],
         "last_world_year": int(world_year) - EVENT_COOLDOWN_YEARS,
         "stats": {},
         "spawned_year": int(world_year),
@@ -162,6 +164,7 @@ def event_state(cal: dict, world_year: int) -> tuple[dict, bool]:
     s.setdefault("enabled", True)
     s.setdefault("active", [])
     s.setdefault("history", [])
+    s.setdefault("pending_broadcasts", [])
     s.setdefault("stats", {})
     s.setdefault("last_world_year", int(world_year) - EVENT_COOLDOWN_YEARS)
     s.setdefault("spawned_year", int(world_year))
@@ -223,7 +226,8 @@ def _pick_location(plane_data: Mapping, rng: Any,
 
 
 def make_event(kind: str, spot: tuple[str, str, dict], now: float,
-               world_year: int, rng: Any) -> dict[str, Any]:
+               world_year: int, rng: Any,
+               merchant_gongfa: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     pname, locname, coord = spot
     eid = f"{int(now * 1000)}:{kind}:{rng.randrange(1 << 30)}"
     event = {
@@ -244,6 +248,51 @@ def make_event(kind: str, spot: tuple[str, str, dict], now: float,
         sects = random.Random(eid).sample(["摇光圣地", "瑶池圣地", "剑云海"], 2)
         event["war"] = sect_war_mod.create(
             "mine", {"name": sects[0]}, {"name": sects[1]}, None, float(now))
+    elif kind == "merchantVisit":
+        from . import plane_events
+
+        merchants = (
+            ("矮胖道人", "圆滚滚的身材，却身手敏捷", "专卖功法秘籍"),
+            ("白须仙翁", "白须垂胸，背负一座袖珍仙炉", "专卖游历诸天时炼成的百分比神兵、护具与法宝"),
+            ("黑衣神秘人", "浑身笼罩在黑雾之中", "专卖禁忌之物"),
+            ("绝美仙子", "倾国倾城，却无人知其来历", "可求红尘仙缘签，问道、历练、寻缘三选一"),
+        )
+        merchant_name, desc, special = merchants[rng.randrange(len(merchants))]
+        event["merchant"] = {"name": merchant_name, "desc": desc, "special": special}
+        event["interaction"] = "merchant"
+        event["service_uids"] = []
+        if merchant_name == "白须仙翁":
+            goods = plane_events.IMPERIAL_GOODS
+            event["stock"] = [
+                {"id": index, "name": name, "price": int(price), "desc": desc,
+                 "quantity": 1, "soldTo": ""}
+                for index, (name, price, desc) in enumerate(goods, 1)
+            ]
+        elif merchant_name == "黑衣神秘人":
+            goods = plane_events.BLACK_GOODS
+            event["stock"] = [
+                {"id": index, "name": name, "price": int(price), "desc": desc,
+                 "quantity": 1, "soldTo": ""}
+                for index, (name, price, desc) in enumerate(goods, 1)
+            ]
+        elif merchant_name == "矮胖道人":
+            pool = [row for row in merchant_gongfa
+                    if isinstance(row, Mapping) and row.get("name")
+                    and str(row.get("class") or "") == "功法"
+                    and int(row.get("稀有度", 0) or 0) >= 5
+                    and int(row.get("出售价", 0) or 0) > 0]
+            picked = []
+            candidates = list(pool)
+            for _ in range(min(3, len(candidates))):
+                picked.append(candidates.pop(rng.randrange(len(candidates))))
+            event["stock"] = [
+                {"id": index, "name": str(row.get("name")),
+                 "price": max(100_000, int(row.get("稀有度", 0) or 0) * 100_000),
+                 "desc": str(row.get("desc") or
+                             f"修炼加成 {int(row.get('修炼加成', 0) or 0)}"),
+                 "quantity": 1, "soldTo": ""}
+                for index, row in enumerate(picked, 1)
+            ]
     return event
 
 
@@ -264,6 +313,21 @@ def treasure_name_of(event: Mapping) -> str:
 
 
 def spawn_text(e: Mapping) -> str:
+    if str(e.get("type")) == "merchantVisit":
+        merchant = e.get("merchant") if isinstance(e.get("merchant"), Mapping) else {}
+        name = str(merchant.get("name") or "云游商人")
+        shop_command = {
+            "矮胖道人": "#矮胖道人",
+            "白须仙翁": "#白须仙翁",
+            "黑衣神秘人": "#黑衣神秘人",
+            "绝美仙子": "#求取 问道签",
+        }.get(name, "#诸天大事件")
+        return ("【神秘来客·云游商人】\n"
+                f"{e['plane']} › {e['location']}（{e['x']}, {e['y']}）传来消息：\n"
+                f"{name}悄然现身。{merchant.get('desc') or ''}\n"
+                f"「{merchant.get('special') or '带来诸天奇珍'}」\n"
+                f"赶路方式：#前往 {e['x']},{e['y']}\n"
+                f"抵达后发送「{shop_command}」查看限时货单；事件持续 24 小时。")
     if str(e.get("type")) == TIANMO_LEGACY_TYPE:
         return ("【万化天魔传承·万相魔冢】\n"
                 f"{e['plane']} › {e['location']}（{e['x']}, {e['y']}）裂开一道贯穿诸天的魔隙。\n"
@@ -291,7 +355,8 @@ def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
                 exclude_types: Sequence[str] = (),
                 unavailable_planes: Sequence[str] = (),
                 treasure_names: Sequence[str] | None = None,
-                tianjiao_list: Sequence[Mapping[str, Any]] = ()) -> tuple[str, bool]:
+                tianjiao_list: Sequence[Mapping[str, Any]] = (),
+                merchant_gongfa: Sequence[Mapping[str, Any]] = ()) -> tuple[str, bool]:
     """惰性触发（原版 triggerRandomEvent 的折算）。返回 (广播文案, 是否变化)。"""
     prune(ev, now)
     if not ev["enabled"]:
@@ -320,7 +385,7 @@ def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
     spot = _pick_location(plane_data, rng, unavailable_planes)
     if not spot:
         return "", False
-    e = make_event(kind, spot, now, world_year, rng)
+    e = make_event(kind, spot, now, world_year, rng, merchant_gongfa)
     relocatable_types = {
         "treasureAppear", "merchantVisit", "sectWar", "prodigyRise",
         "emperorLegacy", "worldChange", "mysteriousRuins",
@@ -423,6 +488,12 @@ def join(ev: dict, uid: str, name: str, doc: Any, now: float) -> tuple[bool, str
             f"参与修士：{len(contest.get('participants') or {})} 人；可完成三种不同试炼并立下道心。\n"
             "发送「#观摩灵宝」查看试炼与进度；事件结束后按公开评分择主。"
         ), 0
+    merchant = next((e for e in reached if str(e.get("type")) == "merchantVisit"), None)
+    if merchant is not None:
+        name = str((merchant.get("merchant") or {}).get("name") or "云游商人")
+        command = {"矮胖道人": "#矮胖道人", "白须仙翁": "#白须仙翁",
+                   "黑衣神秘人": "#黑衣神秘人", "绝美仙子": "#求取 问道签"}.get(name, "#诸天大事件")
+        return False, f"你已抵达{name}所在之地，请发送「{command}」查看限时货单。", 0
     generic = [e for e in reached if str(e.get("type")) != TIANMO_LEGACY_TYPE]
     if not generic:
         return False, "万相魔冢需通过专属试炼获取传承，请发送「#进入万相魔冢」，不可使用通用参与奖励。", 0

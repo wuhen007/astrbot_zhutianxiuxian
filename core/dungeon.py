@@ -1467,7 +1467,8 @@ def collect_original_dungeon_rewards(doc: Any, place: str, settlement_id: str,
             preferred_plane=daily.get("preferred_plane"),
             unavailable_planes=tuple(daily.get("dead_planes") or ()),
             treasure_names=tuple(daily.get("treasure_names") or ()),
-            tianjiao_list=tuple(daily.get("tianjiao_rows") or ()))
+            tianjiao_list=tuple(daily.get("tianjiao_rows") or ()),
+            merchant_gongfa=tuple(daily.get("merchant_gongfa") or ()))
         if changed:
             events["active"][-1]["source"] = "dungeon"
             events["active"][-1]["discovered_by"] = {

@@ -1,6 +1,7 @@
 import copy
 from contextlib import asynccontextmanager
 import importlib
+import importlib.util
 import sys
 import tempfile
 import types
@@ -23,7 +24,71 @@ def _load_plugin_main():
     package.__package__ = package_name
     sys.modules[package_name] = package
     importlib.import_module(package_name + ".core")
-    return importlib.import_module(package_name + ".main")
+
+    class _Filter:
+        EventMessageType = SimpleNamespace(ALL=0)
+
+        @staticmethod
+        def _decorator(*_args, **_kwargs):
+            return lambda fn: fn
+
+        command = regex = button_action = event_message_type = _decorator
+
+    class _Button:
+        class Style:
+            DEFAULT = 0
+            SUCCESS = 1
+
+        class CallbackAction:
+            def __init__(self, data=None):
+                self.data = data
+
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _ActionRow:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _Plain:
+        def __init__(self, text):
+            self.text = text
+
+    astrbot = types.ModuleType("astrbot")
+    astrbot.__path__ = []
+    api = types.ModuleType("astrbot.api")
+    api.__path__ = []
+    api.AstrBotConfig = dict
+    api.logger = SimpleNamespace(debug=lambda *_: None, info=lambda *_: None,
+                                 warning=lambda *_: None, error=lambda *_: None)
+    event = types.ModuleType("astrbot.api.event")
+    event.AstrMessageEvent = object
+    event.filter = _Filter()
+    star = types.ModuleType("astrbot.api.star")
+    star.Context = object
+    star.Star = type("Star", (), {})
+    star.StarTools = SimpleNamespace()
+    star.register = lambda *_args, **_kwargs: lambda cls: cls
+    components = types.ModuleType("astrbot.api.message_components")
+    components.ActionRow = _ActionRow
+    components.Button = _Button
+    components.Plain = _Plain
+    api.event = event
+    api.star = star
+    api.message_components = components
+    astrbot.api = api
+    modules = {"astrbot": astrbot, "astrbot.api": api,
+               "astrbot.api.event": event, "astrbot.api.star": star,
+               "astrbot.api.message_components": components}
+    name = package_name + ".main"
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "main.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    module.__package__ = package_name
+    sys.modules[name] = module
+    with patch.dict(sys.modules, modules):
+        spec.loader.exec_module(module)
+    return module
 
 
 class AddictionAutomaticSettlementTests(unittest.IsolatedAsyncioTestCase):
@@ -189,8 +254,29 @@ class AddictionAutomaticSettlementTests(unittest.IsolatedAsyncioTestCase):
         rec = {"platform_id": "test-platform", "group_id": "group-1",
                "user_id": "player-1"}
 
-        sent_ok = await self.main.ZhutianPlugin._notify_addiction_result(
-            self.plugin, rec, "测试结算")
+        astrbot = types.ModuleType("astrbot")
+        astrbot.__path__ = []
+        api = types.ModuleType("astrbot.api")
+        api.__path__ = []
+        event_module = types.ModuleType("astrbot.api.event")
+        event_module.MessageChain = lambda chain: SimpleNamespace(chain=chain)
+        component_module = types.ModuleType("astrbot.api.message_components")
+
+        class At:
+            def __init__(self, qq):
+                self.qq = qq
+
+        component_module.At = At
+        component_module.Plain = lambda text: SimpleNamespace(text=text)
+        api.event = event_module
+        api.message_components = component_module
+        astrbot.api = api
+        with patch.dict(sys.modules, {
+                "astrbot": astrbot, "astrbot.api": api,
+                "astrbot.api.event": event_module,
+                "astrbot.api.message_components": component_module}):
+            sent_ok = await self.main.ZhutianPlugin._notify_addiction_result(
+                self.plugin, rec, "测试结算")
 
         self.assertTrue(sent_ok)
         self.assertEqual(len(sent), 1)

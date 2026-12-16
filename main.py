@@ -377,6 +377,8 @@ CMD_BOSS_START = "#开启妖王"
 CMD_BOSS_STOP = "#关闭妖王"
 CMD_BOSS_RANK = "#妖王贡献榜"
 CMD_HEAL = "#疗伤"
+CMD_MEDITATE_HEAL = "#打坐疗伤"
+CMD_USE_SETTLEMENT_CARDS = "#一键消耗结算卡"
 CMD_SECRET = "#秘境"
 CMD_ENTER = "#降临秘境"
 CMD_SEARCH = "#秘境寻宝"
@@ -2298,13 +2300,18 @@ class ZhutianPlugin(Star):
         await self.db.close()
         await render.shutdown()
 
-    async def _push_to_subscribers(self, category: str, text: str) -> None:
+    async def _push_to_subscribers(self, category: str, text: str) -> bool:
         if not text:
-            return
+            return False
         from astrbot.api.event import MessageChain
         from astrbot.api.message_components import Plain
 
-        for platform_id, gid in await self.db.qq_subscribers(category):
+        subscribers = await self.db.qq_subscribers(category)
+        if not subscribers:
+            return False
+        delivered = False
+        failed = False
+        for platform_id, gid in subscribers:
             key = (platform_id, gid)
             cached = self._qq_group_push_cache.get(key)
             can_push = cached[1] if cached and time.monotonic() - cached[0] < 600 else None
@@ -2317,8 +2324,11 @@ class ZhutianPlugin(Star):
                     f"{platform_id}:GroupMessage:{gid}",
                     MessageChain(chain=[Plain(text)]),
                 )
+                delivered = True
             except Exception as e:  # 单群失败不影响其它群（QQ 主动消息有额度限制）
                 logger.warning(f"[zhutian] 群推送发送失败 {platform_id}/{gid} ({category}): {e}")
+                failed = True
+        return delivered and not failed
 
     async def _push_to_group(self, platform_id: str, group_id: str,
                             category: str, text: str) -> None:
@@ -2382,6 +2392,46 @@ class ZhutianPlugin(Star):
                 f"{platform_id}/{group_id or user_id}: {exc}"
             )
             return False
+
+    async def _deliver_addiction_notification(self, uid: str, *, clear: bool = False) -> bool:
+        """Deliver or clear a persisted terminal-settlement notice with retry backoff."""
+        async with self._pl_lock(str(uid)):
+            raw = await self.db.get_player(str(uid))
+            ext = (raw or {}).get("ext")
+            pending = ext.get("addiction_notification_pending") if isinstance(ext, Mapping) else None
+            if not isinstance(pending, dict):
+                return True
+            if clear:
+                staged = PlayerDoc(**raw)
+                staged.ext.pop("addiction_notification_pending", None)
+                await self.db.save_player(staged.model_dump())
+                return True
+            now = time.time()
+            if float(pending.get("next_attempt_at", 0) or 0) > now:
+                return False
+            rec = pending.get("rec")
+            text = str(pending.get("text") or "")
+            sent = isinstance(rec, Mapping) and await self._notify_addiction_result(rec, text)
+            latest = await self.db.get_player(str(uid))
+            if not latest:
+                return False
+            latest_ext = latest.get("ext") if isinstance(latest.get("ext"), dict) else {}
+            current = latest_ext.get("addiction_notification_pending")
+            if not isinstance(current, dict) or str(current.get("receipt") or "") != str(
+                    pending.get("receipt") or ""):
+                return sent
+            staged = PlayerDoc(**latest)
+            if sent:
+                staged.ext.pop("addiction_notification_pending", None)
+            else:
+                attempts = max(0, int(current.get("attempts", 0) or 0)) + 1
+                delay = min(3600, 30 * (2 ** min(7, attempts - 1)))
+                staged.ext["addiction_notification_pending"] = {
+                    **current, "attempts": attempts,
+                    "next_attempt_at": now + delay,
+                }
+            await self.db.save_player(staged.model_dump())
+            return sent
 
     def _remember_qq_group_scene(self, platform_id: str, group_id: str) -> None:
         try:
@@ -2453,9 +2503,18 @@ class ZhutianPlugin(Star):
                     if (not raw or info["ticks"] or raw_version < era_mod.SCHEDULE_VERSION
                             or (raw or {}).get("last_tick_slot") != st.get("last_tick_slot")):
                         await self.db.save_era(st)
+                    if info["ticks"]:
+                        step = max(1, int(self._era_tick_args()[1]))
+                        first_year = max(0, int(info["new"].get("years_total", 0) or 0)
+                                         - int(info["years"]))
+                        for tick_index in range(int(info["ticks"])):
+                            await self._realm_event_era_tick(
+                                first_year + (tick_index + 1) * step, now,
+                                notify=not quiet)
                     # 静默时照常推进世界年份和时代状态，只延后群播报。
                     if quiet:
                         continue
+                    await self._flush_pending_realm_event_broadcasts()
                     key = era_mod.era_key(st)
                     changed_text = era_mod.push_text(info)
                     crossed = (key != getattr(self, "_last_era_push_key", "") and self._last_era_push_key)
@@ -2479,6 +2538,96 @@ class ZhutianPlugin(Star):
                     logger.warning(f"[zhutian] 时代推送轮询异常：{exc}")
         except asyncio.CancelledError:
             pass
+
+    async def _realm_event_era_tick(self, world_year: int, now: float,
+                                    *, notify: bool = True) -> None:
+        """原版每次推进一千年时尝试生成位面事件，并向订阅群播报。"""
+        text = ""
+        changed = False
+        async with self.db.calamity_lock:
+            cal = await self.db.get_calamity()
+            events, fresh = rev_mod.event_state(cal, world_year)
+            era_index = int(era_mod.state_of(world_year).get("index") or 0)
+            rng = random.Random(f"realm-event-era:{int(world_year)}")
+            text, changed = rev_mod.maybe_spawn(
+                events, world_year, era_index, now, rng, self._plane_data(),
+                treasure_names=self._rev_treasure_candidates(cal),
+                tianjiao_list=self._tianjiao_rows(),
+                merchant_gongfa=self.content.table("item/功法列表") or [],
+            )
+            if changed and text:
+                active_event = (events.get("active") or [{}])[-1]
+                pending = events.setdefault("pending_broadcasts", [])
+                pending.append({
+                    "id": str(active_event.get("id") or ""),
+                    "text": text,
+                    "created_at": float(now),
+                    "expires_at": float(active_event.get("expires_at") or now),
+                    "attempts": 0,
+                    "next_attempt_at": float(now),
+                })
+                events["pending_broadcasts"] = pending[-32:]
+            if fresh or changed:
+                cal[rev_mod.EVENT_KEY] = events
+                async with self.db.transaction():
+                    await self.db.save_calamity(cal)
+        if changed and text and notify:
+            await self._flush_pending_realm_event_broadcasts()
+
+    async def _flush_pending_realm_event_broadcasts(self) -> None:
+        """Send event notices deferred during quiet hours, preserving event creation order."""
+        now = time.time()
+        world_year = rev_mod.world_year_of(await self.db.get_era())
+        async with self.db.calamity_lock:
+            cal = await self.db.get_calamity()
+            events, fresh = rev_mod.event_state(cal, world_year)
+            active = {str(row.get("id") or ""): row
+                      for row in (events.get("active") or ())
+                      if isinstance(row, Mapping) and row.get("id")}
+            pending_rows = [row for row in (events.get("pending_broadcasts") or ())
+                            if isinstance(row, Mapping)]
+            due = []
+            retained = []
+            changed = fresh
+            for row in pending_rows:
+                event_row = active.get(str(row.get("id") or ""))
+                if (not event_row or float(row.get("expires_at") or 0) <= now
+                        or float(event_row.get("expires_at") or 0) <= now):
+                    changed = True
+                    continue
+                retained.append(dict(row))
+                if float(row.get("next_attempt_at", 0) or 0) <= now:
+                    due.append(dict(row))
+            if not changed and not due:
+                return
+            events["pending_broadcasts"] = retained
+            cal[rev_mod.EVENT_KEY] = events
+            if changed:
+                async with self.db.transaction():
+                    await self.db.save_calamity(cal)
+        for row in due:
+            sent = await self._push_to_subscribers("game", str(row.get("text") or ""))
+            async with self.db.calamity_lock:
+                latest = await self.db.get_calamity()
+                latest_events, _ = rev_mod.event_state(latest, world_year)
+                latest_pending = list(latest_events.get("pending_broadcasts") or ())
+                target = next((item for item in latest_pending
+                               if isinstance(item, dict)
+                               and str(item.get("id") or "") == str(row.get("id") or "")), None)
+                if target is None:
+                    continue
+                if sent:
+                    latest_events["pending_broadcasts"] = [
+                        item for item in latest_pending
+                        if not (isinstance(item, Mapping)
+                                and str(item.get("id") or "") == str(row.get("id") or ""))]
+                else:
+                    attempts = max(0, int(target.get("attempts", 0) or 0)) + 1
+                    target["attempts"] = attempts
+                    target["next_attempt_at"] = now + min(3600, 30 * (2 ** min(7, attempts - 1)))
+                latest[rev_mod.EVENT_KEY] = latest_events
+                async with self.db.transaction():
+                    await self.db.save_calamity(latest)
 
     async def _occupation_settle_loop(self) -> None:
         """生产职业到点结算（原版 OccupationTask cron 的 60s 轮询折算）。"""
@@ -5073,8 +5222,92 @@ class ZhutianPlugin(Star):
     async def handle_use(self, event: AstrMessageEvent, item_name: str = "", qty: int = 1):
         if not self._allowed(event):
             return
+        item = self.item_index.get(item_name)
+        if item and str(item.get("type") or "") == "秘境结算":
+            yield event.plain_result(await self._accelerate_dungeon_with_cards(
+                str(event.get_sender_id()), item_name=item_name, quantity=qty))
+            return
         async for r in self._trade(event, item_name, qty, "use"):
             yield r
+
+    @filter.command(CMD_USE_SETTLEMENT_CARDS, "一键消耗可生效的秘境结算卡")
+    @_serialized_player_command
+    async def handle_use_settlement_cards(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        yield event.plain_result(await self._accelerate_dungeon_with_cards(
+            str(event.get_sender_id()), all_cards=True))
+
+    async def _accelerate_dungeon_with_cards(self, uid: str, *, item_name: str = "",
+                                              quantity: int = 1,
+                                              all_cards: bool = False) -> str:
+        from .core import dungeon as dungeon_mod
+
+        if not all_cards and int(quantity or 0) < 1:
+            return "使用数量至少为 1。"
+        now = time.time()
+        response = ""
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(uid)
+            if raw is None:
+                return "请先踏入仙途，创建角色后再使用结算卡。"
+            doc = PlayerDoc(**raw)
+            ext = doc.ext if isinstance(doc.ext, dict) else {}
+            action_key = ""
+            action = None
+            end_key = ""
+            if isinstance(ext.get("original_expedition"), dict):
+                action_key, end_key = "original_expedition", "ends_at"
+                action = copy.deepcopy(ext[action_key])
+            elif isinstance(ext.get("addiction"), dict):
+                action_key, end_key = "addiction", "end"
+                action = copy.deepcopy(ext[action_key])
+            if action is None:
+                return "没有进行中的普通秘境或沉迷秘境行动，无法使用结算卡。"
+            try:
+                remaining = max(0, int(float(action.get(end_key) or 0) - now))
+            except (TypeError, ValueError, OverflowError):
+                remaining = 0
+            if remaining <= 0:
+                return "秘境行动已经到期，正在等待自动结算，不能再使用结算卡。"
+
+            inventory = await self.db.get_inventory(uid)
+            if all_cards:
+                used, requested_seconds = dungeon_mod.allocate_settlement_cards(
+                    inventory, remaining)
+            else:
+                seconds = int(dungeon_mod.SETTLEMENT_CARD_SECONDS.get(item_name, 0))
+                if seconds <= 0:
+                    return f"「{item_name}」不是有效的秘境结算卡。"
+                count = min(int(inventory.get(item_name, 0) or 0),
+                            int(quantity), remaining // seconds)
+                used = {item_name: count} if count > 0 else {}
+                requested_seconds = count * seconds
+            if not used or requested_seconds <= 0:
+                if all_cards:
+                    return "背包中没有能缩短当前剩余时间的秘境结算卡。"
+                return "卡片数量不足，或剩余时间不足以使用一张该品质结算卡。"
+
+            if action_key == "original_expedition":
+                updated, reduced = dungeon_mod.accelerate_original_expedition(
+                    action, requested_seconds, now)
+            else:
+                updated, reduced = addict.accelerate(action, requested_seconds, now)
+            if reduced <= 0:
+                return "当前行动无法被结算卡加速，请稍后再试。"
+            ext[action_key] = updated
+            doc.ext = ext
+            for name, count in used.items():
+                if not await self.db.remove_item(uid, name, count):
+                    raise RuntimeError(f"秘境结算卡库存已变化：{name}")
+            await self.db.save_player(doc.model_dump())
+            used_text = "、".join(f"{name}×{count}" for name, count in used.items())
+            left = max(0, float(updated.get(end_key) or now) - now)
+            response = (f"【秘境结算·仙力催动】已使用 {used_text}，探索时间缩短 "
+                        f"{reduced / 60:.1f} 分钟；剩余 {addict.fmt_duration(left)}。")
+            if left <= 0:
+                response += "秘境即将结算，请稍候查看结算通知。"
+        return response
 
     async def _synthesize_recipe(self, event: AstrMessageEvent, item_name: str, qty: int):
         if not self._allowed(event):
@@ -6769,6 +7002,7 @@ class ZhutianPlugin(Star):
                              "dead_planes": dead_planes,
                              "event_chance": rev_mod.DUNGEON_TRIGGER_CHANCE,
                              "treasure_names": self._rev_treasure_candidates(cal),
+                             "merchant_gongfa": self.content.table("item/功法列表") or [],
                              "tianjiao_rows": self._tianjiao_rows(),
                              "tianjiao_world": copy.deepcopy(await self.db.get_tianjiao()),
                              "calamity": cal,
@@ -7121,6 +7355,7 @@ class ZhutianPlugin(Star):
                 await self._push_to_subscribers("game", text)
 
         for uid in await self.db.all_player_uids():
+            await self._deliver_addiction_notification(str(uid))
             await self._settle_ordinary_addiction(str(uid), now)
             async with self._pl_lock(uid):
                 raw = await self.db.get_player(uid)
@@ -7195,11 +7430,13 @@ class ZhutianPlugin(Star):
                 result = await self._settle_ordinary_addiction_locked(uid, now)
         settled, text = result
         if settled and notify and isinstance(rec, Mapping):
-            if not await self._notify_addiction_result(rec, text):
+            if not await self._deliver_addiction_notification(uid):
                 logger.info(
-                    f"[zhutian] 沉迷秘境已自动结算，但未能发送通知 "
+                    f"[zhutian] 沉迷秘境结算通知已排队等待重试 "
                     f"{uid}/{rec.get('settlement_id') or rec.get('start')}"
                 )
+        elif settled and isinstance(rec, Mapping):
+            await self._deliver_addiction_notification(uid, clear=True)
         return result
 
     async def _settle_ordinary_addiction_locked(self, uid: str, now: float
@@ -7291,6 +7528,9 @@ class ZhutianPlugin(Star):
         terminal = str(working.get("status") or "running") in ("completed", "died")
         if not rounds_settled and not terminal:
             return False, ""
+        text = addict.summary_text(working)
+        if working.get("deaths"):
+            text += "\n你重伤倒地，先「#疗伤」。"
         async with self.db.transaction():
             latest = await self.db.get_player(uid)
             if not latest:
@@ -7327,6 +7567,13 @@ class ZhutianPlugin(Star):
             current_owner = current.ext.get("addiction_state_owner")
             if terminal:
                 current.ext.pop("addiction", None)
+                current.ext["addiction_notification_pending"] = {
+                    "receipt": receipt,
+                    "rec": copy.deepcopy(rec),
+                    "text": text,
+                    "attempts": 0,
+                    "next_attempt_at": 0.0,
+                }
                 if (isinstance(current_owner, dict)
                         and str(current_owner.get("settlement_id") or "") == receipt):
                     if (current.state == "沉迷中"
@@ -7348,9 +7595,6 @@ class ZhutianPlugin(Star):
                 await self.db.add_items(uid, item_gains)
         if not terminal:
             return False, ""
-        text = addict.summary_text(working)
-        if working.get("deaths"):
-            text += "\n你重伤倒地，先「#疗伤」。"
         return True, text
 
     def _original_dungeon_battle(self, doc: PlayerDoc, action: dict,
@@ -8871,6 +9115,13 @@ class ZhutianPlugin(Star):
             return
         raw = (event.get_message_str() or "").strip()
         cmd = raw.split()[0] if raw else CMD_EXTRA_MAIN
+        if cmd == "#职业帮助":
+            match = re.match(r"^#职业帮助(?:\s+(.*))?$", self._msg_of(event).strip())
+            target = (match.group(1) if match else "") or ""
+            target = target.strip()
+            if target:
+                yield event.plain_result(self._occupation_help_text(target))
+                return
         if cmd in extras.HELP_TOPICS:
             text = extras.help_topic(cmd, self._help_groups())
             async for r in self._smart(event, text, cmd.lstrip("#") or "帮助"):
@@ -9072,6 +9323,30 @@ class ZhutianPlugin(Star):
                 yield event.image_result(str(png))
                 return
         yield event.plain_result(text)
+
+    def _occupation_help_text(self, job: str) -> str:
+        groups = self.content.table("help/zhiyehelp", []) or []
+        requested = str(job or "").strip()
+        row = None
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            title = str(group.get("group") or "").split("（", 1)[0].strip()
+            names = [name.strip() for name in title.split("/")]
+            if requested in names:
+                row = group
+                break
+        if row is None:
+            return f"沒有找到「{requested}」的职业指令帮助，请发送「#职业帮助」查看职业列表。"
+        lines = [f"【{requested} · 职业指令】"]
+        for item in row.get("list") or []:
+            if not isinstance(item, dict):
+                continue
+            command = self._help_clean_copy(str(item.get("title") or "")).strip()
+            desc = self._help_clean_copy(str(item.get("desc") or "")).strip()
+            if command:
+                lines.append(f"{command}：{desc}" if desc else command)
+        return "\n".join(lines)
 
     @filter.command(CMD_BOSS, "世界 Boss 状态")
     async def handle_boss_view(self, event: AstrMessageEvent):
@@ -16974,15 +17249,13 @@ class ZhutianPlugin(Star):
         return "\n".join(lines)
 
     async def _rev_open(self, event: AstrMessageEvent):
-        """取玩家 + 两条全服档 + 惰性触发 / 帝关 tick。返回 7 元组。"""
-        import random as _random
+        """读取并结算过期位面事件、推进帝关状态。自然事件由时代任务统一生成。"""
         doc, err = await self._require_player(event)
         if err:
             return None, None, None, None, 0, "", err
         now = time.time()
         era_st = await self._era_state()
         wy = rev_mod.world_year_of(era_st)
-        ei = int(era_mod.state_of(wy).get("index") or 0)
         cal = await self.db.get_calamity()
         ev, fresh_e = rev_mod.event_state(cal, wy)
         ps, fresh_p = rev_mod.pass_state(cal)
@@ -17012,19 +17285,15 @@ class ZhutianPlugin(Star):
             a0 = ps.get("active") or {}
             eligible = [str(x) for x in (a0.get("eligible") or [])]
             threshold = bool(eligible)
-        # 原版是 5 分钟 cron 全服只掷一次骰；这里用 5 分钟窗口种子，
-        # 保证同一窗口内所有玩家看到同一结果，避免每人 roll 一次造成事件风暴。
-        rng = _random.Random(f"rev:{wy}:{int(now // 300)}")
-        m1, changed1 = rev_mod.maybe_spawn(
-            ev, wy, ei, now, rng, self._plane_data(),
-            treasure_names=self._rev_treasure_candidates(cal),
-            tianjiao_list=self._tianjiao_rows())
+        # 事件只能由时代推进任务、副本随机触发或管理员强制触发创建；
+        # 查看指令只负责读取状态，不能悄悄生成未播报的商人事件。
+        rng = random.Random(f"rev-tick:{wy}:{int(now // 300)}")
         m2, ops2, changed2 = rev_mod.maybe_tick(ps, wy, now, rng, eligible, threshold)
-        prefix = await self._rev_ops(cal, m1, m2, ops2)
+        prefix = await self._rev_ops(cal, "", m2, ops2)
         if settlement_notes:
             prefix = "\n\n".join(settlement_notes + ([prefix] if prefix else []))
         rev_mod.commit(cal, ev, ps)
-        if fresh_e or fresh_p or pruned or changed1 or changed2 or treasure_state_changed:
+        if fresh_e or fresh_p or pruned or changed2 or treasure_state_changed:
             async with self._xt_world_lock:
                 async with self.db.calamity_lock:
                     latest = await self.db.get_calamity()
@@ -17102,9 +17371,12 @@ class ZhutianPlugin(Star):
         msg, changed = rev_mod.maybe_spawn(
             ev, wy, ei, time.time(), rng, self._plane_data(), force=True, preferred=kind,
             treasure_names=self._rev_treasure_candidates(cal),
-            tianjiao_list=self._tianjiao_rows())
+            tianjiao_list=self._tianjiao_rows(),
+            merchant_gongfa=self.content.table("item/功法列表") or [])
         if changed:
             await self._rev_flush(cal, ev, ps)
+            if msg:
+                await self._push_to_subscribers("game", msg)
         yield event.plain_result(prefix + (msg or "异象未起，诸天暂时无响应。"))
 
     @filter.command(CMD_REV_CLEAR, "清除位面大事件")
@@ -17372,6 +17644,10 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        npc_name = "狠人大帝" if who == "ruthless" else "苏灵"
+        if not story_npc.is_unlocked(doc, npc_name):
+            yield event.plain_result(f"你尚未结识{npc_name}，先在剧情秘境中与其相遇。")
+            return
         n = npc.state_of(doc)
         ok, msg, n2 = npc.talk(n, who, time.time())
         if ok:
@@ -17385,6 +17661,9 @@ class ZhutianPlugin(Star):
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
+            return
+        if not story_npc.is_unlocked(doc, "狠人大帝"):
+            yield event.plain_result("你尚未结识狠人大帝，先在剧情秘境中与其相遇。")
             return
         n = npc.state_of(doc)
         owned = list(doc.ext.get("gongfa") or [])
@@ -17405,6 +17684,9 @@ class ZhutianPlugin(Star):
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
+            return
+        if not story_npc.is_unlocked(doc, "苏灵"):
+            yield event.plain_result("你尚未结识苏灵，先在剧情秘境中与其相遇。")
             return
         n = npc.state_of(doc)
         ok, msg, n2, gain = npc.teach_suling(n, time.time())
@@ -17616,6 +17898,9 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not story_npc.is_unlocked(doc, "黑皇"):
+            yield event.plain_result("你尚未结识黑皇，先在剧情秘境中与其相遇。")
+            return
         s = story_npc.state_of(doc)
         async for r in self._smart(event, story_npc.formations_text(s, doc.stones), "黑皇阵法"):
             yield r
@@ -17627,6 +17912,9 @@ class ZhutianPlugin(Star):
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
+            return
+        if not story_npc.is_unlocked(doc, "黑皇"):
+            yield event.plain_result("你尚未结识黑皇，先在剧情秘境中与其相遇。")
             return
         s = story_npc.state_of(doc)
         fname = (name or "").strip()
@@ -19597,7 +19885,9 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        raw = (pos or "").strip().replace("，", ",")
+        message = self._msg_of(event).strip()
+        match = re.match(r"^#前往(?:\s+(.*))?$", message)
+        raw = (match.group(1) if match else pos or "").strip().replace("，", ",")
         parts = [x.strip() for x in raw.split(",")]
         if len(parts) != 2 or not all(x.lstrip("-").isdigit() for x in parts):
             yield event.plain_result(f"格式：{CMD_PLANE_GO} x,y（如 {CMD_PLANE_GO} 520,180）")
@@ -25445,7 +25735,8 @@ class ZhutianPlugin(Star):
         st = bz_mod.world_of(world)
         ev = st["events"][-1] if st["events"] else None
         if not ev:
-            yield event.plain_result("诸天尚无秦门兵字秘传承记录。")
+            yield self._bz_response(event, "诸天尚无秦门兵字秘传承记录。",
+                                    [("查看榜单", CMD_BZ_RANK), ("刷新兵图", CMD_BZ_INFO)])
             return
         if ev.get("status") == "settled":
             winner = ev.get("winner")
@@ -25453,7 +25744,8 @@ class ZhutianPlugin(Star):
                      (f"{winner.get('name')}以【{winner.get('weapon')}】承下完整兵字秘。"
                       if winner else "本次无人走完兵道试炼，完整经文随月华隐去。"),
                      f"发送 {CMD_BZ_RANK} 查看本次参悟排名。"]
-            yield event.plain_result(chr(10).join(lines))
+            yield self._bz_response(event, chr(10).join(lines),
+                                    [("查看兵字秘榜", CMD_BZ_RANK), ("查看兵图", CMD_BZ_INFO)])
             return
         p = (ev.get("participants") or {}).get(str(doc.uid)) or {}
         minutes = max(1, int((float(ev.get("expires_at") or 0) - time.time()) // 60))
@@ -25469,13 +25761,38 @@ class ZhutianPlugin(Star):
                  "你的进度：" + "｜".join(progress),
                  "动作：#追查蔡族 → #跟踪月灵公主 → #辨认石山*N → #月下观兵 → #以器证兵 武器名",
                  "事件结束时按完成度、参悟分和完成时间择主；其余参与者获得兵字秘残卷。"]
-        async for r in self._smart(event, chr(10).join(lines), "秦门兵图"):
-            yield r
+        if not p.get("traced"):
+            actions = [("追查蔡族", CMD_BZ_TRACE), ("查看兵图", CMD_BZ_INFO),
+                       ("兵字秘榜", CMD_BZ_RANK)]
+        elif not p.get("tracked"):
+            actions = [("跟踪月灵公主", CMD_BZ_TRACK), ("查看兵图", CMD_BZ_INFO),
+                       ("兵字秘榜", CMD_BZ_RANK)]
+        elif not p.get("found"):
+            actions = [("辨认石山 1", f"{CMD_BZ_GUESS} 1"), ("查看兵图", CMD_BZ_INFO),
+                       ("兵字秘榜", CMD_BZ_RANK)]
+        elif not p.get("observed"):
+            actions = [("月下观兵", CMD_BZ_OBSERVE), ("查看兵图", CMD_BZ_INFO),
+                       ("兵字秘榜", CMD_BZ_RANK)]
+        elif not p.get("weapon"):
+            actions = [("以器证兵", f"{CMD_BZ_WEAPON} 武器名"), ("查看兵图", CMD_BZ_INFO),
+                       ("兵字秘榜", CMD_BZ_RANK)]
+        else:
+            actions = [("兵字秘榜", CMD_BZ_RANK), ("查看兵图", CMD_BZ_INFO)]
+        yield self._bz_response(event, chr(10).join(lines), actions)
 
     async def _bz_open(self, event: AstrMessageEvent):
         """取兵字秘世界状态（calamity_state["bingzi_legacy"]）。"""
         from .core import calamity as cal_mod
         return cal_mod.ensure(await self.db.get_calamity())
+
+    def _bz_response(self, event: AstrMessageEvent, text: str,
+                     actions: list[tuple[str, str]]):
+        buttons = [_uk_btn("page.cmd", label, a1=command)
+                   for label, command in actions]
+        fallback = " / ".join(command for _label, command in actions)
+        row = _uk_row(buttons, fallback=fallback, timeout=900)
+        result = self._kb(event, text, row)
+        return result if result is not None else event.plain_result(text + "\n可继续发送：" + fallback)
 
     @filter.command(CMD_BZ_TRACE, "追查蔡族（兵字秘第一步）")
     @_serialized_player_command
@@ -25492,7 +25809,9 @@ class ZhutianPlugin(Star):
         ok, msg = bz_mod.trace_cai_clan(world, doc.uid, doc.name)
         if ok or changed:
             await self.db.save_calamity(world)
-        yield event.plain_result(msg)
+        yield self._bz_response(event, msg,
+                                [("跟踪月灵公主", CMD_BZ_TRACK), ("查看兵图", CMD_BZ_INFO),
+                                 ("兵字秘榜", CMD_BZ_RANK)])
 
     @filter.command(CMD_BZ_TRACK, "跟踪月灵公主（取真山线索）")
     @_serialized_player_command
@@ -25508,7 +25827,9 @@ class ZhutianPlugin(Star):
         ok, msg = bz_mod.track_moon_princess(world, doc.uid)
         if ok:
             await self.db.save_calamity(world)
-        yield event.plain_result(msg)
+        yield self._bz_response(event, msg,
+                                [("辨认石山 1", f"{CMD_BZ_GUESS} 1"), ("查看兵图", CMD_BZ_INFO),
+                                 ("兵字秘榜", CMD_BZ_RANK)])
 
     @filter.command(CMD_BZ_GUESS, "辨认石山*N（3 次机会）")
     @_serialized_player_command
@@ -25522,13 +25843,18 @@ class ZhutianPlugin(Star):
         from .core import bingzi_legacy as bz_mod
         m = re.fullmatch(r"[＊*xX×]?\s*([1-9])", (arg or "").strip())
         if not m:
-            yield event.plain_result(f"格式：{CMD_BZ_GUESS} 1 或 {CMD_BZ_GUESS}*1（石山序号 1-9）")
+            yield self._bz_response(
+                event, f"格式：{CMD_BZ_GUESS} 1 或 {CMD_BZ_GUESS}*1（石山序号 1-9）",
+                [("辨认石山 1", f"{CMD_BZ_GUESS} 1"), ("查看兵图", CMD_BZ_INFO),
+                 ("兵字秘榜", CMD_BZ_RANK)])
             return
         world = await self._bz_open(event)
         ok, msg = bz_mod.identify_mountain(world, doc.uid, int(m.group(1)))
         if ok or "余韵" in msg:
             await self.db.save_calamity(world)
-        yield event.plain_result(msg)
+        yield self._bz_response(event, msg,
+                                [("月下观兵", CMD_BZ_OBSERVE), ("辨认石山 1", f"{CMD_BZ_GUESS} 1"),
+                                 ("查看兵图", CMD_BZ_INFO)])
 
     @filter.command(CMD_BZ_OBSERVE, "月下观兵（悟性加成）")
     @_serialized_player_command
@@ -25545,7 +25871,9 @@ class ZhutianPlugin(Star):
         ok, msg = bz_mod.observe_diagram(world, doc.uid, insight)
         if ok:
             await self.db.save_calamity(world)
-        yield event.plain_result(msg)
+        yield self._bz_response(event, msg,
+                                [("以器证兵", f"{CMD_BZ_WEAPON} 武器名"), ("查看兵图", CMD_BZ_INFO),
+                                 ("兵字秘榜", CMD_BZ_RANK)])
 
     @filter.command(CMD_BZ_WEAPON, "以器证兵 武器名（帝兵/至宝加成）")
     @_serialized_player_command
@@ -25559,7 +25887,9 @@ class ZhutianPlugin(Star):
         from .core import bingzi_legacy as bz_mod, dibing as db_mod
         weapon = (arg or "").strip()
         if not weapon:
-            yield event.plain_result(f"格式：{CMD_BZ_WEAPON} 武器名")
+            yield self._bz_response(event, f"格式：{CMD_BZ_WEAPON} 武器名",
+                                    [("以器证兵", f"{CMD_BZ_WEAPON} 武器名"),
+                                     ("查看兵图", CMD_BZ_INFO), ("兵字秘榜", CMD_BZ_RANK)])
             return
         w = db_mod.system_of(doc)
         emperor_names = [t.get("name") for t in (self.content.table("item/先天至宝") or [])
@@ -25569,7 +25899,8 @@ class ZhutianPlugin(Star):
         ok, msg = bz_mod.declare_weapon(world, doc.uid, weapon, is_emperor=is_emperor)
         if ok:
             await self.db.save_calamity(world)
-        yield event.plain_result(msg)
+        yield self._bz_response(event, msg,
+                                [("查看兵字秘榜", CMD_BZ_RANK), ("查看兵图", CMD_BZ_INFO)])
 
     @filter.command(CMD_BZ_RANK, "兵字秘榜（含结算后奖励领取）")
     async def handle_bz_rank(self, event: AstrMessageEvent):
@@ -25587,7 +25918,8 @@ class ZhutianPlugin(Star):
         winner, ranks = bz_mod.rankings(world)
         if not ranks:
             await self.db.save_calamity(world)
-            yield event.plain_result("诸天尚无秦门兵字秘传承记录。")
+            yield self._bz_response(event, "诸天尚无秦门兵字秘传承记录。",
+                                    [("查看兵图", CMD_BZ_INFO), ("追查蔡族", CMD_BZ_TRACE)])
             return
         lines = ["--- 兵字秘榜 ---"]
         for i, p in enumerate(ranks[:10], 1):
@@ -25609,8 +25941,8 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(doc.model_dump())
             lines.append(msg)
         await self.db.save_calamity(world)
-        async for r in self._smart(event, chr(10).join(lines), "兵字秘榜"):
-            yield r
+        yield self._bz_response(event, chr(10).join(lines),
+                                [("查看兵图", CMD_BZ_INFO), ("兵字秘榜", CMD_BZ_RANK)])
 
     # ---- 圣地大战（原版 RealmEvents sectWar 事件） ----
 
@@ -27002,6 +27334,7 @@ class ZhutianPlugin(Star):
         if doc.stones < cost:
             yield event.plain_result(
                 f"灵石不足：疗伤需 {cost}，道友只有 {doc.stones}。"
+                f"可发送「{CMD_MEDITATE_HEAL}」免费缓慢恢复气血。"
             )
             return
         d = doc.model_copy(deep=True, update={"stones": doc.stones - cost})
@@ -27009,6 +27342,41 @@ class ZhutianPlugin(Star):
         await self.db.save_player(d.model_dump())
         yield event.plain_result(
             f"花费 {cost} 灵石疗伤，气血尽复：{hp_max} / {hp_max}。"
+        )
+
+    @filter.command(CMD_MEDITATE_HEAL, "免费缓慢恢复气血")
+    @_serialized_player_command
+    async def handle_meditate_heal(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if doc.state != "空闲":
+            yield event.plain_result("当前正在行动中，无法静坐疗伤；行动结束后再试。")
+            return
+        hp_cur, hp_max = self._hp_pair(doc)
+        if hp_cur >= hp_max:
+            yield event.plain_result("气血正满，无需打坐疗伤。")
+            return
+        now = time.time()
+        cooldown = 5 * 60
+        last_at = float(doc.ext.get("meditate_heal_last_at", 0) or 0)
+        remaining = cooldown - max(0.0, now - last_at)
+        if remaining > 0:
+            minutes = max(1, math.ceil(remaining / 60))
+            yield event.plain_result(f"打坐调息尚未完成，请再静候 {minutes} 分钟后恢复一次。")
+            return
+        amount = max(1, math.ceil(hp_max * 0.02))
+        restored = min(hp_max - hp_cur, amount)
+        d = doc.model_copy(deep=True)
+        d.ext["hp"] = hp_cur + restored
+        d.ext["meditate_heal_last_at"] = now
+        await self.db.save_player(d.model_dump())
+        yield event.plain_result(
+            f"静坐调息，气血缓缓恢复 {restored:,} 点（{hp_cur + restored:,} / {hp_max:,}）。"
+            f"每 5 分钟可恢复一次，发送「{CMD_MEDITATE_HEAL}」继续疗伤。"
         )
 
     # ---- 秘境 ----
@@ -29144,9 +29512,14 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
             await self.db.remove_item(doc.uid, cert, 1)
-        yield event.plain_result(
-            f"恭喜转职为[{job}]！" + (f"旧职业[{cur}]已存为副职。" if cur else "")
-        )
+        text = f"恭喜转职为[{job}]！" + (f"旧职业[{cur}]已存为副职。" if cur else "")
+        buttons = [
+            _uk_btn("page.cmd", f"{job}帮助", a1=f"#职业帮助 {job}"),
+            _uk_btn("page.cmd", "职业玩法说明", a1=f"{CMD_HELP} 职业制作"),
+        ]
+        row = _uk_row(buttons, fallback=f"#职业帮助 {job} / {CMD_HELP} 职业制作")
+        result = self._kb(event, text, row)
+        yield result if result is not None else event.plain_result(text)
 
     @filter.command(CMD_JOB_SWAP, "转换副职")
     async def handle_job_swap(self, event: AstrMessageEvent, job_name: str = ""):
@@ -29185,10 +29558,15 @@ class ZhutianPlugin(Star):
         d.ext["occupation_level"] = int(tgt.get("职业等级", 1))
         d.ext["occupation_exp"] = int(tgt.get("职业经验", 0))
         await self.db.save_player(d.model_dump())
-        yield event.plain_result(
-            f"已切换至副职[{target}]（{int(tgt.get('职业等级', 1))} 级）。"
-            + (f"原职业[{cur}]已存为副职。" if cur else "")
-        )
+        text = (f"已切换至副职[{target}]（{int(tgt.get('职业等级', 1))} 级）。"
+                + (f"原职业[{cur}]已存为副职。" if cur else ""))
+        buttons = [
+            _uk_btn("page.cmd", f"{target}帮助", a1=f"#职业帮助 {target}"),
+            _uk_btn("page.cmd", "职业玩法说明", a1=f"{CMD_HELP} 职业制作"),
+        ]
+        row = _uk_row(buttons, fallback=f"#职业帮助 {target} / {CMD_HELP} 职业制作")
+        result = self._kb(event, text, row)
+        yield result if result is not None else event.plain_result(text)
 
     @filter.command(CMD_JOB_MY, "我的职业")
     async def handle_job_my(self, event: AstrMessageEvent):
@@ -34362,64 +34740,201 @@ class ZhutianPlugin(Star):
             await self._pe_save(doc, delta)
         yield event.plain_result(msg)
 
-    @filter.command("#白须仙翁", "游商：唯一百分比装备与黑市（总览）")
+    async def _active_merchant(self, event: AstrMessageEvent, merchant_name: str):
+        doc, err = await self._require_player(event)
+        if err:
+            return None, None, err
+        _doc, events, _ps, _cal, _year, prefix, err = await self._rev_open(event)
+        if err:
+            return None, None, err
+        now = time.time()
+        row = next((item for item in (events.get("active") or [])
+                    if str(item.get("type") or "") == "merchantVisit"
+                    and float(item.get("expires_at") or 0) > now
+                    and str((item.get("merchant") or {}).get("name") or "") == merchant_name),
+                   None)
+        if row is None:
+            current = next((item for item in (events.get("active") or [])
+                            if str(item.get("type") or "") == "merchantVisit"
+                            and float(item.get("expires_at") or 0) > now), None)
+            if current:
+                other = str((current.get("merchant") or {}).get("name") or "云游商人")
+                return doc, None, f"本次现身的是{other}，并非{merchant_name}。发送「#诸天大事件」查看位置。"
+            return doc, None, f"{merchant_name}此刻没有在诸天现身；商人仅在限时事件期间开放。"
+        if not rev_mod.reach(doc, row):
+            location = (f"{row.get('plane')} › {row.get('location')} "
+                        f"（{row.get('x')}, {row.get('y')}）")
+            return doc, row, f"{merchant_name}位于：{location}。抵达精确坐标后再查看或购买。"
+        return doc, row, ""
+
+    @staticmethod
+    def _merchant_stock_text(event_row: Mapping[str, Any]) -> str:
+        merchant = event_row.get("merchant") or {}
+        merchant_name = str(merchant.get("name") or "云游商人")
+        minutes = max(1, math.ceil((float(event_row.get("expires_at") or 0) - time.time()) / 60))
+        lines = [f"【神秘来客·{merchant_name}】", f"限时剩余：{minutes} 分钟", "货单："]
+        stock = event_row.get("stock") or []
+        if stock:
+            for item in stock:
+                name = str(item.get("name") or "未知商品")
+                sold = bool(item.get("soldTo"))
+                lines.append(
+                    f"{item.get('id')}. {name}｜{item.get('desc') or '稀有商品'}｜"
+                    + ("已售罄" if sold else f"{int(item.get('price', 0) or 0):,} 源石｜购买："
+                        f"{CMD_PE_XW_BUY if merchant_name == '白须仙翁' else CMD_PE_HEIM_BUY if merchant_name == '黑衣神秘人' else '#购买道人商品'} {item.get('id')}")
+                )
+        elif merchant_name == "绝美仙子":
+            lines.extend([f"每签 {pe_mod.XIANGZI_COST:,} 灵石；问道、历练、寻缘三选一，本次相逢限求一次。",
+                          "发送 #求取 问道签 / 历练签 / 寻缘签。"])
+        else:
+            lines.append("本次未带来可购买的货物。")
+        return "\n".join(lines)
+
+    async def _buy_merchant_stock(self, event: AstrMessageEvent,
+                                 merchant_name: str, raw_index: str) -> str:
+        try:
+            stock_id = int((raw_index or "").strip())
+        except (TypeError, ValueError):
+            return "格式：购买商人货单上的商品编号。"
+        if stock_id < 1:
+            return "商品编号须为正整数。"
+        uid = str(event.get_sender_id())
+        response = ""
+        async with self._pl_lock(uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    world_year = rev_mod.world_year_of(await self._era_state())
+                    async with self.db.transaction(immediate=True):
+                        raw = await self.db.get_player(uid)
+                        if raw is None:
+                            return "请先踏入仙途，创建角色后再购买。"
+                        doc = PlayerDoc(**raw)
+                        cal = await self.db.get_calamity()
+                        events, _fresh = rev_mod.event_state(cal, world_year)
+                        now = time.time()
+                        event_row = next((item for item in (events.get("active") or [])
+                                          if str(item.get("type") or "") == "merchantVisit"
+                                          and float(item.get("expires_at") or 0) > now
+                                          and str((item.get("merchant") or {}).get("name") or "")
+                                          == merchant_name), None)
+                        if event_row is None:
+                            return f"{merchant_name}的限时货单已消失或结束。"
+                        if not rev_mod.reach(doc, event_row):
+                            return (f"你尚未抵达{merchant_name}所在的精确坐标："
+                                    f"{event_row.get('plane')} › {event_row.get('location')}"
+                                    f"（{event_row.get('x')}, {event_row.get('y')}）。")
+                        stock = next((item for item in (event_row.get("stock") or [])
+                                      if int(item.get("id", 0) or 0) == stock_id), None)
+                        if not stock:
+                            return "本次货单中没有这个编号。"
+                        if stock.get("soldTo"):
+                            return "这件稀缺商品已被其他修士买走。"
+                        item_name = str(stock.get("name") or "")
+                        if item_name not in self.item_index:
+                            return f"商品「{item_name}」暂缺可用物品定义，没有扣除源石。"
+                        inventory = await self.db.get_inventory(uid)
+                        price = max(0, int(stock.get("price", 0) or 0))
+                        if int(inventory.get("源石", 0) or 0) < price:
+                            return f"购买需源石 {price:,}，当前有 {int(inventory.get('源石', 0) or 0):,}。"
+                        if not await self.db.remove_item(uid, "源石", price):
+                            return "源石数量已变化，请重新查看纳戒后购买。"
+                        quantity = max(1, int(stock.get("quantity", 1) or 1))
+                        await self.db.add_items(uid, {item_name: quantity})
+                        stock["soldTo"] = uid
+                        stock["sold_name"] = str(doc.name or "")
+                        for history in events.get("history") or []:
+                            if str(history.get("id") or "") == str(event_row.get("id") or ""):
+                                history["stock"] = copy.deepcopy(event_row.get("stock") or [])
+                        cal[rev_mod.EVENT_KEY] = events
+                        await self.db.save_calamity(cal)
+                        response = (f"【{merchant_name}·交易完成】获得「{item_name}」×{quantity}，"
+                                    f"消耗源石 {price:,}。")
+        return response
+
+    @filter.command("#白须仙翁", "查看限时现身的白须仙翁货单")
     async def handle_pe_merchants(self, event: AstrMessageEvent):
-        yield event.plain_result(pe_mod.merchant_text())
+        if not self._allowed(event):
+            return
+        _doc, merchant, message = await self._active_merchant(event, "白须仙翁")
+        yield event.plain_result(message or self._merchant_stock_text(merchant))
 
     @filter.command(CMD_PE_XW_BUY, "购买仙翁商品 编号（源石计价）")
     async def handle_pe_xw_buy(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
-        if err:
-            yield event.plain_result(err)
+        yield event.plain_result(await self._buy_merchant_stock(event, "白须仙翁", arg))
+
+    @filter.command("#矮胖道人", "查看限时现身的矮胖道人功法货单")
+    async def handle_pe_daoren(self, event: AstrMessageEvent):
+        if not self._allowed(event):
             return
-        try:
-            idx = int((arg or "0").strip())
-        except ValueError:
-            idx = 0
-        inv = await self.db.get_inventory(doc.uid)
-        ok, msg, delta = pe_mod.buy(doc, pe_mod.IMPERIAL_GOODS, idx, inv, "源石")
-        if ok and pe_mod.IMPERIAL_GOODS[idx - 1][0] not in self.item_index:
-            ok, msg, delta = False, "该商品尚无可用物品定义，暂停售卖，未扣除源石。", {}
-        await self._pe_save(doc, delta)
-        yield event.plain_result(msg)
+        _doc, merchant, message = await self._active_merchant(event, "矮胖道人")
+        yield event.plain_result(message or self._merchant_stock_text(merchant))
+
+    @filter.command("#购买道人商品", "购买矮胖道人限时功法 编号")
+    async def handle_pe_daoren_buy(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        yield event.plain_result(await self._buy_merchant_stock(event, "矮胖道人", arg))
 
     @filter.command(CMD_PE_HEIM, "黑衣神秘人（已开放神药与潜力丹）")
     async def handle_pe_heim(self, event: AstrMessageEvent):
-        yield event.plain_result(pe_mod.merchant_text())
+        if not self._allowed(event):
+            return
+        _doc, merchant, message = await self._active_merchant(event, "黑衣神秘人")
+        yield event.plain_result(message or self._merchant_stock_text(merchant))
 
     @filter.command(CMD_PE_HEIM_BUY, "购买黑市商品 编号（源石计价）")
     async def handle_pe_heim_buy(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
-        if err:
-            yield event.plain_result(err)
-            return
-        try:
-            idx = int((arg or "0").strip())
-        except ValueError:
-            idx = 0
-        inv = await self.db.get_inventory(doc.uid)
-        ok, msg, delta = pe_mod.buy(doc, pe_mod.BLACK_GOODS, idx, inv, "源石")
-        if ok and pe_mod.BLACK_GOODS[idx - 1][0] not in self.item_index:
-            ok, msg, delta = False, "该商品尚无可用物品定义，暂停售卖，未扣除源石。", {}
-        await self._pe_save(doc, delta)
-        yield event.plain_result(msg)
+        yield event.plain_result(await self._buy_merchant_stock(event, "黑衣神秘人", arg))
 
     @filter.command(CMD_PE_XIANZI, "求取问道签|历练签|寻缘签（50万灵石，24小时效果）")
     async def handle_pe_xianzi(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
-        doc, err = await self._require_player(event)
-        if err:
-            yield event.plain_result(err)
+        _doc, merchant, message = await self._active_merchant(event, "绝美仙子")
+        if message:
+            yield event.plain_result(message)
             return
-        ok, msg = pe_mod.ask_sign(doc, arg, time.time())
-        if ok:
-            await self._pe_save(doc)
-        yield event.plain_result(msg)
+        uid = str(event.get_sender_id())
+        response = ""
+        async with self._pl_lock(uid):
+            async with self._xt_world_lock:
+                async with self.db.calamity_lock:
+                    world_year = rev_mod.world_year_of(await self._era_state())
+                    async with self.db.transaction(immediate=True):
+                        raw = await self.db.get_player(uid)
+                        if raw is None:
+                            response = "请先踏入仙途，创建角色后再求签。"
+                        else:
+                            doc = PlayerDoc(**raw)
+                            cal = await self.db.get_calamity()
+                            events, _fresh = rev_mod.event_state(cal, world_year)
+                            now = time.time()
+                            current = next((row for row in (events.get("active") or [])
+                                            if str(row.get("type") or "") == "merchantVisit"
+                                            and float(row.get("expires_at") or 0) > now
+                                            and str((row.get("merchant") or {}).get("name") or "")
+                                            == "绝美仙子"), None)
+                            if current is None:
+                                response = "绝美仙子本次相逢已经结束。"
+                            elif not rev_mod.reach(doc, current):
+                                response = "尚未抵达绝美仙子所在的精确坐标，无法求签。"
+                            elif uid in [str(value) for value in (current.get("service_uids") or [])]:
+                                response = "本次相逢已经求过一签，下一次有缘再会。"
+                            else:
+                                ok, response = pe_mod.ask_sign(doc, arg, now)
+                                if ok:
+                                    current.setdefault("service_uids", []).append(uid)
+                                    for history in events.get("history") or []:
+                                        if str(history.get("id") or "") == str(current.get("id") or ""):
+                                            history["service_uids"] = list(current["service_uids"])
+                                    cal[rev_mod.EVENT_KEY] = events
+                                    await self.db.save_player(doc.model_dump())
+                                    await self.db.save_calamity(cal)
+        yield event.plain_result(response)
 
     # ------------------------------------------------ W18-F1：金银坊
 
