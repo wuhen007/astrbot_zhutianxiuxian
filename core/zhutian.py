@@ -347,7 +347,7 @@ def begin_projection(
     text = (f"神魂没入镜光，投影「{world}」！\n"
             f"「{story['title']}」\n{story['scene']}\n"
             + "\n".join(f"{i + 1}. {o['text']}" for i, o in enumerate(story["options"]))
-            + "\n15 分钟内「#选择 序号」作出抉择。")
+            + "\n15 分钟内「#诸天镜选择 序号」作出抉择。")
     return True, text, zt, proj
 
 

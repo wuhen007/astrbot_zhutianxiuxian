@@ -1,8 +1,8 @@
 {# 面板组件宏 —— 模板通过 {% import "components.html" as ui %} 调用。
    约定：宏不接受 HTML 片段，所有文本参数都会被自动转义。 #}
 
-{% macro avatar(name) %}
-<div class="AV">{{ name[:1] }}</div>
+{% macro avatar(name, image_url='') %}
+<div class="AV">{{ name[:1] }}{% if image_url %}<img src="{{ image_url }}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">{% endif %}</div>
 {% endmacro %}
 
 

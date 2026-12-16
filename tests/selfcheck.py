@@ -472,11 +472,16 @@ async def main():
     dingshen = {"name": "定神丹", "class": "丹药", "type": "心神恢复", "heart": 10}
     fuyuan = {"name": "凡品福源丹", "class": "丹药", "type": "幸运", "xingyun": 0.04}
     daoxin = {"name": "凡品道心果", "class": "丹药", "type": "道心", "道心": 3}
-    ok, msg, d14b, _ = items_mod.use_item(d13b, jidao, 1, 1000)
-    ok, msg, d15b, _ = items_mod.use_item(d14b, dingshen, 1, 1000)
-    ok, msg, d16b, _ = items_mod.use_item(d15b, fuyuan, 1, 1000)
-    ok, msg, d17b, _ = items_mod.use_item(d16b, daoxin, 2, 1000)
-    assert d17b.ext["potential"] == 500 and d17b.ext["heart"] == 10 and d17b.ext["daoxin"] == 6, msg
+    pill_now = time.time()
+    ok, msg, d14b, _ = items_mod.use_item(d13b, jidao, 1, pill_now)
+    from core import yuanshen as yuanshen_mod
+    yuanshen_mod.consume_heart(d14b, yuanshen_mod.HEART_BASE_MAX, pill_now)
+    ok, msg, d15b, _ = items_mod.use_item(d14b, dingshen, 1, pill_now)
+    ok, msg, d16b, _ = items_mod.use_item(d15b, fuyuan, 1, pill_now)
+    ok, msg, d17b, _ = items_mod.use_item(d16b, daoxin, 2, pill_now)
+    assert (d17b.ext["potential"] == 500
+            and yuanshen_mod.heart_of(d17b, pill_now)[0] == 10
+            and d17b.ext["daoxin"] == 6), msg
     assert d17b.ext["buffs"]["lucky"]["times"] == 10, msg
     # 器灵丹提升炼器天赋；真器丹暂存下一炉容量
     from core import duanzao as dz_pills
@@ -10647,7 +10652,7 @@ async def main():
         ys_end = src340.find("# ---- W8-B2b", ys_start)
         ys_controls = src340[ys_start:ys_end] if ys_start >= 0 and ys_end > ys_start else ""
         assert ys_controls and '"ys.input"' in ys_controls, "元神回复需挂载填入指令按钮"
-        assert "max_columns = 3" in ys_controls, "元神按钮每排最多 3 个"
+        assert "row_count = (len(batch) + 2) // 3" in ys_controls, "元神按钮每排最多 3 个"
         ys_handlers = [line.strip().split("(", 1)[0].removeprefix("async def ")
                        for line in src340.splitlines()
                        if line.startswith("    async def handle_ys_")]

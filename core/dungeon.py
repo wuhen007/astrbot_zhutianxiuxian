@@ -456,8 +456,20 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
         return True, "本场副本已结算，未重复发放；仅回收本轮行动。", {}, {
             "won": True, "action": dict(action), "event_text": "", "duplicate": True}
     place = str(action.get("place") or row.get("name") or "")
+    from . import era as era_mod
+    gift_keys = ("岁月馈赠记录", "岁月馈赠次数", "suiyun_gift_charges")
+    gift_state_before = {key: (key in doc.ext, copy.deepcopy(doc.ext.get(key)))
+                         for key in gift_keys}
+    legacy_before = doc.ext.get("legacy_source")
+    legacy_gift_before = (isinstance(legacy_before, Mapping),
+                          "岁月馈赠次数" in legacy_before if isinstance(legacy_before, Mapping) else False,
+                          copy.deepcopy(legacy_before.get("岁月馈赠次数"))
+                          if isinstance(legacy_before, Mapping) else None)
+    current_rates = loot_rates if loot_rates is not None else secret_mod.DEFAULT_LOOT_RATES
+    effective_rates, pill_debits, hidden_chance, pill_name = era_mod.prepare_exploration_loot(
+        doc, inventory or {}, item_lookup, current_rates)
     loot = secret_mod.original_drop(
-        row, rng, loot_rates if loot_rates is not None else secret_mod.DEFAULT_LOOT_RATES,
+        row, rng, effective_rates,
         doc=doc, item_lookup=item_lookup)
     loot = dict(loot or {})
     has_tier = str(loot.get("tier") or "none") != "none"
@@ -526,6 +538,20 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
     for name, amount in malignant_items.items():
         side_items[str(name)] = side_items.get(str(name), 0) + int(amount or 0)
     notes = [*wish_notes, *location_notes, *malignant_notes, *after_event_notes]
+    if pill_name:
+        definition = item_lookup(pill_name) if item_lookup else {}
+        bonus = float((definition or {}).get("chujin", 50) or 0)
+        notes.append(f"【时代出金】「{pill_name}」效果生效，最高档出金率 +{bonus:g} 个百分点。")
+    for name, amount in pill_debits.items():
+        side_items[name] = side_items.get(name, 0) + int(amount)
+        notes.append(f"【时代出金】本次探索自动消耗「{name}」×{-int(amount)}。")
+    gift_items, gift_note = secret_mod.settle_suiyun_gift(
+        doc, receipt or f"{getattr(doc, 'uid', '')}:{place}:{round_no}",
+        raw_won, rng, item_lookup)
+    for name, amount in gift_items.items():
+        side_items[name] = side_items.get(name, 0) + int(amount)
+    if gift_note:
+        notes.append(gift_note)
     event_text = ""
     if raw_won:
         from . import wenxian
@@ -555,6 +581,20 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
                 loot_multiplier_state=multipliers)
         if isinstance(collected, Mapping):
             if collected.get("applied") is False:
+                for key, (present, value) in gift_state_before.items():
+                    if present:
+                        ext[key] = value
+                    else:
+                        ext.pop(key, None)
+                legacy_is_mapping, legacy_had_gift, legacy_gift_value = legacy_gift_before
+                current_legacy = ext.get("legacy_source")
+                if legacy_is_mapping and isinstance(current_legacy, Mapping):
+                    restored_legacy = dict(current_legacy)
+                    if legacy_had_gift:
+                        restored_legacy["岁月馈赠次数"] = legacy_gift_value
+                    else:
+                        restored_legacy.pop("岁月馈赠次数", None)
+                    ext["legacy_source"] = restored_legacy
                 return True, "本场副本已结算，未重复发放；仅回收本轮行动。", {}, {
                     "won": raw_won, "action": dict(action), "event_text": "",
                     "duplicate": True, "protector": dict(protector)}
@@ -602,7 +642,8 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
               "duplicate": False,
               "resource_extra": 0}
     text = f"【{place}】{'胜利' if raw_won else '战败'}，修为 +{resources['exp']:,}、血气 +{resources['xueqi']:,}。"
-    return True, "\n".join([text, *[f"{name}×{amount}" for name, amount in gains.items()], *notes]), gains, result
+    item_lines = [f"{name}×{amount}" for name, amount in gains.items() if int(amount or 0) > 0]
+    return True, "\n".join([text, *item_lines, *notes]), gains, result
 
 
 def settle_plane_addiction(doc: Any, now: float, rng: Any, *, battle_runner=None,

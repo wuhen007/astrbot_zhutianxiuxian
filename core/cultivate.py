@@ -565,6 +565,7 @@ def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
 
 ONE_KEY_MAX_ROUNDS = 64       # 防呆轮数；原版无硬上限，本移植以境界表长度为界
 TRIB_GATE_REALM = 40          # 无妄真劫境：一键到此为止，后续走 #渡劫 / #登仙
+BREAKTHROUGH_PILL_BONUS = 0.10  # 破境丹：每次实际突破尝试增加 10 个百分点
 
 
 def one_key_break(
@@ -580,6 +581,8 @@ def one_key_break(
     era_note: str = "",
     potential_bonus: float = 0.0,
     plane_level: int = 10,
+    breakthrough_pills: int = 0,
+    breakthrough_pills_used: list[int] | None = None,
 ) -> tuple[str, PlayerDoc, int]:
     """一键突破（原版 OneKeyLevelUp 直译）。
 
@@ -591,6 +594,7 @@ def one_key_break(
     d = doc.model_copy(deep=True)
     start = int(d.realm_index)
     win = fail = used = 0
+    local_pills_used = 0
     reason = "已达单次轮数上限"
     for _ in range(ONE_KEY_MAX_ROUNDS):
         # 无妄真劫境需要先渡劫、登仙；登仙后的境界可继续使用一键突破。
@@ -600,8 +604,13 @@ def one_key_break(
         if luck and used >= grass:
             reason = "幸运草用尽"
             break
+        pills_used = (int(breakthrough_pills_used[0]) if breakthrough_pills_used
+                      else local_pills_used)
+        pill_bonus = (BREAKTHROUGH_PILL_BONUS
+                      if pills_used < max(0, int(breakthrough_pills)) else 0.0)
         allowed, msg, nd = breakthrough(d, level_table, success_rate, fail_penalty, rng,
-                                        cost_factor=cost_factor, rate_bonus=rate_bonus,
+                                        cost_factor=cost_factor,
+                                        rate_bonus=rate_bonus + pill_bonus,
                                         luck=luck, potential_bonus=potential_bonus,
                                         plane_level=plane_level)
         if not allowed:
@@ -611,6 +620,13 @@ def one_key_break(
             win += 1
         else:
             fail += 1
+        if pill_bonus:
+            if breakthrough_pills_used is not None:
+                if not breakthrough_pills_used:
+                    breakthrough_pills_used.append(0)
+                breakthrough_pills_used[0] += 1
+            else:
+                local_pills_used += 1
         d = nd
         if luck:
             used += 1
@@ -637,6 +653,8 @@ def one_key_body(
     success_bonus: float = 0.0,
     era_note: str = "",
     plane_level: int = 10,
+    breakthrough_pills: int = 0,
+    breakthrough_pills_used: list[int] | None = None,
 ) -> tuple[str, PlayerDoc, int]:
     """一键破体（原版 OneKeyMaxUp 直译）。返回 (文案, 新档案, 幸运草消耗)。
 
@@ -645,6 +663,7 @@ def one_key_body(
     d = doc.model_copy(deep=True)
     start = int(d.physique_index)
     win = fail = used = 0
+    local_pills_used = 0
     reason = "已达单次轮数上限"
     factor = max(0.05, float(cost_factor))
     for _ in range(ONE_KEY_MAX_ROUNDS):
@@ -673,10 +692,21 @@ def one_key_body(
         if xueqi < need:
             reason = "血气不足"
             break
+        pills_used = (int(breakthrough_pills_used[0]) if breakthrough_pills_used
+                      else local_pills_used)
+        pill_bonus = (BREAKTHROUGH_PILL_BONUS
+                      if pills_used < max(0, int(breakthrough_pills)) else 0.0)
         good, _msg, cost = body_breakthrough(
             d, table, xueqi, rng, luck=luck, cost_scale=cost_scale,
             cost_factor=cost_factor, rate_bonus=rate_bonus,
-            success_bonus=success_bonus, one_key=True, plane_level=plane_level)
+            success_bonus=success_bonus + pill_bonus, one_key=True, plane_level=plane_level)
+        if pill_bonus and (good or _msg.startswith("炼体突破失败！")):
+            if breakthrough_pills_used is not None:
+                if not breakthrough_pills_used:
+                    breakthrough_pills_used.append(0)
+                breakthrough_pills_used[0] += 1
+            else:
+                local_pills_used += 1
         if cost:
             d.ext["xueqi"] = max(0.0, xueqi - cost)
         if int(d.physique_index) > idx:

@@ -340,6 +340,22 @@ def raise_heart_limit(doc: Any, amount: int) -> int:
     return gain
 
 
+def restore_heart(doc: Any, amount: int, now: float | None = None) -> tuple[int, int, int]:
+    """恢复心神，返回 (实际恢复量, 当前值, 上限)。"""
+    stamp = time.time() if now is None else float(now)
+    current, cap = heart_of(doc, stamp)
+    gain = min(max(0, int(amount)), max(0, cap - current))
+    st = ensure(doc)
+    heart = st["heart"]
+    if gain:
+        heart["cur"] = current + gain
+        if heart["cur"] >= cap:
+            heart["last"] = stamp
+        st["heart"] = heart
+        save(doc, st)
+    return gain, current + gain, cap
+
+
 # ---------------------------------------------------------------- 凝练
 
 def consolidate_cost(doc: Any) -> int:
@@ -649,26 +665,29 @@ def _choice(number: int, layer: Mapping) -> dict | None:
 # ---------------------------------------------------------------- 神游：面板
 
 def panel(doc: Any, now: float | None = None) -> str:
-    """#精神宇宙：位面列表。"""
+    """#精神宇宙：以入场资源、境界门槛和代表收获展示位面目录。"""
     now = time.time() if now is None else float(now)
     cur, cap = heart_of(doc, now)
     lv = level_of(doc)
-    lines = ["═══ 精神宇宙·神识云游 ═══",
-             f"元神：「{level_name(doc)}」｜{cur_of(doc):,}/{max_of(doc):,}",
-             f"心神：{cur}/{cap}｜每次神游消耗 {heart_cost(doc, HEART_ENTRY)} 点（每 {HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点）",
-             "每层完成有限观想后，需以元神战胜守关残魂；主动 #归位 保留全部收获。",
-             "─────────────────────"]
+    lines = ["【🌌精神宇宙｜神识云游】",
+             f"元神　{level_name(doc)}｜{cur_of(doc):,} / {max_of(doc):,}",
+             f"心神　{cur} / {cap}｜入场消耗 {heart_cost(doc, HEART_ENTRY)} 点",
+             f"心神每 {HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点；主动 #归位 可保全全部收获。",
+             "",
+             "【可探索位面】"]
     for place in PLACES:
         req = int(place.get("require") or 0)
         ok = lv is not None and int(lv) >= req
         best = "、".join(place.get("best") or []) or "未知"
-        lines.append(f"{'✅' if ok else '🔒'}「{place['name']}」（{int(place.get('depth') or 0)} 层）")
-        lines.append(f"   要求：{LEVEL_NAMES[min(req, len(LEVEL_NAMES) - 1)]}"
-                     f"｜入场：{heart_cost(doc, HEART_ENTRY)} 心神 + {int(place.get('entry') or 0):,} 元神")
-        lines.append(f"   珍品：{best}")
-        lines.append(f"   {'#神游 ' + place['name'] if ok else '元神等级不足'}")
-        lines.append("─────────────────────")
-    return "\n".join(lines)
+        gate = LEVEL_NAMES[min(req, len(LEVEL_NAMES) - 1)]
+        entry = int(place.get("entry") or 0)
+        state = "可进入" if ok else "尚未解锁"
+        lines.append(f"{'🟢' if ok else '🔒'} {place['name']}｜{int(place.get('depth') or 0)} 层｜{state}")
+        lines.append(f"   门槛 {gate}｜入场 {heart_cost(doc, HEART_ENTRY)} 心神 + {entry:,} 元神")
+        lines.append(f"   代表收获：{best}")
+        lines.append(f"   {'可发送 #神游 ' + place['name'] if ok else '凝练元神后解锁'}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def status_text(doc: Any, now: float | None = None) -> str:

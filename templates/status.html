@@ -6,23 +6,37 @@
 {% block panelclass %}BG-status{% endblock %}
 
 {% block body %}
-<div class="S1">
-  <div class="side">
-    {{ ui.avatar(name or "?") }}
-    <div class="nm">{{ name or "无名" }}</div>
-    <div class="sb">{% if gender %}{{ gender }} · {% endif %}UID {{ uid }}</div>
-    <div class="rl"><div class="k">练气</div><div class="v">{{ realm or "未知" }}</div></div>
-    <div class="rl j"><div class="k">炼体</div><div class="v">{{ physique or "未入门" }}</div></div>
-    <div class="pw"><div class="k">战力</div><div class="v">{{ power or "—" }}</div></div>
-    {% if title or linggen %}
-    <div class="CHIPS" style="justify-content:center">
-      {% if title %}<span class="CHIP">{{ title }}</span>{% endif %}
-      {% if linggen %}<span class="CHIP j">灵根加成</span>{% endif %}
-    </div>
-    {% endif %}
+<div class="S1 status-layout">
+  <div class="status-column">
+    <section class="status-card identity-card">
+      <div class="identity-head">
+        {{ ui.avatar(name or "?", avatar_url or "") }}
+        <div class="identity-copy">
+          <div class="nm">{{ name or "无名道友" }}</div>
+          {% if gender and gender != "未设置" %}<div class="gender">{{ gender }}</div>{% endif %}
+          {% if title %}<div class="title">{{ title }}</div>{% endif %}
+        </div>
+      </div>
+      <div class="identity-details">
+        <div class="identity-row"><span>练气</span><strong>{{ realm or "未知" }}</strong></div>
+        <div class="identity-row j"><span>炼体</span><strong>{{ physique or "未入门" }}</strong></div>
+      </div>
+      <div class="identity-power"><span>战力</span><strong>{{ power or "—" }}</strong></div>
+    </section>
+
+    <section class="status-card vitals-card">
+      {{ ui.head("状 态") }}
+      <div class="vital-row">
+        <span>气血</span><strong>{{ hp_cur }} / {{ hp_max }}</strong>
+      </div>
+      <div class="vital-row"><span>血气</span><strong>{{ xueqi }}</strong></div>
+      <div class="vital-row"><span>灵石</span><strong>{{ stones }}</strong></div>
+      {% if declaration %}<div class="status-extra"><span>道宣</span>{{ declaration }}</div>{% endif %}
+      {% if linggen %}<div class="status-extra"><span>灵根</span>{{ linggen }}</div>{% endif %}
+    </section>
   </div>
 
-  <div class="main">
+  <div class="main status-main">
     {{ ui.head("修 为") }}
     {{ ui.kv("修为" ~ ("（下一境 " ~ next ~ "）" if next else ""), exp ~ " / " ~ req) }}
     {% if progress is defined %}{{ ui.bar(progress) }}{% endif %}
@@ -34,13 +48,6 @@
       {{ ui.card("血量", hp, "g") }}
       {{ ui.card("暴击", bao if bao else "—") }}
     </div>
-
-    {{ ui.head("状 态") }}
-    {{ ui.kv("气血", hp_cur ~ " / " ~ hp_max) }}
-    {{ ui.kv("血气", xueqi) }}
-    {{ ui.kv("灵石", stones) }}
-    {% if declaration %}{{ ui.kv("道宣", declaration) }}{% endif %}
-    {% if linggen %}{{ ui.kv("灵根", linggen) }}{% endif %}
 
     {{ ui.head("装 备") }}
     {% if equips %}

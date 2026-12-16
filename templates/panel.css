@@ -299,6 +299,63 @@
 .S1 .main.mid > :first-child { margin-top: 0; }
 .S1 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2) var(--s3); }
 
+/* 修仙状态：左侧紧凑展示身份与资源，隐藏平台 UID。 */
+.AV { position: relative; overflow: hidden; }
+.AV img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.S1.status-layout {
+  display: grid; grid-template-columns: 158px minmax(0, 1fr);
+  align-items: start; gap: 12px;
+}
+.status-column { display: grid; gap: 10px; min-width: 0; }
+.status-card {
+  min-width: 0; padding: 10px;
+  background: rgba(255, 255, 255, .035);
+  border: 1px solid var(--line-gold); border-radius: var(--r-box);
+}
+.identity-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.identity-head .AV { width: 44px; height: 44px; font-size: 18px; border-width: 1.5px; }
+.identity-copy { min-width: 0; text-align: left; }
+.identity-copy .nm {
+  font-size: 13px; font-weight: 800; color: var(--text-hi);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.identity-copy .gender { margin-top: 2px; font-size: 10px; color: var(--text-dim); }
+.identity-copy .title {
+  margin-top: 3px; font-size: 9.5px; color: var(--gold-4);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.identity-details { display: grid; gap: 6px; margin-top: 10px; }
+.identity-row { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; }
+.identity-row span { flex: none; font-size: 10px; color: var(--text-dim); }
+.identity-row strong {
+  min-width: 0; font-size: 10.5px; text-align: right; color: var(--gold-4);
+  overflow-wrap: anywhere;
+}
+.identity-row.j strong { color: var(--jade-soft); }
+.identity-power {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 4px;
+  margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line-gold);
+}
+.identity-power span { font-size: 10px; color: var(--text-dim); }
+.identity-power strong {
+  font-size: 15px; line-height: 1.2; color: var(--gold-4);
+  font-variant-numeric: tabular-nums;
+}
+.vitals-card .H { margin: 0 0 8px; }
+.vital-row { min-width: 0; margin-top: 7px; }
+.vital-row:first-of-type { margin-top: 0; }
+.vital-row span { display: block; font-size: 9.5px; color: var(--text-dim); }
+.vital-row strong {
+  display: block; margin-top: 2px; font-size: 9px; line-height: 1.3; letter-spacing: -.15px;
+  color: var(--text-hi); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.status-extra {
+  margin-top: 7px; padding-top: 6px; border-top: 1px dashed var(--line-card);
+  font-size: 9.5px; line-height: 1.4; color: var(--text); overflow-wrap: anywhere;
+}
+.status-extra span { color: var(--text-dim); margin-right: 4px; }
+.S1 .status-main > .H:first-child { margin-top: 0; }
+
 /* ═════ 骨架 2 · 横幅列表页 ═════ */
 .S2 .BN { margin-bottom: 0; }
 

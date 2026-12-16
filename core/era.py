@@ -25,7 +25,7 @@ import random
 import time
 from datetime import datetime, timedelta
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Callable
 
 ERA_YEARS = 10_000          # 一个时代 1 万年
 DEFAULT_TICK_HOURS = 2.0    # 原版 cron：每 2 小时
@@ -165,6 +165,78 @@ def seal_rates(state: Mapping) -> tuple[float, float, float]:
         _clamp_rate(s.get("two"), DEFAULT_SEAL["two"]),
         _clamp_rate(s.get("three"), DEFAULT_SEAL["three"]),
     )
+
+
+def prepare_exploration_loot(doc: Any, inventory: Mapping[str, int],
+                             item_lookup: Callable[[str], Mapping | None] | None,
+                             rates: tuple[float, float, float]
+                             ) -> tuple[tuple[float, float, float], dict[str, int], float, str]:
+    """在一次真实秘境探索中自动消费出金率丹，并返回调整后的三档概率。
+
+    普通出金率丹支援本次探索；「岁月的馈赠」消耗一颗后支援 10 次探索，
+    同时沿用其隐藏奇遇结算。chujin 作为最高档出金率的百分点加成。
+    返回 (rates, signed_inventory_delta, hidden_chance, applied_item_name)。
+    """
+    from collections.abc import Mapping as _Mapping
+
+    ext = getattr(doc, "ext", {})
+    if not isinstance(ext, dict):
+        return tuple(rates), {}, 0.0, ""
+    inv = inventory if isinstance(inventory, _Mapping) else {}
+    lookup = item_lookup if callable(item_lookup) else (lambda _name: None)
+    legacy = ext.get("legacy_source")
+    legacy = legacy if isinstance(legacy, _Mapping) else {}
+    try:
+        gift_left = max(0, int(ext.get("岁月馈赠次数", ext.get(
+            "suiyun_gift_charges", legacy.get("岁月馈赠次数", 0))) or 0))
+    except (TypeError, ValueError, OverflowError):
+        gift_left = 0
+
+    item_name = ""
+    item_bonus = 0.0
+    hidden_chance = 0.0
+    debits: dict[str, int] = {}
+    if gift_left > 0:
+        item_name = "岁月的馈赠"
+        gift = lookup(item_name) or {}
+        item_bonus = max(0.0, float(gift.get("chujin", 50) or 0))
+        hidden_chance = min(1.0, max(0.0, float(gift.get("hiddenChance", 0.5) or 0)))
+    elif int(inv.get("岁月的馈赠", 0) or 0) > 0:
+        gift = lookup("岁月的馈赠") or {}
+        item_name = "岁月的馈赠"
+        item_bonus = max(0.0, float(gift.get("chujin", 50) or 0))
+        hidden_chance = min(1.0, max(0.0, float(gift.get("hiddenChance", 0.5) or 0)))
+        duration = 10
+        ext["岁月馈赠次数"] = duration
+        ext["suiyun_gift_charges"] = duration
+        if isinstance(legacy, dict):
+            legacy_copy = dict(legacy)
+            legacy_copy["岁月馈赠次数"] = duration
+            ext["legacy_source"] = legacy_copy
+        debits[item_name] = -1
+    else:
+        choices = []
+        for name, count in inv.items():
+            if int(count or 0) <= 0:
+                continue
+            item = lookup(str(name))
+            if not isinstance(item, _Mapping) or str(item.get("type") or "") != "出金率":
+                continue
+            try:
+                bonus = max(0.0, float(item.get("chujin") or 0))
+            except (TypeError, ValueError, OverflowError):
+                bonus = 0.0
+            if bonus > 0:
+                choices.append((bonus, str(name)))
+        if choices:
+            item_bonus, item_name = max(choices, key=lambda row: (row[0], row[1]))
+            debits[item_name] = -1
+
+    if not item_name:
+        return tuple(rates), debits, hidden_chance, item_name
+    one, two, three = (float(value) for value in rates)
+    adjusted = (one, two, min(1.0, max(0.0, three + item_bonus / 100.0)))
+    return adjusted, debits, hidden_chance, item_name
 
 
 def advice(row: Mapping) -> str:

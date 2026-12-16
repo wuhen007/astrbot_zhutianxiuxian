@@ -449,45 +449,8 @@ def _settle_fashan_suiyun_gift(doc: Any, token: str, won: bool,
                                inventory: Mapping[str, int] | None = None
                                ) -> tuple[dict[str, int], str]:
     """Match the source per-token hidden-gift receipt and return staged loot."""
-    ext = doc.ext
-    receipts = ext.get("岁月馈赠记录")
-    receipts = receipts if isinstance(receipts, list) else []
-    prior = next((row for row in receipts if isinstance(row, Mapping)
-                  and str(row.get("token") or "") == str(token)), None)
-    if prior is not None:
-        # Player state and inventory deltas commit in one transaction; a
-        # receipt already stored therefore represents a fully paid reward.
-        return {}, ""
-    legacy = ext.get("legacy_source")
-    legacy = legacy if isinstance(legacy, Mapping) else {}
-    remaining = max(0, int(ext.get("岁月馈赠次数", ext.get("suiyun_gift_charges",
-                                  legacy.get("岁月馈赠次数", 0))) or 0))
-    if remaining <= 0:
-        return {}, ""
-    from . import memory
-    reward = None
-    if won and rng.random() < 0.5:
-        # Source pool is fixed ordinary loot; owning an item does not remove
-        # it from the draw or prevent another ordinary copy being awarded.
-        item_name = rng.choice(_SUIYUN_GIFT_POOL)
-        definition = item_lookup(item_name) if item_lookup else {"name": item_name}
-        quantity = _item_loot_multiplier(doc, definition)
-        if not shengxu_mod._permanently_nontradeable(definition):
-            quantity += max(0, int(memory.effects(doc).get("loot_bonus", 0) or 0))
-        reward = {"name": item_name,
-                  "class": str(definition.get("class") or "道具"),
-                  "amount": int(quantity)}
-    receipts.append({"token": str(token), "reward": reward,
-                     "remaining": remaining - 1})
-    ext["岁月馈赠记录"] = receipts[-512:]
-    ext["岁月馈赠次数"] = remaining - 1
-    if "suiyun_gift_charges" in ext:
-        ext["suiyun_gift_charges"] = remaining - 1
-    if reward is None:
-        return {}, ""
-    item_name, quantity = reward["name"], int(reward["amount"])
-    return {item_name: quantity}, (f"【岁月的馈赠·隐藏机缘】获得{item_name}×{quantity}，"
-                                   f"隐藏药效剩余{remaining - 1}次。")
+    from . import secret
+    return secret.settle_suiyun_gift(doc, token, won, rng, item_lookup)
 
 def settle_named_place(doc: Any, now: float, rng: random.Random, *,
                        battle_runner=None, round_callback=None, item_lookup=None,
@@ -615,18 +578,29 @@ def settle_named_place(doc: Any, now: float, rng: random.Random, *,
                     int(fashan_state.get("hp_max", 1) or 1),
                     int(result.get("a_hp", 0) or 0)))
             won = int(result["winner"]) == 0
-            from . import dungeon as dungeon_mod
-            loot = secret.original_drop(
-                row, rng, loot_rates if loot_rates is not None else secret.DEFAULT_LOOT_RATES,
-                doc=staged, item_lookup=item_lookup)
-            loot_tier = str((loot or {}).get("tier") or "none")
-            tier_drop = loot_tier != "none"
             victory_receipts = [str(value) for value in
                                 (staged.ext.get("original_dungeon_victory_receipts") or ())]
             if won and token in victory_receipts:
                 receipts.append(token)
                 action["rounds_done"] = round_no + 1
                 continue
+            from . import dungeon as dungeon_mod
+            from . import era as era_mod
+            current_rates = loot_rates if loot_rates is not None else secret.DEFAULT_LOOT_RATES
+            effective_rates, pill_debits, _hidden_chance, pill_name = \
+                era_mod.prepare_exploration_loot(staged, available, item_lookup, current_rates)
+            if pill_name:
+                definition = item_lookup(pill_name) if item_lookup else {}
+                bonus = float((definition or {}).get("chujin", 50) or 0)
+                notes.append(f"【时代出金】「{pill_name}」效果生效，最高档出金率 +{bonus:g} 个百分点。")
+            for pill_name, amount in pill_debits.items():
+                negative_items[pill_name] = negative_items.get(pill_name, 0) + int(amount)
+                notes.append(f"【时代出金】本轮自动消耗「{pill_name}」×{-int(amount)}。")
+            loot = secret.original_drop(
+                row, rng, effective_rates,
+                doc=staged, item_lookup=item_lookup)
+            loot_tier = str((loot or {}).get("tier") or "none")
+            tier_drop = loot_tier != "none"
             wish_items, wish_notes = dungeon_mod.original_dungeon_wish_items(
                 staged, row, rng)
             body_hp_max = max(1, int(fashan_state.get("hp_max", 1) or 1))
