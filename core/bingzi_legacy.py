@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import random
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -156,7 +157,7 @@ def track_moon_princess(world: Mapping, uid: str) -> tuple[bool, str]:
                   "使用 #辨认石山*数字 作出判断，最多三次。")
 
 
-def identify_mountain(world: Mapping, uid: str, mountain: int) -> tuple[bool, str]:
+def identify_mountain(world: Mapping, uid: str, mountain: int | str) -> tuple[bool, str]:
     """#辨认石山*N：3 次机会，错则提示方向。"""
     st = world_of(world)
     ev = _active(st)
@@ -167,7 +168,16 @@ def identify_mountain(world: Mapping, uid: str, mountain: int) -> tuple[bool, st
         return False, "需先发送 #跟踪月灵公主，取得九山线索。"
     if p["found"]:
         return False, "你已经找到了兵图所在的真山。"
-    mountain = int(mountain)
+    if isinstance(mountain, str):
+        match = re.fullmatch(r"\s*[＊*xX×]?\s*([1-9])\s*", mountain)
+        if not match:
+            return False, f"石山序号在 1-{MOUNTAIN_COUNT} 之间，格式示例：#辨认石山 1 或 #辨认石山*1。"
+        mountain = int(match.group(1))
+    else:
+        try:
+            mountain = int(mountain)
+        except (TypeError, ValueError):
+            return False, f"石山序号在 1-{MOUNTAIN_COUNT} 之间。"
     if mountain < 1 or mountain > MOUNTAIN_COUNT:
         return False, f"石山序号在 1-{MOUNTAIN_COUNT} 之间。"
     if mountain in p["guesses"]:

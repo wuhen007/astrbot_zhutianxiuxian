@@ -12,7 +12,7 @@
 shortcut：
 - 玩家内场 `xiuxian:auction2` 在原版是死链（无写入者、cron 不结算），本移植跳过，
   `#查看当前内场拍卖` / `#内场竞价` 一律映射到官方内场。
-- 官方外场20-21点、内场21-23点按上海时区开拍；每分钟尝试内场 NPC 加价并处理到期结算。
+- 官方外场20:10-21:10、内场21:10-23:10按上海时区开拍；开拍错开整点时代/裂界刷新。
 - 全服图片广播未移植，改为向登记群发送文本；天骄仇恨反价已接入官方出价。
 - **数值不折算**：本移植源石坊（天字号 200 万源石/块）与原版内场同量级；
   外场灵石亦同量级。与 W8-D1 败天神殿的 ÷1000 不同，那是本移植自建产出节奏的特例。
@@ -215,17 +215,19 @@ def _inner_npc_bid(lot: dict[str, Any], rng: random.Random, now: float) -> str:
     return f"【星阁内场】NPC {name}（{npc_type[0]}）加价至 {price:,} 源石：{comment}"
 
 
-AUCTION_WINDOWS = {"official": (20, 21), "inner": (21, 23)}
+# 每日竞拍窗口后移 10 分钟，避开偶数整点的时代推进与裂界判定。
+AUCTION_WINDOWS = {"official": (20 * 60 + 10, 21 * 60 + 10),
+                   "inner": (21 * 60 + 10, 23 * 60 + 10)}
 AUCTION_EVENT_CHANCE = {"仇恨": 0.25, "死敌": 0.35, "不死不休": 0.50}
 
 
 def open_kinds_at(now: float) -> set[str]:
-    """原版配置：上海时区外场20-21点、内场21-23点。"""
+    """上海时区开拍窗口（外场 20:10-21:10、内场 21:10-23:10）。"""
     from datetime import datetime, timedelta, timezone
 
-    hour = datetime.fromtimestamp(float(now), timezone(timedelta(hours=8))).hour
-    return {kind for kind, (start, end) in AUCTION_WINDOWS.items()
-            if start <= hour < end}
+    local = datetime.fromtimestamp(float(now), timezone(timedelta(hours=8)))
+    minute = local.hour * 60 + local.minute
+    return {kind for kind, (start, end) in AUCTION_WINDOWS.items() if start <= minute < end}
 
 
 def select_hostile_tianjiao(doc: Any, rows: list[Mapping[str, Any]],
@@ -403,14 +405,18 @@ def switch(w: dict[str, Any], action: str, inner: bool, gid: str,
         return False, "星阁开关仅管理员可用。", {}
     key = "enabled2" if inner else "enabled"
     gkey = "groups2" if inner else "groups"
-    label = "星阁内场体系" if inner else "星阁体系"
+    label = "星阁内场体系" if inner else "星阁外场"
     groups = set(w[gkey])
     if action == "open":
         w[key] = True
         groups.add(gid)
         w[gkey] = sorted(groups)
-        return True, (f"【{label}】已在本群开启。\n"
-                      "官方拍品将在每日原版时间窗开拍，内场 NPC 每分钟参与竞价。"), {}
+        if inner:
+            detail = "内场拍品将在每日原版时间窗开拍，NPC 每分钟参与竞价。"
+        else:
+            detail = ("官方外场拍品将在每日原版时间窗开拍。\n"
+                      "内场不会随外场自动开启；如需开放内场，请另发 #开启星阁内场体系。")
+        return True, f"【{label}】已在本群开启。\n{detail}", {}
     if action == "cancel":
         groups.discard(gid)
         w[gkey] = sorted(groups)
@@ -431,7 +437,7 @@ def panel(w: dict[str, Any], kind: str, now: float,
             return "【玩家外场】当前无拍品。发 #拍卖 物品*起拍价*数量 上架。"
         if not enabled:
             return f"【{label}】尚未开启（管理员 #开启{'星阁内场' if kind == 'inner' else '星阁'}体系）。"
-        return f"【{label}】已开启，等待每日原版时段（外场20-21点/内场21-23点）定时开拍。"
+        return f"【{label}】已开启，等待每日时段（外场20:10-21:10/内场21:10-23:10）定时开拍。"
     left = max(0.0, INTERVAL_SECONDS - (now - float(lot.get("bid_ts") or 0)))
     bidder = str(lot.get("bidder") or "0")
     who = "无人出价" if bidder == "0" else ("神秘 NPC" if bidder == "-1" else bidder)
@@ -461,7 +467,7 @@ def rules_text() -> str:
         "6. 流拍退物给卖家；竞得者余额不足按违约取消；NPC 得标不扣款不发货（原版行为）。",
         f"7. 内场验资 {VERIFY_MIN:,} 源石，通过扣 {VERIFY_COST:,} 买断**永久**身份。",
         f"8. 内场 NPC 每分钟有 {int(NPC_CHANCE * 100)}% 概率加价；天骄按个人仇恨档介入外场/内场出价。",
-        "9. 官方外场每日20-21点、内场21-23点（上海时区）开拍；后台每分钟处理竞价与结算。",
+        "9. 官方外场每日20:10-21:10、内场21:10-23:10（上海时区）开拍；开场错开整点时代/裂界刷新。",
         "10. 玩家内场（原版 xiuxian:auction2）是死链，未移植；#内场竞价 等同 #星阁内场出价。",
         "11. 数值不折算：本移植源石坊为百万级量级，与原版内场一致。",
     ])

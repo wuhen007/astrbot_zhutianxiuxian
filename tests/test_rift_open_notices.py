@@ -1,8 +1,6 @@
 import asyncio
-import contextlib
 import importlib
 import importlib.util
-import inspect
 import os
 import sys
 import tempfile
@@ -17,13 +15,65 @@ PLUGIN = Path(__file__).resolve().parents[1]
 
 
 def _load_plugin_main():
-    """Import the complete plugin entrypoint under an isolated package name.
+    """Import the real entrypoint and decorators under an isolated package name."""
+    from unittest.mock import patch
 
-    RIFT_SOURCE_MAIN/CORE let the pre-fix baseline run against the source files
-    captured before the fix while every other relative module still comes from
-    the real checkout. This executes main.py's real AstrBot imports/decorators.
-    """
-    package_name = "rift_notice_plugin"
+    class _Filter:
+        EventMessageType = SimpleNamespace(ALL=0)
+
+        @staticmethod
+        def _decorator(*_args, **_kwargs):
+            return lambda fn: fn
+
+        command = regex = button_action = event_message_type = _decorator
+
+    class _Button:
+        class Style:
+            DEFAULT = 0
+            SUCCESS = 1
+
+        class CallbackAction:
+            def __init__(self, data=None):
+                self.data = data
+
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _ActionRow:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _Plain:
+        def __init__(self, text):
+            self.text = text
+
+    astrbot = types.ModuleType("astrbot")
+    astrbot.__path__ = []
+    api = types.ModuleType("astrbot.api")
+    api.__path__ = []
+    api.AstrBotConfig = dict
+    api.logger = SimpleNamespace(debug=lambda *_: None, info=lambda *_: None,
+                                 warning=lambda *_: None, error=lambda *_: None)
+    event = types.ModuleType("astrbot.api.event")
+    event.AstrMessageEvent = object
+    event.filter = _Filter()
+    star = types.ModuleType("astrbot.api.star")
+    star.Context = object
+    star.Star = type("Star", (), {})
+    star.StarTools = SimpleNamespace()
+    star.register = lambda *_args, **_kwargs: lambda cls: cls
+    components = types.ModuleType("astrbot.api.message_components")
+    components.ActionRow = _ActionRow
+    components.Button = _Button
+    components.Plain = _Plain
+    api.event = event
+    api.star = star
+    api.message_components = components
+    astrbot.api = api
+    modules = {"astrbot": astrbot, "astrbot.api": api,
+               "astrbot.api.event": event, "astrbot.api.star": star,
+               "astrbot.api.message_components": components}
+    package_name = "rift_parity_plugin"
     for name in list(sys.modules):
         if name == package_name or name.startswith(package_name + "."):
             sys.modules.pop(name, None)
@@ -31,34 +81,32 @@ def _load_plugin_main():
     package.__path__ = [str(PLUGIN)]
     package.__package__ = package_name
     sys.modules[package_name] = package
-
-    core = importlib.import_module(package_name + ".core")
-    core_source = os.environ.get("RIFT_SOURCE_CORE", "").strip()
-    if core_source:
-        name = package_name + ".core.rift"
-        spec = importlib.util.spec_from_file_location(name, core_source)
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-        setattr(core, "rift", module)
-
-    source = os.environ.get("RIFT_SOURCE_MAIN", "").strip() or str(PLUGIN / "main.py")
+    importlib.import_module(package_name + ".core")
     name = package_name + ".main"
-    spec = importlib.util.spec_from_file_location(name, source)
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "main.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     module.__package__ = package_name
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    with patch.dict(sys.modules, modules):
+        spec.loader.exec_module(module)
     return module
 
 
+class _Seq:
+    def random(self):
+        return 0.0
+
+    def randrange(self, length):
+        return 0
+
+
 class _Event:
-    def __init__(self, text: str = "", platform_name: str = ""):
+    is_admin = True
+
+    def __init__(self, text="", platform_name=""):
         self.text = text
         self.platform_name = platform_name
-        self.is_admin = True
 
     def get_message_str(self):
         return self.text
@@ -66,11 +114,17 @@ class _Event:
     def get_platform_name(self):
         return self.platform_name
 
+    def get_group_id(self):
+        return "test-group"
+
+    def get_sender_id(self):
+        return "rift-player"
+
     def plain_result(self, text):
         return str(text)
 
 
-class RiftNoticeTests(unittest.IsolatedAsyncioTestCase):
+class RiftOriginalParityTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         cls.main = _load_plugin_main()
@@ -84,20 +138,19 @@ class RiftNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.db = self.DataBase(Path(self.tmp.name) / "rift.sqlite")
         await self.db.connect()
         self.pushed = []
-        self.saved_during_push = []
         self.host = self.main.ZhutianPlugin.__new__(self.main.ZhutianPlugin)
         self.host.db = self.db
-        # Kept for revisions that still expose the short-lived lock; revisions
-        # using DataBase.transaction simply ignore this fixture attribute.
         self.host._rift_lock = asyncio.Lock()
-        self.host._adm_state = {}
-        self.host._qq_group_push_cache = {}
-        self.host._push_to_subscribers = self._push
         self.host._allowed = lambda _event: True
         self.host._adm_ok = lambda _event: True
         self.host._adm_deny = lambda: "denied"
         self.host._adm_note = self._adm_note
         self.host._msg_of = lambda event: event.text
+        self.host._night_quiet = lambda _now: False
+        self.host._push_to_subscribers = self._push
+        self.host._era_state = self._era_state
+        self.host._last_tick = 1_700_000_000.0
+        self.era = {"years_total": 2000, "last_tick": 1_699_999_000.0}
         self.notes = []
 
     async def _cleanup_tmp(self):
@@ -105,201 +158,132 @@ class RiftNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def _push(self, category, text):
-        self.saved_during_push.append(bool(self.db.conn and self.db.conn.in_transaction))
         self.pushed.append((category, text))
 
     async def _adm_note(self, _event, text):
         self.notes.append(text)
 
+    async def _era_state(self):
+        return dict(self.era)
+
     async def _ensure(self, now):
-        return await self.host._rift_ensure(now)
+        with patch.object(self.rift, "ensure", side_effect=self._deterministic_ensure):
+            return await self.host._rift_ensure(now)
 
-    async def test_automatic_open_saves_before_push_and_only_notifies_once(self):
+    def _deterministic_ensure(self, state, now, _rng, world_year=None):
+        return self._ensure_original(state, now, _Seq(), world_year=world_year)
+
+    async def test_world_year_open_saves_both_planes_and_notifies_once(self):
+        self._ensure_original = self.rift.ensure
         now = 1_700_000_123.0
         state = await self._ensure(now)
-        self.assertIsNotNone(state["rift"])
+        self.assertEqual(len(self.rift.active_rifts(state, now)), 2)
+        self.assertEqual({item["plane"] for item in state["rifts"]}, set(self.rift.PLANES))
         self.assertEqual(len(self.pushed), 1)
-        self.assertEqual(self.pushed[0][0], "game")
-        self.assertTrue(self.pushed[0][1].startswith("【巡界司急报·限时裂界】"))
-        self.assertEqual(self.saved_during_push, [False])
+        self.assertIn("#进入裂界", self.pushed[0][1])
+        self.assertIn("#巡界签到", self.pushed[0][1])
+        self.assertFalse(self.db.conn.in_transaction)
         persisted = await self.db.get_rift()
-        self.assertEqual(persisted["rift"]["id"], state["rift"]["id"])
+        self.assertEqual(len(persisted["rifts"]), 2)
 
-        await asyncio.gather(*[self._ensure(now) for _ in range(6)])
-        self.assertEqual(len(self.pushed), 1)
-        restarted = self.main.ZhutianPlugin.__new__(self.main.ZhutianPlugin)
-        restarted.db = self.db
-        restarted._rift_lock = asyncio.Lock()
-        restarted._push_to_subscribers = self._push
-        restarted_state = await restarted._rift_ensure(now)
-        self.assertEqual(restarted_state["rift"]["id"], state["rift"]["id"])
-        self.assertEqual(len(self.pushed), 1)
+        await self._ensure(now + 60)
+        self.assertEqual(len(self.pushed), 1, "同一世界年边界不能重复推送")
 
-    async def test_cross_window_rotates_and_notifies_once(self):
+    async def test_refresh_waits_five_minutes_after_even_hour_era_tick(self):
+        self._ensure_original = self.rift.ensure
         now = 1_700_000_123.0
-        first = await self._ensure(now)
-        second = await self._ensure(now + self.rift.WINDOW_SECONDS + 1)
-        self.assertNotEqual(first["rift"]["id"], second["rift"]["id"])
-        self.assertEqual(len(self.pushed), 2)
-        self.assertEqual(len(second["history"]), 1)
+        self.era["last_tick"] = now - 60
+        early = await self._ensure(now)
+        self.assertEqual(early["rifts"], [])
+        self.assertEqual(early["last_check_world_year"], 0)
 
-    async def test_closed_window_does_not_reopen(self):
+        opened = await self._ensure(now + 301)
+        self.assertEqual(len(self.rift.active_rifts(opened, now + 301)), 2)
+        self.assertEqual(opened["last_check_world_year"], 2000)
+
+    async def test_manual_open_remains_active_across_world_year_refresh(self):
+        self._ensure_original = self.rift.ensure
         now = 1_700_000_123.0
-        state = await self._ensure(now)
-        state, ok, _msg = self.rift.admin_close(state, now, "")
-        self.assertTrue(ok)
+        state, manual, _message = self.rift.admin_open({}, now, _Seq(), "仙界")
         await self.db.save_rift(state)
-        await self._ensure(now + 10)
-        self.assertEqual(len(self.pushed), 1)
-        self.assertIsNone((await self.db.get_rift())["rift"])
+        self.era["years_total"] = 4000
+        current = await self._ensure(now + 10)
+        self.assertTrue(any(item["id"] == manual["id"]
+                            for item in self.rift.active_rifts(current, now + 10)))
 
-    async def test_open_notice_uses_remaining_time(self):
+    async def test_join_checks_exact_coordinate_and_debits_pass_atomically(self):
         now = 1_700_000_123.0
-        info = {
-            "name": "测试裂界", "plane": "仙界", "location": "测试入口",
-            "x": 12, "y": 34, "opened_at": now - 4_200,
-            "expires_at": now + 5_400,
+        state, opened, _message = self.rift.admin_open({}, now, _Seq(), "仙界")
+        await self.db.save_rift(state)
+        doc = self.PlayerDoc(uid="rift-player", name="巡界道友")
+        doc.ext["plane"] = {
+            "current": "仙界",
+            "coords": {"仙界": {"x": opened["x"] + 1, "y": opened["y"]}},
         }
-        notice = self.host._rift_open_notice(info, now)
-        self.assertIn("测试裂界", notice)
-        self.assertIn("仙界", notice)
-        self.assertIn("12,34", notice)
-        self.assertIn("1 小时 30 分", notice)
-
-    async def test_qq_official_rift_controls_render_for_enter_reply(self):
-        now = 1_700_000_123.0
-        state, opened, _message = self.rift.ensure({}, now, __import__("random").Random(2))
-        await self.db.save_rift(state)
-        doc = self.PlayerDoc(uid="rift-controls", name="裂界行者")
-        event = _Event("#进入裂界", platform_name="qq_official")
-        self.host._kb = lambda _event, text, *rows: (text, rows)
-
-        with patch.object(self.main, "_uk_avail", return_value=True), \
-                patch.object(self.main.time, "time", return_value=now):
-            replies = [reply async for reply in self.host._rift_controls(
-                event, doc, "handle_rift_enter")]
-
-        self.assertEqual(len(replies), 1)
-        self.assertIn(opened["name"], replies[0][0])
-        self.assertTrue(replies[0][1], "QQ 官方裂界回复应包含可用的填入式按钮行")
-
-    async def test_unexpired_manual_rift_survives_fixed_window_boundary(self):
-        import random
-        boundary = float(self.rift.WINDOW_SECONDS * 100 + self.rift.WINDOW_SECONDS - 60)
-        state, manual, msg = self.rift.admin_open({}, boundary, random.Random(1), "仙界")
-        self.assertIsNotNone(manual)
-        self.assertIn("6 小时", msg)
-        await self.db.save_rift(state)
-        next_window = boundary + 120
-        current = await self._ensure(next_window)
-        self.assertEqual(current["rift"]["id"], manual["id"])
-        self.assertEqual(len(self.pushed), 0)
-
-    async def test_admin_open_close_handler_does_not_broadcast(self):
-        opened = [result async for result in self.host.handle_rift_admin(_Event("#开启裂界 仙界"))]
-        self.assertEqual(len(opened), 1)
-        self.assertIn("已在仙界开启裂界", opened[0])
-        self.assertEqual(self.pushed, [])
-        closed = [result async for result in self.host.handle_rift_admin(_Event("#关闭所有裂界"))]
-        self.assertEqual(len(closed), 1)
-        self.assertIn("已关闭裂界", closed[0])
-        self.assertEqual(self.pushed, [])
-
-    async def test_rift_loop_checks_immediately_before_sleep(self):
-        calls = []
-        reached = asyncio.Event()
-        blocked = asyncio.Event()
-
-        async def fake_ensure(now):
-            calls.append(now)
-            reached.set()
-            await blocked.wait()
-
-        self.host._rift_ensure = fake_ensure
-        task = asyncio.create_task(self.host._rift_loop())
-        try:
-            await asyncio.wait_for(reached.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        self.assertEqual(len(calls), 1)
-
-    async def test_explore_and_window_rotation_cannot_overwrite_each_other(self):
-        now = 1_700_000_123.0
-        old, opened, _created = self.rift.ensure({}, now, __import__("random").Random(4))
-        doc = self.PlayerDoc(uid="rift-race", name="竞速道友", realm_index=1000)
-        doc.ext.setdefault("plane", {})["current"] = opened["plane"]
-        joined, msg = self.rift.join(old, doc, now)
-        self.assertTrue(joined, msg)
-        await self.db.save_rift(old)
         await self.db.save_player(doc.model_dump())
 
         async def require_player(_event):
-            raw = await self.db.get_player("rift-race")
-            return self.PlayerDoc(**raw), None
+            row = await self.db.get_player("rift-player")
+            return self.PlayerDoc(**row), None
 
-        self.host._require_player = require_player
-        self.host._stats = lambda _doc: SimpleNamespace(
-            atk=10_000_000, defense=10_000_000, hp=10_000_000, bao=0.1)
-        self.host._hp_pair = lambda _doc: (10_000_000, 10_000_000)
+        async def find_player(_event):
+            row = await self.db.get_player("rift-player")
+            return self.PlayerDoc(**row) if row else None
 
         async def smart(event, text, _title):
             yield event.plain_result(text)
 
+        self.host._require_player = require_player
+        self.host._find_player = find_player
         self.host._smart = smart
-        entered_settle = asyncio.Event()
-        release_settle = asyncio.Event()
-        original_settle = self.host._rift_settle
+        event = _Event("#进入裂界")
 
-        async def gated_settle(state, player, at):
-            self.assertEqual(state["rift"]["id"], opened["id"])
-            entered_settle.set()
-            await release_settle.wait()
-            return await original_settle(state, player, at)
-
-        self.host._rift_settle = gated_settle
-        next_window = opened["expires_at"] + 1
         with patch.object(self.main.time, "time", return_value=now):
-            async def run_exploration():
-                return [item async for item in self.host._rift_explore(_Event(), "稳阵")]
+            wrong = [reply async for reply in self.host.handle_rift_enter(event)]
+            self.assertTrue(any("精确坐标" in reply for reply in wrong))
+            self.assertIsNone((await self.db.get_player("rift-player"))["ext"].get("rift"))
 
-            exploration = asyncio.create_task(run_exploration())
-            await asyncio.wait_for(entered_settle.wait(), timeout=1.0)
-            rotation = asyncio.create_task(self._ensure(next_window))
-            await asyncio.sleep(0.02)
-            self.assertFalse(rotation.done(), "rotation must wait for the in-flight player mutation")
-            release_settle.set()
-            await exploration
-            latest = await rotation
+            doc.ext["plane"]["coords"]["仙界"] = {"x": opened["x"], "y": opened["y"]}
+            await self.db.save_player(doc.model_dump())
+            no_pass = [reply async for reply in self.host.handle_rift_enter(event)]
+            self.assertTrue(any("巡界玉符" in reply for reply in no_pass), no_pass)
 
-        persisted = await self.db.get_rift()
-        self.assertEqual(persisted["rift"]["id"], latest["rift"]["id"])
-        self.assertNotEqual(persisted["rift"]["id"], opened["id"])
-        self.assertEqual(persisted["history"][-1]["id"], opened["id"])
+            await self.db.add_items("rift-player", {"巡界玉符": 1})
+            with patch.object(self.main, "_uk_avail", return_value=False):
+                entered = [reply async for reply in self.host.handle_rift_enter(event)]
+            self.assertTrue(any("消耗巡界玉符" in reply for reply in entered))
+        self.assertNotIn("巡界玉符", await self.db.get_inventory("rift-player"))
+        saved = self.PlayerDoc(**(await self.db.get_player("rift-player")))
+        self.assertEqual(saved.ext["rift"]["id"], opened["id"])
 
-    def test_player_write_paths_have_serialized_persistence_boundary(self):
-        source = inspect.getsource(self.main.ZhutianPlugin)
-        for name in ("handle_rift_enter", "_rift_explore", "handle_rift_out"):
-            start = source.index("async def " + name)
-            end = source.find("\n    async def ", start + 1)
-            body = source[start:] if end < 0 else source[start:end]
-            self.assertIn("self.db.transaction", body, name)
-            self.assertIn("save_rift", body, name)
-            self.assertTrue(
-                "get_rift" in body or "_rift_ensure_locked" in body,
-                f"{name} must reload current world state within its serialized operation",
-            )
-            read_at = min(
-                pos for marker in ("get_rift", "_rift_ensure_locked")
-                if (pos := body.find(marker)) >= 0
-            )
-            lock_at = body.rfind("async with self._rift_lock", 0, read_at)
-            transaction_at = body.rfind("async with self.db.transaction", 0, read_at)
-            self.assertGreaterEqual(
-                max(lock_at, transaction_at), 0,
-                f"{name} must read the shared state under the rift lock or database transaction",
-            )
+    async def test_exchange_controls_are_separate_from_exploration_routes(self):
+        now = 1_700_000_123.0
+        state, opened, _message = self.rift.admin_open({}, now, _Seq(), "仙界")
+        await self.db.save_rift(state)
+        doc = self.PlayerDoc(uid="rift-controls", name="巡界道友")
+        self.host._kb = lambda _event, text, *rows: (text, rows)
+        with patch.object(self.main, "_uk_avail", return_value=True), \
+                patch.object(self.main.time, "time", return_value=now):
+            before_clear = [reply async for reply in self.host._rift_controls(
+                _Event(platform_name="qq_official"), doc, "handle_rift")]
+        self.assertEqual(len(before_clear), 1)
+        self.assertFalse(any(reply[0] == "界源兑换" for reply in before_clear))
+
+        doc.ext["rift_last"] = {"id": opened["id"], "name": opened["name"],
+                                "status": "cleared", "source": 12}
+        with patch.object(self.main, "_uk_avail", return_value=True), \
+                patch.object(self.main.time, "time", return_value=now):
+            after_clear = [reply async for reply in self.host._rift_controls(
+                _Event(platform_name="qq_official"), doc, "handle_rift")]
+        self.assertGreaterEqual(len(after_clear), 2)
+        exchange_reply = next(reply for reply in after_clear if reply[0] == "界源兑换")
+        self.assertFalse(any("稳阵" in reply[0] and "界源兑换" in reply[0]
+                             for reply in after_clear))
+        button = exchange_reply[1][0].buttons[0]
+        self.assertEqual(button.action.data["act"], "rift.input")
+        self.assertEqual(button.action.data["a1"], self.main.CMD_RIFT_EXCHANGE)
+        self.assertEqual(self.main._qq_button_command(button.action.data),
+                         self.main.CMD_RIFT_EXCHANGE)
 
 
 if __name__ == "__main__":

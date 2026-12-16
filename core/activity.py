@@ -155,12 +155,15 @@ def gacha(doc: PlayerDoc, times: int, now: float | None = None,
     now = time.time() if now is None else float(now)
     rng = rng or random.Random()
     st = state_of(doc)
-    count = max(0, int(st.get("draws", 0) or 0)) if exhaustive else max(1, min(10, int(times or 1)))
+    count = max(0, int(st.get("draws", 0) or 0)) if exhaustive else max(0, int(st.get("draws", 0) or 0))
     if not count:
         return False, "你没有爱莉希雅召唤次数。", {}
     if exhaustive:
         times = count
-    times = min(times, count)
+    else:
+        # 普通召唤固定消耗一次；多次抽取只能走明确的一键/疯狂召唤入口。
+        times = 1
+    times = min(max(1, int(times or 1)), count)
     st["draws"] -= times
     summaries: list[str] = []
     delta: dict[str, int] = {}

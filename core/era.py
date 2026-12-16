@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import random
 import time
+from datetime import datetime, timedelta
 from collections.abc import Mapping
 from typing import Any
 
@@ -30,6 +31,8 @@ ERA_YEARS = 10_000          # 一个时代 1 万年
 DEFAULT_TICK_HOURS = 2.0    # 原版 cron：每 2 小时
 DEFAULT_YEARS_PER_TICK = 1_000
 MAX_CATCHUP_TICKS = 720     # 最多补 60 天
+SCHEDULE_VERSION = 2        # version 2 anchors ticks to Beijing wall-clock slots
+SHANGHAI_OFFSET_SECONDS = 8 * 3600
 SEAL_KEY = "seal"
 DEFAULT_SEAL = {"one": 0.99, "two": 0.5, "three": 0.25}   # 原版 SecretPlace.one/two/three
 
@@ -64,10 +67,28 @@ ERAS: tuple[dict[str, Any], ...] = (
 
 # ---------------------------------------------------------------- 状态与推导
 
+def _wall_slot(now: float, span: float) -> int:
+    """固定到北京时间整点周期；默认 2 小时对应 00/02/.../22 点。"""
+    # 配置仍允许调整 tick 间隔，但调度边界始终落在整点，避免出现
+    # 1.5 小时这类配置把时代推进排到 :30 分。
+    span_hours = max(1, int(round(float(span) / 3600)))
+    span_seconds = span_hours * 3600
+    return int((float(now) + SHANGHAI_OFFSET_SECONDS) // span_seconds)
+
+
+def _slot_timestamp(slot: int, span: float) -> float:
+    span_hours = max(1, int(round(float(span) / 3600)))
+    return int(slot) * span_hours * 3600 - SHANGHAI_OFFSET_SECONDS
+
+
 def default_state(now: float | None = None) -> dict[str, Any]:
+    now = float(now if now is not None else time.time())
+    slot = _wall_slot(now, DEFAULT_TICK_HOURS * 3600)
     return {
         "years_total": 0,
-        "last_tick": float(now if now is not None else time.time()),
+        "schedule_version": SCHEDULE_VERSION,
+        "last_tick_slot": slot,
+        "last_tick": _slot_timestamp(slot, DEFAULT_TICK_HOURS * 3600),
         SEAL_KEY: dict(DEFAULT_SEAL),
     }
 
@@ -95,6 +116,16 @@ def ensure(value: Mapping | None, now: float | None = None) -> dict[str, Any]:
         state["last_tick"] = 0.0
     if state["last_tick"] <= 0:
         state["last_tick"] = base["last_tick"]
+    try:
+        version = int(state.get("schedule_version", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        version = 0
+    if version >= SCHEDULE_VERSION:
+        state["schedule_version"] = SCHEDULE_VERSION
+        try:
+            state["last_tick_slot"] = int(state.get("last_tick_slot"))
+        except (TypeError, ValueError, OverflowError):
+            state.pop("last_tick_slot", None)
     seal = state.get(SEAL_KEY)
     seal = dict(seal) if isinstance(seal, Mapping) else {}
     state[SEAL_KEY] = {
@@ -169,16 +200,28 @@ def tick(
     st = ensure(state, now)
     step = max(1, int(years_per_tick))
     span = max(1.0, float(tick_seconds))
-    elapsed = float(now) - float(st["last_tick"])
-    ticks = int(elapsed // span) if elapsed > 0 else 0
     info: dict[str, Any] = {"ticks": 0, "years": 0, "old": state_of(st["years_total"]),
                             "new": state_of(st["years_total"]), "changed": False}
+
+    current_slot = _wall_slot(float(now), span)
+    if int(st.get("schedule_version", 0) or 0) < SCHEDULE_VERSION \
+            or "last_tick_slot" not in st:
+        # Old last_tick values may have been reset during quiet hours. Preserve world
+        # years and establish one clean wall-clock anchor to avoid duplicate catch-up.
+        st["schedule_version"] = SCHEDULE_VERSION
+        st["last_tick_slot"] = current_slot
+        st["last_tick"] = _slot_timestamp(current_slot, span)
+        return st, info
+
+    stored_slot = int(st["last_tick_slot"])
+    ticks = current_slot - stored_slot
     if ticks <= 0:
         return st, info
     ticks = min(ticks, MAX_CATCHUP_TICKS)
     before = state_of(st["years_total"])
     st["years_total"] = int(st["years_total"]) + ticks * step
-    st["last_tick"] = float(st["last_tick"]) + ticks * span
+    st["last_tick_slot"] = stored_slot + ticks
+    st["last_tick"] = _slot_timestamp(st["last_tick_slot"], span)
     after = state_of(st["years_total"])
     info.update({
         "ticks": ticks,

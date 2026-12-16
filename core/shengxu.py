@@ -855,6 +855,57 @@ def rank_text(rows: Iterable[Any], limit: int = RANK_LIMIT, me: str = "") -> str
     return "\n".join(lines)
 
 
+def dungeons_catalog_data(doc: Any) -> dict[str, Any]:
+    """返回 #圣墟副本 catalog 网格数据，供主入口渲染双列卡片。"""
+    level = flower_level(doc)
+    current_plane = plane.current(plane.state_of(doc))
+    cards: list[dict[str, str]] = []
+    for d in DUNGEONS:
+        cost = explore_cost(d, 1, doc=doc)
+        missing = shortages(doc, cost)
+        req = int(d["req"])
+        need_plane = plane_of(d)
+        if level < req:
+            status = f"🔒 花粉境不足（当前 {level} 阶，需 {req} 阶）"
+        elif current_plane != need_plane:
+            status = f"🧭 位面不符（需身处{need_plane}）"
+        elif missing:
+            status = "⛔ 资源不足（" + "；".join(missing) + "）"
+        else:
+            status = "✅ 可探索"
+
+        fruit_chance = min(0.28, 0.08 + req * 0.01)
+        chances = [f"异果 {fruit_chance:.0%}",
+                   f"{d['gongfa']}传承 {float(d['gongfa_rate']):.0%}",
+                   f"祖种 {ANCESTOR_SEED_CHANCE:.2%}"]
+        if d.get("herb_rate"):
+            chances.append(f"本源圣药 {float(d['herb_rate']):.0%}")
+        if d.get("skills"):
+            chances.append("神术：" + "、".join(name for name, _chance in d["skills"]))
+
+        guaranteed = (f"{d['medium']}×{d['amount']}｜修为+{5_000_000 * req:,}｜"
+                      f"血气+{5_000_000 * req:,}｜灵石+{2_000_000 * req:,}｜积淀+{d['accum']}")
+        if d.get("field_page"):
+            guaranteed += "｜场域残图"
+        tiers = reward_tiers_of(d)
+        tier_text = "；".join(
+            f"{tier}档 " + "、".join(f"{name}×{amount}" for name, amount in pool)
+            for tier, pool in tiers.items())
+        desc = "\n".join((
+            status,
+            f"门槛：花粉境 {req} 阶｜位面 {need_plane}（当前：{current_plane}）",
+            f"耗时：{minutes_of(doc, d)} 分钟｜消耗：修为 {cost['xiuwei']:,}、血气 {cost['xueqi']:,}、灵石 {cost['lingshi']:,}、寿元 {cost['shouyuan']}",
+            f"通关保底：{guaranteed}",
+            "随机机缘：" + "、".join(chances),
+            "额外奖励池（级联抽取）：" + tier_text,
+        ))
+        cards.append({"title": f"【{d['chapter']}】{d['name']}", "desc": desc})
+    return {
+        "title": f"诸天修仙 · 圣墟副本（{len(DUNGEONS)} 处）",
+        "groups": [{"group": "副本一览（按篇章排序）", "list": cards}],
+        "footer": "#探索圣墟 副本名｜#沉迷圣墟 副本名*次数（1～12）",
+    }
+
 def dungeons_text(doc: Any) -> str:
     level = flower_level(doc)
     current_plane = plane.current(plane.state_of(doc))

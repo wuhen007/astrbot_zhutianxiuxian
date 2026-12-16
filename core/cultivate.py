@@ -593,7 +593,8 @@ def one_key_break(
     win = fail = used = 0
     reason = "已达单次轮数上限"
     for _ in range(ONE_KEY_MAX_ROUNDS):
-        if int(d.realm_index) >= TRIB_GATE_REALM:
+        # 无妄真劫境需要先渡劫、登仙；登仙后的境界可继续使用一键突破。
+        if int(d.realm_index) == TRIB_GATE_REALM:
             reason = "已至无妄真劫境，须先 #渡劫"
             break
         if luck and used >= grass:

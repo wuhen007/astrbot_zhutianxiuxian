@@ -27,8 +27,8 @@ class AlwaysFailRng:
 
 
 class SupremeDivineTests(unittest.TestCase):
-    def test_item_is_available_from_both_original_sources(self):
-        self.assertEqual(rift.EXCHANGES["无上神物"], {"cost": 80, "qty": 1})
+    def test_item_is_core_reward_but_not_a_rift_exchange(self):
+        self.assertNotIn("无上神物", rift.EXCHANGES)
         core_items = xiangu._LOCATION_ITEMS["核心区域"]
         self.assertTrue(any(row["name"] == "无上神物" for row in core_items))
 
