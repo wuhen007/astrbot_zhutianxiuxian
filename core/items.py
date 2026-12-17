@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import time
+from collections.abc import Mapping
 from typing import Any
 
 # W7-1：原版「道心果按品阶加道心、上限 500、按需服用不浪费」；数据表已有 6 种道心果。
@@ -306,6 +307,7 @@ def use_item(
     - HP/HPp 气血回复（固定值 / 上限比例），需调用方传聚合后 max_hp
     - type=洗髓 / linggen  灵根洗髓：按数量逐瓶抽取（洗根水、神心丹）
     - type=天资洗炼  提升天资等级（天命轮回丹），不改变灵根
+    - type=补天        重塑为天五灵根，每次固定消耗 1 颗并保留已投入的灵根觉醒阶数
     - type=闭关/凝仙/炼神/仙缘/神赐/魔道值/入魔  品质丹 buff（ext["buffs"]，次数消耗制）
     - type=器灵/锻造上限  炼器天赋提升 / 下次开炉扩容（需已评测炼器师）
     - potential/heart/wudao/xingyun/道心  直投累计字段
@@ -340,6 +342,24 @@ def use_item(
     d = doc.model_copy(deep=True)
     parts: list[str] = []
     consume_qty = int(qty)
+
+    if t == "补天":
+        if not linggen_table:
+            return False, "当前缺少灵根数据，无法使用补天丹；本次未消耗。", doc, False
+        from . import linggen as _lg
+
+        target_row = next((row for row in linggen_table
+                           if isinstance(row, Mapping)
+                           and str(row.get("name") or "") == "天五灵根"), None)
+        if target_row is None:
+            return False, "灵根数据中缺少「天五灵根」，无法使用补天丹；本次未消耗。", doc, False
+        target = _lg.snapshot(target_row)
+        old_root = d.ext.get("linggen")
+        if isinstance(old_root, Mapping):
+            target["awaken"] = _lg.awaken_level(old_root)
+        d.ext["linggen"] = target
+        parts.append("灵根重塑为「天五灵根」，获得证道成帝资格")
+        consume_qty = 1
 
     if t == "探灵" and name == "定灵珠":
         if qty != 1:

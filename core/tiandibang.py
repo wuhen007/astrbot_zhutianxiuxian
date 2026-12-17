@@ -19,6 +19,8 @@ import datetime as _dt
 import time
 from typing import Any, Iterable, Mapping
 
+from .command_args import parse_name_quantity
+
 from .player import PlayerDoc
 
 TZ = _dt.timezone(_dt.timedelta(hours=8))
@@ -391,13 +393,15 @@ def buy(s: dict, uid: str, raw: str, table: Iterable[Mapping[str, Any]],
     i = find(s, uid)
     if i < 0:
         return False, "请先发「#报名比赛」入榜。", "", 0, 0
-    name_part, _, qty_part = (raw or "").partition("*")
-    name = name_part.strip()
+    rows = list(table)
     try:
-        qty = max(1, int((qty_part or "1").strip() or "1"))
-    except ValueError:
-        qty = 1
-    row = find_shop(table, name)
+        name, qty = parse_name_quantity(
+            raw, default=None,
+            known_names=(str(row.get("name") or "") for row in rows
+                         if isinstance(row, Mapping)))
+    except ValueError as exc:
+        return False, f"{exc} 格式：#积分兑换 名称 1（或 名称*1）。", "", 0, 0
+    row = find_shop(rows, name)
     if not row:
         return False, f"天地堂没有「{name}」这样东西，可发「#天地堂」查看货架。", "", 0, 0
     cost = int(row["price"]) * qty

@@ -445,12 +445,13 @@ def panel(w: dict[str, Any], kind: str, now: float,
     left = max(0.0, INTERVAL_SECONDS - (now - float(lot.get("bid_ts") or 0)))
     bidder = str(lot.get("bidder") or "0")
     who = "无人出价" if bidder == "0" else ("神秘 NPC" if bidder == "-1" else bidder)
-    description = str(lot.get("desc") or "")
-    if not description:
-        source = next((row for row in (pools or {}).get(kind, [])
-                       if isinstance(row, Mapping)
-                       and str(row.get("name") or "") == str(lot.get("name") or "")), None)
-        description = str((source or {}).get("desc") or lot.get("class") or "")
+    source = next((row for row in (pools or {}).get(kind, [])
+                   if isinstance(row, Mapping)
+                   and str(row.get("name") or "") == str(lot.get("name") or "")), None)
+    # Existing lots persist a description snapshot. Prefer the current pool so an
+    # audited/fixed item description also reaches auctions that were already open.
+    description = str((source or {}).get("desc") or lot.get("desc")
+                      or lot.get("class") or "")
     return "\n".join([
         f"【{label}】{lot['name']}×{int(lot.get('amount') or 1)}",
         description,

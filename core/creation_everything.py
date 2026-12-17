@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Any
 
+from .command_args import parse_name_quantity
+
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_SQLITE_INTEGER = 2**63 - 1
 BEARING_WARNING = 1_000_000
@@ -122,22 +124,14 @@ def authority_path_of(doc: Any) -> str:
     return "mijing"
 
 def parse_spec(value: str) -> tuple[str, int]:
-    """Parse `物品名 [数量]` plus the common `物品名*数量` spelling."""
+    """Parse `物品名 [数量]` plus common multiplication-sign spellings."""
     text = str(value or "").strip()
     if not text or "@" in text:
         raise ValueError("格式：#造化万物 物品名 [数量]；不可指定其他玩家。")
-    if "*" in text:
-        name, raw_amount = text.rsplit("*", 1)
-        name, raw_amount = name.strip(), raw_amount.strip()
-        if not raw_amount.isdecimal():
-            raise ValueError("造化数量须为正整数。")
-        amount = int(raw_amount)
-    else:
-        parts = text.split()
-        if parts[-1].isdecimal() and len(parts) > 1:
-            name, amount = " ".join(parts[:-1]), int(parts[-1])
-        else:
-            name, amount = text, 1
+    try:
+        name, amount = parse_name_quantity(text, default=1)
+    except ValueError as exc:
+        raise ValueError(f"造化数量须为正整数：{exc}") from exc
     quantity_multiplier(amount)
     return name, amount
 

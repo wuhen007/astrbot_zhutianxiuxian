@@ -8,6 +8,8 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .command_args import parse_name_quantity
+
 
 DISPATCH_DUNGEON_NAMES = ("大千世界",)
 MAX_COUNT = 12
@@ -47,10 +49,12 @@ def authority(doc: Any) -> tuple[bool, str, str, str]:
 def parse_request(message: str) -> tuple[str, int] | None:
     import re
     raw = re.sub(r"^#派遣(?:势力)?弟子\s*", "", str(message or "")).strip()
-    match = re.fullmatch(r"(.+?)(?:\s*\*\s*(\d+))?", raw)
-    if not match:
+    if not raw:
         return None
-    return match.group(1).strip(), int(match.group(2) or 1)
+    try:
+        return parse_name_quantity(raw, default=1, known_names=DISPATCH_DUNGEON_NAMES)
+    except ValueError:
+        return None
 
 
 def costs_of(dungeon: Mapping[str, Any], count: int) -> dict[str, int]:

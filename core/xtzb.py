@@ -45,6 +45,7 @@ from collections.abc import Mapping
 from typing import Any, Callable
 
 from . import plane, plane_travel_rules
+from .command_args import parse_name_quantity
 
 EXT_KEY = "xtzb"
 WORLD_KEY = "xtzb"
@@ -1174,16 +1175,13 @@ def prepare(doc: Any, world: Mapping[str, Any], auth: str,
 
 
 # ── 权柄：物品类（混沌珠） ─────────────────────────────────────────────────
-def _parse_item(arg: str) -> tuple[str, int]:
-    raw = (arg or "").strip().replace("*", "＊").replace("×", "＊")
-    if "＊" not in raw:
-        name = raw.strip()
-        return name, 1
-    name, _, num = raw.rpartition("＊")
+def _parse_item(arg: str, known_names=()) -> tuple[str, int]:
     try:
-        return name.strip(), max(1, min(999, int(num.strip())))
+        name, quantity = parse_name_quantity(
+            arg, default=1, known_names=known_names)
     except ValueError:
-        return name.strip(), 1
+        return "", 0
+    return name, min(999, quantity)
 
 
 def chaos_copy(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
@@ -1191,7 +1189,7 @@ def chaos_copy(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
     ok, err, st = _gate(doc, "混沌珠", world, now, "混沌复制")
     if not ok:
         return _no(err)
-    name, num = _parse_item(arg)
+    name, num = _parse_item(arg, inv.keys())
     if not name:
         return _no("格式：#混沌复制 物品*数量")
     have = int(inv.get(name, 0) or 0)
@@ -1216,7 +1214,7 @@ def chaos_evolve(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
     ok, err, st = _gate(doc, "混沌珠", world, now, "混沌演化")
     if not ok:
         return _no(err)
-    name, num = _parse_item(arg)
+    name, num = _parse_item(arg, inv.keys())
     if not name or int(inv.get(name, 0) or 0) < num:
         return _no(f"格式：#混沌演化 材料*数量（需持有足量【{name}】）")
     delta: dict[str, int] = {name: -num}
@@ -1243,7 +1241,7 @@ def chaos_transform(doc: Any, inv: Mapping[str, int], world: Mapping[str, Any],
     ok, err, st = _gate(doc, "混沌珠", world, now, "混沌变幻")
     if not ok:
         return _no(err)
-    name, num = _parse_item(arg)
+    name, num = _parse_item(arg, inv.keys())
     if not name or int(inv.get(name, 0) or 0) < num:
         return _no(f"格式：#混沌变幻 物品*数量（需持有足量【{name}】）")
     if name in SIGILS or name in CATALOG:

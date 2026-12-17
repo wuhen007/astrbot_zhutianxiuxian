@@ -73,14 +73,6 @@ COLLECTED_KEYS: dict[str, tuple[str, ...]] = {
     "#成就图鉴": ("achievements",),
 }
 
-CHANGELOG = [
-    "W6-1：幸运/一键突破、天道赐福、每日抽奖、灵市社交、独立法身",
-    "W6-2：道法仙术订阅、灵市双榜、法身时间长河/界海/圣墟/镇守",
-    "W6-3：补齐帮助页、图鉴、境界查询、天骄与副本查询",
-    "W7-0：寿命丹生效、功法三乘区接通、技能链路打通、图鉴/助手读真实档",
-]
-
-
 def _rows(content: Callable[[str], Any], path: str) -> list[dict]:
     data = content(path) or []
     return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
@@ -445,10 +437,10 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
         text, changed = guard_xianjing(doc, now)
     elif cmd == "#献祭魂与血":
         text, changed = sacrifice(doc)
-    elif cmd == "#更新公告" or cmd == "#公告网页":
-        text = "--- 更新公告 ---\n" + "\n".join(f"· {x}" for x in CHANGELOG)
+    elif cmd == "#更新公告":
+        text = "更新公告暂时无法读取，请稍后再试。"
     elif cmd == "#查看日志":
-        text = "--- 更新日志 ---\n" + "\n".join(f"· {x}" for x in CHANGELOG)
+        text = "提交记录暂时无法读取；可发送「#更新内容」查看近期更新摘要。"
     elif cmd in ("#修仙游玩说明", "#修仙引导", "#开始修仙", "#怎么玩修仙"):
         # 原版 Guide.js 两步宿主设置；AstrBot 宿主形态不同，按本地方式引导（宿主差异）。
         text = ("--- 踏入仙途 · 新手引导 ---\n"

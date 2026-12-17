@@ -37,6 +37,8 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from .command_args import parse_name_quantity
+
 from . import gongfa_teaching
 
 WORLD_KEY = "daotreasure"
@@ -541,13 +543,8 @@ def open_forge(doc: Any, name: str, w: dict[str, Any], years_total: int
 
 
 def _parse_fuel(arg: str) -> tuple[str, int] | None:
-    raw = (arg or "").strip().replace("×", "*").replace("x", "*")
-    if "*" not in raw:
-        return None
-    name, _, num = raw.rpartition("*")
-    name = name.strip()
     try:
-        n = int(num.strip())
+        name, n = parse_name_quantity(arg, default=None, known_names=FUEL)
     except ValueError:
         return None
     if name not in FUEL or n <= 0:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from .command_args import parse_name_quantity
+
 PROFILE_PREFIXES = (
     ("gender", ("设置性别", "修改性别", "改性别", "更替性别", "变更性别", "调整性别")),
     ("declaration", ("设置道宣",)),
@@ -86,7 +88,7 @@ def gender_label(value) -> str:
     return {0: "未设置", 1: "女", 2: "男"}[gender_code(value)]
 
 
-def parse_discard(message: str) -> tuple[str, int] | None:
+def parse_discard(message: str, known_names=()) -> tuple[str, int] | None:
     text = str(message or "").strip()
     if text in {"取消丢弃", "#取消丢弃"}:
         return None
@@ -94,18 +96,8 @@ def parse_discard(message: str) -> tuple[str, int] | None:
         text = text[1:]
     if not text.startswith("丢弃"):
         raise ValueError("格式：#丢弃物品名*数量（数量可省略，默认 1）")
-    parts = text[len("丢弃"):].strip().split("*")
-    if len(parts) > 2:
-        raise ValueError("格式：#丢弃物品名*数量（数量可省略，默认 1）")
-    name = parts[0].strip()
-    if not name:
-        raise ValueError("请提供要丢弃的物品名称。")
-    if len(parts) == 1:
-        return name, 1
-    quantity_text = parts[1].strip()
-    if not re.fullmatch(r"[0-9]+", quantity_text):
-        raise ValueError("丢弃数量须为正整数。")
-    quantity = int(quantity_text)
-    if quantity < 1:
-        raise ValueError("丢弃数量须为正整数。")
-    return name, quantity
+    try:
+        return parse_name_quantity(text[len("丢弃"):].strip(),
+                                   default=1, known_names=known_names)
+    except ValueError as exc:
+        raise ValueError(f"{exc} 格式：#丢弃物品名 1（或 物品名*1，数量可省略）。") from exc

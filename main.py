@@ -46,6 +46,7 @@ from .core import legacy_import as legacy_mod
 from .core.combat import spar_duel
 from .core import update_notes as update_notes_mod
 from .core import profile as profile_mod
+from .core import status_overview as status_overview_mod
 from .core import rankings
 from .core import idle_proxy as idle_proxy_mod
 from .core import selfdao as selfdao_mod
@@ -57,7 +58,7 @@ from .core import plane_encounters as plane_enc_mod
 from .core import dark_revolt_schedule as dark_schedule_mod
 from .core import forbidden_event as fe_mod
 from .core import meditate_heal as meditate_heal_mod
-from .core.command_args import command_tail, named_arguments
+from .core.command_args import command_tail, named_arguments, parse_name_quantity, strip_mentions
 
 PLUGIN_DIR = Path(__file__).parent
 PLUGIN_NAME = "astrbot_zhutianxiuxian"
@@ -336,7 +337,7 @@ EXTRA_ALIASES = {
     "#职业帮助", "#诸天帮助", "#活动帮助", "#无尽轮回帮助",
     "#灵根帮助", "#查看日志", "#传音给作者",
     "#命格图鉴", "#合成图鉴", "#兑换码图鉴", "#成就图鉴",
-    "#位面天骄图鉴", "#更新公告", "#公告网页",
+    "#位面天骄图鉴", "#更新公告",
     "#修仙游玩说明", "#修仙引导", "#开始修仙", "#怎么玩修仙", "#传音状态",
     "#练气境界", "#炼体境界", "#我的练气",
     "#打散雷劫",
@@ -4399,6 +4400,16 @@ class ZhutianPlugin(Star):
             note = f"正在「{(doc.ext.get('explore') or {}).get('place', '?')}」探索"
             lines.append("状态：" + note)
             state_note = note
+        overview_cards = status_overview_mod.overview(
+            doc, time.time(), cls_of=self._cls_of)
+        data["overview"] = overview_cards
+        current_action = state_note or (
+            str(doc.state) if str(doc.state or "").strip() not in {"", "空闲"}
+            else "当前空闲")
+        data["current_action"] = current_action
+        if not state_note and current_action != "当前空闲":
+            lines.append("状态：" + current_action)
+        lines.extend(status_overview_mod.text_lines(overview_cards))
         return "\n".join(lines), data
 
     async def _cultivation_preview(self, doc: PlayerDoc, now: float,
@@ -5146,7 +5157,9 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         try:
-            parsed = profile_mod.parse_discard(self._msg_of(event))
+            parsed = profile_mod.parse_discard(
+                self._msg_of(event),
+                known_names=getattr(self, "item_index", {}).keys())
             if parsed is None:
                 yield event.plain_result("【丢弃·已取消】已取消丢弃，物品保留。")
                 return
@@ -5201,14 +5214,18 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        if not item_name:
-            yield event.plain_result("格式：#购买 名字 数量（数量可省略）")
-            return
-        if qty < 1:
-            yield event.plain_result("数量至少为 1。")
-            return
         lookup = (self.shop_item_index if mode == "buy" else
                   self.sell_item_index if mode == "sell" else self.item_index)
+        command = CMD_BUY if mode == "buy" else CMD_SELL if mode == "sell" else CMD_USE
+        raw = command_tail(self._msg_of(event), (command,), item_name)
+        try:
+            item_name, qty = parse_name_quantity(raw, default=qty, known_names=lookup.keys())
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{command} 物品名 1（或 物品名*1）。")
+            return
+        if not item_name:
+            yield event.plain_result(f"格式：{command} 名字 数量（数量可省略）")
+            return
         item = lookup.get(item_name)
         if not item:
             message = (f"坊市货架中没有「{item_name}」。" if mode == "buy"
@@ -5358,24 +5375,31 @@ class ZhutianPlugin(Star):
 
     @filter.command(CMD_BUY, "购买物品")
     @_serialized_player_command
-    async def handle_buy(self, event: AstrMessageEvent, item_name: str = "", qty: int = 1):
+    async def handle_buy(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        async for r in self._trade(event, item_name, qty, "buy"):
+        async for r in self._trade(event, "", 1, "buy"):
             yield r
 
     @filter.command(CMD_SELL, "出售物品")
     @_serialized_player_command
-    async def handle_sell(self, event: AstrMessageEvent, item_name: str = "", qty: int = 1):
+    async def handle_sell(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        async for r in self._trade(event, item_name, qty, "sell"):
+        async for r in self._trade(event, "", 1, "sell"):
             yield r
 
     @filter.command(CMD_USE, "使用物品")
     @_serialized_player_command
-    async def handle_use(self, event: AstrMessageEvent, item_name: str = "", qty: int = 1):
+    async def handle_use(self, event: AstrMessageEvent):
         if not self._allowed(event):
+            return
+        raw = command_tail(self._msg_of(event), (CMD_USE,))
+        try:
+            item_name, qty = parse_name_quantity(
+                raw, known_names=self.item_index.keys())
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{CMD_USE} 物品名 1（或 物品名*1）。")
             return
         item = self.item_index.get(item_name)
         if item and str(item.get("type") or "") == "秘境结算":
@@ -5472,15 +5496,20 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import recipe_synthesis
-        name = str(item_name or "").strip()
-        quantity_match = re.fullmatch(r"(.+?)\s*[*xX×]\s*(\d+)", name)
-        if quantity_match:
-            name, qty = quantity_match.group(1).strip(), int(quantity_match.group(2))
+        recipes = [row for row in (self.content.table("item/合成列表") or [])
+                   if isinstance(row, dict)]
+        raw = command_tail(self._msg_of(event), (CMD_SYNTH_ITEM,), item_name)
+        try:
+            name, qty = parse_name_quantity(
+                raw, default=qty,
+                known_names=(str(row.get("name") or "") for row in recipes))
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 用法：{CMD_SYNTH_ITEM} 物品名 2（或 物品名*2）。")
+            return
         if not name:
             yield event.plain_result("用法：#合成 物品名*数量，例如 #合成 劫光令*2。")
             return
-        recipe = next((row for row in (self.content.table("item/合成列表") or [])
-                       if isinstance(row, dict) and row.get("name") == name), None)
+        recipe = next((row for row in recipes if row.get("name") == name), None)
         if recipe is None:
             yield event.plain_result(f"尚无【{name}】的合成配方，请查看 #合成图鉴。")
             return
@@ -5504,9 +5533,8 @@ class ZhutianPlugin(Star):
 
     @filter.command(CMD_SYNTH_ITEM, "依原版配方合成物品")
     @_serialized_player_command
-    async def handle_synthesize_item(self, event: AstrMessageEvent,
-                                     item_name: str = "", qty: int = 1):
-        async for result in self._synthesize_recipe(event, item_name, qty):
+    async def handle_synthesize_item(self, event: AstrMessageEvent):
+        async for result in self._synthesize_recipe(event, "", 1):
             yield result
 
     @filter.regex(r"^#合成劫光令(?:\s*[*xX×]\s*\d+)?$")
@@ -5810,7 +5838,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import faction as fc_mod
-        cmd_raw = (event.get_message_str() or "").strip()
+        cmd_raw = self._msg_of(event).strip()
         faction_name = "瑶池圣地" if cmd_raw.startswith(CMD_YC_EXCHANGE) else "摇光圣地"
         st = await self._faction_state()
         member = fc_mod.member_of(st, faction_name, doc.uid)
@@ -5821,7 +5849,7 @@ class ZhutianPlugin(Star):
         table_path = ("item/势力商店/瑶池商店" if faction_name == "瑶池圣地"
                       else "item/势力商店/摇光商店")
         shop_rows = self.content.table(table_path) or []
-        spec = (arg or "").strip()
+        spec = command_tail(cmd_raw, (CMD_YC_EXCHANGE, CMD_YG_EXCHANGE), arg)
         if not spec:
             lines = [f"--- {faction_name}·秘藏 ---"]
             lines += fc_mod.shop_list(shop_rows, str(member.get("position") or ""), faction_name)
@@ -5829,11 +5857,15 @@ class ZhutianPlugin(Star):
             async for r in self._smart(event, chr(10).join(lines), "势力兑换"):
                 yield r
             return
-        name, _, qty_txt = spec.partition("*")
         try:
-            qty = max(1, min(10, int(qty_txt or 1)))
-        except ValueError:
-            qty = 1
+            name, qty = parse_name_quantity(
+                spec, known_names=(str(row.get("name") or "") for row in shop_rows))
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 用法：#{'瑶池' if faction_name == '瑶池圣地' else '摇光'}兑换 物品名 1（或 物品名*1）。")
+            return
+        if qty > 10:
+            yield event.plain_result("每次最多兑换 10 件。")
+            return
         async with self.db.transaction(immediate=True):
             raw = await self.db.get_player(doc.uid)
             if not raw:
@@ -6688,15 +6720,14 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        raw = (target or "").strip()
-        if "*" not in raw:
-            yield event.plain_result(f"格式：{CMD_PROF_ALLOC} 功法名*数量（{CMD_PROF} 查看）")
+        raw = command_tail(self._msg_of(event), (CMD_PROF_ALLOC,), target)
+        try:
+            name, quantity = parse_name_quantity(
+                raw, default=None, known_names=doc.ext.get("gongfa") or ())
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{CMD_PROF_ALLOC} 功法名 1（或 功法名*1；{CMD_PROF} 查看）")
             return
-        name, _, qtxt = raw.partition("*")
-        if not qtxt.strip().isdigit():
-            yield event.plain_result("数量须为正整数。")
-            return
-        ok, msg = trib.allocate(doc, name.strip(), int(qtxt))
+        ok, msg = trib.allocate(doc, name, quantity)
         if ok:
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
@@ -9271,6 +9302,26 @@ class ZhutianPlugin(Star):
         raw = self._msg_of(event).strip()
         cmd = raw.split()[0] if raw else CMD_EXTRA_MAIN
         arg = command_tail(raw, (cmd,), arg)
+        if cmd in {"#更新公告", "#查看日志"}:
+            if cmd == "#查看日志":
+                text = update_notes_mod.format_updates(
+                    update_notes_mod.read_commits(PLUGIN_DIR))
+                async for result in self._smart(event, text, "版本记录"):
+                    yield result
+                return
+            releases = update_notes_mod.read_releases(PLUGIN_DIR)
+            announcement = update_notes_mod.recent_announcement_data(
+                releases, update_notes_mod.MAX_ANNOUNCEMENT_RECORDS)
+            text = update_notes_mod.format_recent_release_updates(
+                releases, update_notes_mod.MAX_ANNOUNCEMENT_RECORDS)
+            png = await render.render_panel(
+                "updates", announcement, self.panel_dir, width=840
+            ) if self.render_on else None
+            if png:
+                yield event.image_result(str(png))
+            else:
+                yield event.plain_result(text)
+            return
         if cmd == "#职业帮助":
             match = re.match(r"^#职业帮助(?:\s+(.*))?$", self._msg_of(event).strip())
             target = (match.group(1) if match else "") or ""
@@ -17212,7 +17263,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        raw = self._adm_tail(event).strip()
+        raw = command_tail(self._msg_of(event), (CMD_TDB_BUY,))
         if not raw:
             yield event.plain_result(prefix + "格式：「#积分兑换 名称*数量」。可发「#天地堂」查看货架。")
             return
@@ -19135,12 +19186,18 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        raw = (item or "").strip()
+        raw = command_tail(self._msg_of(event), (CMD_ENDLESS_BUY,), item)
         if not raw:
             yield event.plain_result(f"格式：{CMD_ENDLESS_BUY} 编号或名称[*数量]")
             return
-        ident, _, qtxt = raw.partition("*")
-        qty = int(qtxt) if qtxt.strip().isdigit() else 1
+        try:
+            products = endless.shop_products(self._endless_shop())
+            known_names = [str(product.get("name") or "") for product in products]
+            known_names.extend(str(product.get("id") or "") for product in products)
+            ident, qty = parse_name_quantity(raw, known_names=known_names)
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{CMD_ENDLESS_BUY} 编号或名称 1（或 编号或名称*1）。")
+            return
         st = endless.state_of(doc)
         now = time.time()
         ok, msg, st2, items = endless.buy_shop(
@@ -28674,7 +28731,7 @@ class ZhutianPlugin(Star):
                        f"（承受力 -{_format_game_number(done['bearing_cost'])}）。")
             if backlash:
                 out.append("【始祖反噬】承受力薄弱，仙路崩塌一境！万道印记黯淡，境界跌落。")
-        spec = (arg or "").strip()
+        spec = command_tail(self._msg_of(event), (CMD_CREATE_ALL,), arg)
         if not spec:
             async for r in self._smart(event, "\n".join(out) or "格式：#造化万物 物品名 [数量]", "造化万物"):
                 yield r
@@ -28684,17 +28741,23 @@ class ZhutianPlugin(Star):
             async for r in self._smart(event, "\n".join(out), "造化万物"):
                 yield r
             return
-        name, _, amt_txt = spec.partition(" ")
-        item = self.item_index.get(name.strip())
+        try:
+            name, amount = parse_name_quantity(spec, known_names=self.item_index.keys())
+        except ValueError as exc:
+            out.append(f"{exc} 格式：{CMD_CREATE_ALL} 物品名 1（或 物品名*1）。")
+            async for r in self._smart(event, "\n".join(out), "造化万物"):
+                yield r
+            return
+        item = self.item_index.get(name)
         if not item:
-            out.append(f"没有「{name.strip()}」这个道具。")
+            out.append(f"没有「{name}」这个道具。")
             async for r in self._smart(event, "\n".join(out), "造化万物"):
                 yield r
             return
         try:
             q = ce_mod.quote(ce_mod.authority_level_of(doc), item,
                              self.sell_item_index.get(item["name"]) or item,
-                             int(amt_txt) if amt_txt.strip().isdigit() else 1)
+                             amount)
         except ValueError as exc:
             out.append(str(exc))
             async for r in self._smart(event, "\n".join(out), "造化万物"):
@@ -29210,14 +29273,21 @@ class ZhutianPlugin(Star):
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
     @filter.command(CMD_CRAFT, "炼丹")
-    async def handle_craft(self, event: AstrMessageEvent, pill_name: str = "", qty: int = 1):
+    async def handle_craft(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        pill_name = (pill_name or "").strip()
+        try:
+            pill_name, qty = parse_name_quantity(
+                command_tail(self._msg_of(event), (CMD_CRAFT,)),
+                known_names=(str(row.get("name") or "") for row in self.craftable
+                             if isinstance(row, Mapping)))
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{CMD_CRAFT} 丹药名 1（或 丹药名*1）。")
+            return
         recipe = next((r for r in self.craftable if r["name"] == pill_name), None)
         if not recipe:
             yield event.plain_result(
@@ -31180,7 +31250,7 @@ class ZhutianPlugin(Star):
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
     @filter.command(CMD_SECT_EXCHANGE, "宗门兑换")
-    async def handle_sect_exchange(self, event: AstrMessageEvent, item_name: str = "", qty: int = 1):
+    async def handle_sect_exchange(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
@@ -31191,8 +31261,16 @@ class ZhutianPlugin(Star):
         if not name:
             yield event.plain_result("道友尚无宗门。")
             return
-        item_name = (item_name or "").strip()
-        qty = max(1, min(int(qty or 1), 10))
+        try:
+            item_name, qty = parse_name_quantity(
+                command_tail(self._msg_of(event), (CMD_SECT_EXCHANGE,)),
+                known_names=self.SECT_SHOP_ITEMS)
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{CMD_SECT_EXCHANGE} 商品名 1（或 商品名*1）。")
+            return
+        if qty > 10:
+            yield event.plain_result("每次最多兑换 10 件。")
+            return
         if item_name not in self.SECT_SHOP_ITEMS:
             yield event.plain_result(f"商店无此货：「{item_name}」。发「{CMD_SECT_SHOP}」查看。")
             return
@@ -31453,7 +31531,7 @@ class ZhutianPlugin(Star):
                          else "当前没有其他可切换仙宠")
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
-    @filter.command(CMD_PET_FEED, "喂养仙宠 口粮名称*数量")
+    @filter.command(CMD_PET_FEED, "喂养仙宠；无出战宠时可喂养小世界寄养宠")
     @_serialized_player_command
     async def handle_pet_feed(self, event: AstrMessageEvent, food_arg: str = ""):
         if not self._allowed(event):
@@ -31462,32 +31540,76 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        my_pet, info = self._pet_info(doc)
-        if not my_pet:
-            yield event.plain_result("道友尚无仙宠。")
+        active_pet, info = self._pet_info(doc)
+        habitat = doc.ext.get("xiaoshijie")
+        residents = []
+        if isinstance(habitat, Mapping):
+            source_residents = habitat.get("pets", habitat.get("栖息地", []))
+            if isinstance(source_residents, list):
+                residents = [row for row in source_residents
+                             if isinstance(row, Mapping) and row.get("name")]
+        raw_arg = command_tail(self._msg_of(event), (CMD_PET_FEED,), food_arg)
+        selected_resident = None
+        for resident in sorted(residents, key=lambda row: len(str(row.get("name") or "")), reverse=True):
+            resident_name = str(resident.get("name") or "").strip()
+            suffix = raw_arg[len(resident_name):] if resident_name and raw_arg.startswith(resident_name) else ""
+            if suffix and suffix[0].isspace():
+                selected_resident = resident
+                raw_arg = suffix.strip()
+                break
+
+        if selected_resident is not None:
+            target_kind = "habitat"
+            target_name = str(selected_resident.get("name") or "")
+        elif active_pet:
+            target_kind = "active"
+            target_name = str(active_pet.get("name") or "")
+        elif len(residents) == 1:
+            selected_resident = residents[0]
+            target_kind = "habitat"
+            target_name = str(selected_resident.get("name") or "")
+        elif residents:
+            yield event.plain_result(
+                f"尚无出战仙宠。小世界栖息地有多只仙宠，请指定目标："
+                f"{CMD_PET_FEED} 仙宠名 口粮名称 1。"
+            )
             return
-        if not isinstance(info, Mapping):
+        else:
+            yield event.plain_result("道友尚无出战仙宠或小世界寄养仙宠。")
+            return
+
+        if target_kind == "active" and not isinstance(info, Mapping):
             yield event.plain_result("宠物图鉴数据异常，无法喂养。")
-            return
-        raw_arg = self._adm_tail(event).strip() or str(food_arg or "").strip()
-        match = re.fullmatch(r"(.+?)[*×](\d+)", raw_arg)
-        if not match:
-            yield event.plain_result(f"格式：{CMD_PET_FEED} 口粮名称*数量。")
-            return
-        food_name, quantity = match.group(1).strip(), int(match.group(2))
-        if quantity <= 0:
-            yield event.plain_result("口粮数量必须大于零。")
             return
         food_rows = [*(self.content.table("仙宠口粮列表") or []),
                      *(self.content.table("高级仙宠口粮列表") or [])]
+        try:
+            food_name, quantity = parse_name_quantity(
+                raw_arg, default=None,
+                known_names=(str(row.get("name") or "") for row in food_rows if isinstance(row, Mapping)))
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 格式：{CMD_PET_FEED} 口粮名称 1（或 口粮名称*1）。")
+            return
+        valid_foods = [str(row.get("name") or "") for row in food_rows
+                       if isinstance(row, Mapping) and row.get("class") == "仙宠口粮" and row.get("name")]
+        if food_name not in valid_foods:
+            examples = "、".join(valid_foods[:4])
+            hint = f"可用口粮如：{examples}。" if examples else "请先查看仙宠口粮目录。"
+            yield event.plain_result(f"「{food_name}」不是仙宠口粮，不能用于喂养。{hint}")
+            return
         inventory = await self.db.get_inventory(doc.uid)
         if int(inventory.get(food_name, 0) or 0) < quantity:
             yield event.plain_result(f"【{food_name}】数量不足。")
             return
-        habitat = doc.ext.get("xiaoshijie")
-        ok, message, updated_pet, updated_world, _gained = pet.feed_active_pet(
-            {**dict(info), **dict(my_pet)}, food_name, quantity, food_rows,
-            habitat=habitat if isinstance(habitat, Mapping) else None)
+        if target_kind == "active":
+            ok, message, updated_pet, updated_world, _gained = pet.feed_active_pet(
+                {**dict(info), **dict(active_pet)}, food_name, quantity, food_rows,
+                habitat=habitat if isinstance(habitat, Mapping) else None)
+        else:
+            ok, message, updated_world, _gained = pet.feed_habitat_pet(
+                selected_resident, food_name, quantity, food_rows,
+                habitat=habitat, base_pets=self.item_index.values())
+            updated_pet = None
         if not ok:
             yield event.plain_result(message)
             return
@@ -31497,11 +31619,13 @@ class ZhutianPlugin(Star):
             if not latest_raw:
                 raise RuntimeError("玩家档案已变化，请重试喂养。")
             latest = PlayerDoc(**latest_raw)
-            if latest.ext.get("pet") != my_pet or latest.ext.get("xiaoshijie") != habitat:
+            if (latest.ext.get("pet") != active_pet
+                    or latest.ext.get("xiaoshijie") != habitat):
                 raise RuntimeError("仙宠状态已变化，请重新查看后再喂养。")
             if int((await self.db.get_inventory(doc.uid)).get(food_name, 0) or 0) < quantity:
                 raise RuntimeError(f"【{food_name}】数量不足。")
-            latest.ext["pet"] = updated_pet
+            if target_kind == "active":
+                latest.ext["pet"] = updated_pet
             if updated_world is not None:
                 latest.ext["xiaoshijie"] = updated_world
             if not await self.db.remove_item(doc.uid, food_name, quantity):
@@ -31512,14 +31636,14 @@ class ZhutianPlugin(Star):
         if updated_world is not None:
             residents = updated_world.get("pets", updated_world.get("栖息地", []))
             resident = next((entry for entry in residents if isinstance(entry, Mapping)
-                             and entry.get("name") == updated_pet.get("name")), None)
+                             and entry.get("name") == target_name), None)
             if resident:
                 energy = resident.get("精力", resident.get("energy", 0))
                 maximum = resident.get("最大精力", resident.get("max_energy", 100))
-                habitat_note = f"\n栖息地中的{my_pet['name']}恢复了精力（当前{energy}/{maximum}）。"
+                habitat_note = f"\n小世界栖息地中的{target_name}恢复了精力（当前{energy}/{maximum}）。"
         st = self._stats(updated_doc)
         yield event.plain_result(
-            f"{message}（消耗{food_name}×{quantity}）。\n"
+            f"{message}（目标：{target_name}；消耗{food_name}×{quantity}）。\n"
             f"当前属性：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}{habitat_note}"
         )
 
@@ -41173,13 +41297,12 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         target = self._at_target(event)
-        spec = (arg or "").strip()
-        m = re.match(r"^(.*?)(\S+)\s*[*xX×]\s*(\d+)$", spec)
-        if not m:
-            yield event.plain_result("用法：#赠送 @对方 物品*数量（如 #赠送 @道友 神源石*2）")
+        spec = strip_mentions(command_tail(self._msg_of(event), (CMD_GIFT,), arg))
+        try:
+            item_name, qty = parse_name_quantity(spec, default=None, known_names=self.item_index)
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 用法：#赠送 @对方 物品 1（或 物品*1）。")
             return
-        item_name = (m.group(2) or "").strip()
-        qty = int(m.group(3))
         if not target:
             yield event.plain_result("请 @ 对方（或确认平台已推送 @ 标记）。")
             return
@@ -41439,10 +41562,12 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        m = re.match(r"^(.+?)\s*[*xX×]\s*(\d+)$", (arg or "").strip())
-        name, qty = (m.group(1).strip(), int(m.group(2))) if m else ((arg or "").strip(), 1)
-        if not name:
-            yield event.plain_result("用法：#天机阁兑换 物品*数量（先 #天机阁 看商品）")
+        try:
+            name, qty = parse_name_quantity(
+                command_tail(self._msg_of(event), (CMD_TJGE_EXCHANGE,), arg),
+                known_names=(str(row.get("name") or "") for row in tjge_mod.ge_list()))
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 用法：#天机阁兑换 物品 1（或 物品*1；先 #天机阁 看商品）。")
             return
         inv = await self.db.get_inventory(doc.uid)
         ok, msg, delta = tjge_mod.exchange_ge(doc, inv, name, qty)
@@ -41523,10 +41648,12 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        m = re.match(r"^(.+?)\s*[*xX×]\s*(\d+)$", (arg or "").strip())
-        name, qty = (m.group(1).strip(), int(m.group(2))) if m else ((arg or "").strip(), 1)
-        if not name:
-            yield event.plain_result("用法：#天机符楼兑换 物品*数量（先 #天机符楼 看商品）")
+        try:
+            name, qty = parse_name_quantity(
+                command_tail(self._msg_of(event), (CMD_TJFL_EXCHANGE,), arg),
+                known_names=(str(row.get("name") or "") for row in tjge_mod.fulou_list()))
+        except ValueError as exc:
+            yield event.plain_result(f"{exc} 用法：#天机符楼兑换 物品 1（或 物品*1；先 #天机符楼 看商品）。")
             return
         inv = await self.db.get_inventory(doc.uid)
         if int((inv or {}).get(tjge_mod.FULOU_PASS, 0) or 0) < 1:
