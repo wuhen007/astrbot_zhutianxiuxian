@@ -385,6 +385,38 @@ CMD_BOSS_STOP = "#关闭妖王"
 CMD_BOSS_RANK = "#妖王贡献榜"
 CMD_HEAL = "#疗伤"
 CMD_MEDITATE_HEAL = "#打坐疗伤"
+
+
+_MEDITATE_HEAL_READ_ONLY_COMMANDS = frozenset({
+    "#我", "#修仙状态", "#修仙存档", "#修仙帮助", "#修仙职业", "#修仙灵根",
+    "#我的练气", "#我的炼气", "#我的炼体", "#我的仙宠", "#我的血脉", "#我的元神",
+    "#更新公告", "#更新公告2", "#更新内容", "#公告网页", "#更新公告网页",
+    "#星阁帮助", "#星阁规则", "#星阁拍卖行", "#星阁内场拍卖行",
+    "#商店", "#坊市", "#背包", "#纳戒", "#势力列表", "#宗门列表",
+    "#沉迷收获", "#法身状态", "#永恒镇守状态", "#元神", "#状态",
+})
+_MEDITATE_HEAL_READ_ONLY_PREFIXES = (
+    "#我的", "#查看", "#查询", "#哪里有", "#修仙帮助", "#公告",
+    "#帮助", "#图鉴", "#规则", "#排行榜", "#排行",
+)
+_MEDITATE_HEAL_READ_ONLY_SUFFIXES = (
+    "帮助", "状态", "规则", "图鉴", "列表", "排行榜", "排行", "记录", "面板", "收获",
+)
+
+
+def _meditate_heal_command_interrupts(message: str | None) -> bool:
+    """Only gameplay actions interrupt meditation; information commands are read-only."""
+    text = str(message or "").strip()
+    if not text.startswith("#"):
+        return False
+    command = text.split(maxsplit=1)[0]
+    if command == CMD_MEDITATE_HEAL:
+        return False
+    if command in _MEDITATE_HEAL_READ_ONLY_COMMANDS:
+        return False
+    if command.startswith(_MEDITATE_HEAL_READ_ONLY_PREFIXES):
+        return False
+    return not command.endswith(_MEDITATE_HEAL_READ_ONLY_SUFFIXES)
 CMD_USE_SETTLEMENT_CARDS = "#一键消耗结算卡"
 CMD_SECRET = "#秘境"
 CMD_ENTER = "#降临秘境"
@@ -3577,8 +3609,8 @@ class ZhutianPlugin(Star):
         doc = await self._find_player(event)
         if not doc:
             return None, f"道友尚未踏入仙途，请发送「{CMD_START}」。"
-        command = (event.get_message_str() or "").strip().split(maxsplit=1)
-        if command and command[0] != CMD_MEDITATE_HEAL:
+        raw_message = event.get_message_str() or ""
+        if _meditate_heal_command_interrupts(raw_message):
             interruption = await self._interrupt_meditate_heal(uid, now)
             if interruption:
                 try:
@@ -4161,9 +4193,8 @@ class ZhutianPlugin(Star):
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def interrupt_meditate_heal(self, event: AstrMessageEvent):
         """Any other game command settles completed periods and interrupts meditation."""
-        raw_message = (event.get_message_str() or "").strip()
-        if (not self._allowed(event) or not raw_message.startswith("#")
-                or raw_message.split(maxsplit=1)[0] == CMD_MEDITATE_HEAL):
+        raw_message = event.get_message_str() or ""
+        if not self._allowed(event) or not _meditate_heal_command_interrupts(raw_message):
             return
         uid = str(event.get_sender_id() or "")
         if not uid:
@@ -19836,7 +19867,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        raw = (target or "").strip()
+        raw = command_tail(self._msg_of(event), (CMD_ADDICT,), target)
         if not raw:
             lines = ["--- 沉迷秘境 ---", "限时历练，到期自动结算并通知发起者；结算判定战败时也会通知并结算已获得奖励。"]
             for name, (gate, factor, _desc) in secret.PLACES.items():
@@ -19846,9 +19877,13 @@ class ZhutianPlugin(Star):
             async for r in self._smart(event, "\n".join(lines), "沉迷秘境"):
                 yield r
             return
-        place, _, cnt_txt = raw.partition("*")
-        place = place.strip()
-        cnt = int(cnt_txt) if cnt_txt.strip().isdigit() else 1
+        try:
+            place, cnt = parse_name_quantity(raw, known_names=secret.PLACES)
+        except ValueError as exc:
+            yield event.plain_result(
+                f"{exc}格式：{CMD_ADDICT} 地点*次数（1-{addict.MAX_COUNT}）。"
+            )
+            return
         if place not in secret.PLACES:
             yield event.plain_result(f"没有「{place}」这个秘境。可选：{' / '.join(secret.PLACES)}")
             return
@@ -19865,8 +19900,13 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"「{place}」凶险异常，需修为达到「{need}」方可沉迷。")
             return
         hp_cur, hp_max = self._hp_pair(doc)
-        if hp_cur <= hp_max * 0.3:
-            yield event.plain_result("气血太虚，先疗伤再沉迷。")
+        if hp_cur <= hp_max * addict.START_HP_RATIO:
+            ratio = hp_cur / hp_max if hp_max > 0 else 0.0
+            yield event.plain_result(
+                f"气血不足以支撑沉迷历练：当前气血 {_format_game_number(hp_cur)}/"
+                f"{_format_game_number(hp_max)}（{ratio:.1%}），至少需要 {addict.START_HP_RATIO:.0%}。"
+                "先使用 #打坐疗伤、#疗伤或气血丹药恢复。"
+            )
             return
         cost = addict.cost_of(place, cnt)
         if doc.stones < cost:

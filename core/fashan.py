@@ -905,8 +905,12 @@ def status_text(doc: Any, now: float) -> str:
         return (f"--- 无上法身 ---\n尚未凝聚。\n"
                 f"条件：双轨境界 ≥{GATE_AUTHORITY}、修为 {_format_game_number(CREATE_EXP)}、血气 {_format_game_number(CREATE_XUEQI)}\n"
                 f"指令：#凝聚无上法身")
+    guard = doc.ext.get("guard")
+    guard_active = isinstance(guard, dict) and not guard.get("ended")
+    guarding_fashan = guard_active and str(guard.get("actor") or "") == "fashan"
+    shown_state = "镇守中" if guarding_fashan else st["state"]
     lines = ["--- 无上法身 ---",
-             f"驻位面：{st['plane']}｜状态：{st['state']}",
+             f"驻位面：{st['plane']}｜状态：{shown_state}",
              f"独立血量：{_format_game_number(int(st['hp']))}/{_format_game_number(int(st['hp_max']))}（与真身分离）",
              f"纪元积累：{era_of(doc)}/{ERA_CAP}"]
     act = st.get("action")
@@ -915,7 +919,7 @@ def status_text(doc: Any, now: float) -> str:
         lines.append(f"行动：{act['kind']} {act['plane']} ×{act['count']}（{act['rounds']} 层）"
                      f"｜剩余 {int(left // 60)} 分 {int(left % 60)} 秒")
     guard_tick(doc, now)
-    g = doc.ext.get("guard")
+    g = guard
     if g and not g.get("ended"):
         lines.append(f"永恒镇守：进行中（{g.get('actor')}）｜累计纪元 +{int(g.get('total', 0))}")
     lines.append("指令：#法身穿梭 位面｜#法身探索 位面｜#法身沉迷 位面*次数｜#法身沉迷收获｜#法身疗伤")

@@ -40,6 +40,7 @@ ROUNDS_PER_COUNT = 10         # 固定原版 SecretPlaceplus.js：10 * i 次逐�
 MAX_COUNT = 12
 MAX_HISTORY = 5
 ROUND_EARLY_SECONDS = 60  # 原版检查 next_settle_time - 1 分钟
+START_HP_RATIO = 0.10       # 与普通秘境寻宝的气血警戒线一致
 
 
 def cost_of(place: str, count: int) -> int:

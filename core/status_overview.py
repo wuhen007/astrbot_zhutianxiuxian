@@ -11,7 +11,7 @@ import math
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from . import inner_world, xiaoshijie, yuanshen
+from . import fashan, inner_world, xiaoshijie, yuanshen
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -53,7 +53,16 @@ def _deadline(end: Any, now: float) -> str:
     return f"剩余 {minutes} 分钟"
 
 
-def _fashan_card(raw: Mapping[str, Any], now: float) -> dict[str, Any] | None:
+def _fashan_card(doc: Any, now: float) -> dict[str, Any] | None:
+    # The dedicated Fashan status command lazily settles Eternal Guard before
+    # rendering. Mirror that calculation on a copy so #我 shows the same
+    # elapsed-hour total without mutating the player's persisted document.
+    snapshot = copy.deepcopy(doc)
+    ext = getattr(snapshot, "ext", {})
+    raw = ext if isinstance(ext, Mapping) else {}
+    fashan.guard_tick(snapshot, now)
+    raw = getattr(snapshot, "ext", {})
+    raw = raw if isinstance(raw, Mapping) else {}
     state = raw.get("fashan")
     if not isinstance(state, Mapping) or not state.get("owned"):
         return None
@@ -239,7 +248,7 @@ def overview(doc: Any, now: float, *, cls_of: Callable[[str], str] | None = None
     stamp = _number(now)
     cards: list[dict[str, Any]] = []
     for card in (
-        _fashan_card(ext, stamp),
+        _fashan_card(doc, stamp),
         _world_card(ext, stamp),
         _yuanshen_card(doc, stamp),
         _inner_world_card(ext, cls_of),
