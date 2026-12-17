@@ -11707,7 +11707,6 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_STEAL, "小世界偷菜")
-    @_serialized_player_command
     async def handle_world_steal(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11739,43 +11738,51 @@ class ZhutianPlugin(Star):
         if target_doc is None:
             yield event.plain_result("找不到这个世界（确认对方已有小世界，或改用 @）。")
             return
-        if target_doc.uid == doc.uid:
-            yield event.plain_result("偷自己的菜不算本事。")
-            return
-        tw = target_doc.ext.get("xiaoshijie") or {}
-        thief_world = doc.ext.get("xiaoshijie") or {}
-        guard_limit = xiaoshijie.habitat_capacity(
-            tw, shanhe_bonus=xt_mod.yield_mult(target_doc, "smallworld") > 1.0,
-            moon_palace=suiyun_mod.has_moon_palace_authority(target_doc))
-        ok, msg, target_world, thief_world, item, fine, attempt_started = xiaoshijie.steal_with_state(
-            tw, thief_world, int(doc.exp), random.Random(),
-            thief_id=str(doc.uid), guard_limit=guard_limit)
-        if attempt_started:
-            async with self.db.transaction():
-                target_state = target_doc.model_copy(deep=True)
-                target_state.ext["xiaoshijie"] = target_world
-                thief_state = doc.model_copy(deep=True)
-                thief_state.ext["xiaoshijie"] = thief_world
-                thief_state.stones = max(0, int(thief_state.stones) - int(fine))
-                await self.db.save_player(target_state.model_dump())
-                await self.db.save_player(thief_state.model_dump())
-                if item:
+        async with self._pl_locks_for(doc.uid, target_doc.uid):
+            latest_thief = await self.db.get_player(doc.uid)
+            latest_target = await self.db.get_player(target_doc.uid)
+            if not latest_thief or not latest_target:
+                yield event.plain_result("玩家档案已变化，请重新尝试。")
+                return
+            doc = PlayerDoc(**latest_thief)
+            target_doc = PlayerDoc(**latest_target)
+            if target_doc.uid == doc.uid:
+                yield event.plain_result("偷自己的菜不算本事。")
+                return
+            tw = target_doc.ext.get("xiaoshijie") or {}
+            thief_world = doc.ext.get("xiaoshijie") or {}
+            guard_limit = xiaoshijie.habitat_capacity(
+                tw, shanhe_bonus=xt_mod.yield_mult(target_doc, "smallworld") > 1.0,
+                moon_palace=suiyun_mod.has_moon_palace_authority(target_doc))
+            ok, msg, target_world, thief_world, item, fine, attempt_started = xiaoshijie.steal_with_state(
+                tw, thief_world, int(doc.exp), random.Random(),
+                thief_id=str(doc.uid), guard_limit=guard_limit)
+            if attempt_started:
+                async with self.db.transaction():
+                    target_state = target_doc.model_copy(deep=True)
+                    target_state.ext["xiaoshijie"] = target_world
+                    thief_state = doc.model_copy(deep=True)
+                    thief_state.ext["xiaoshijie"] = thief_world
+                    thief_state.stones = max(0, int(thief_state.stones) - int(fine))
+                    await self.db.save_player(target_state.model_dump())
+                    await self.db.save_player(thief_state.model_dump())
+                    if item:
+                        await self.db.add_items(doc.uid, {item: 1})
+                yield event.plain_result(msg)
+                return
+            if item:
+                async with self.db.transaction():
+                    t = target_doc.model_copy(deep=True)
+                    t.ext["xiaoshijie"] = target_world
+                    await self.db.save_player(t.model_dump())
                     await self.db.add_items(doc.uid, {item: 1})
+                yield event.plain_result(msg)
+                return
+            if fine:
+                d = doc.model_copy(deep=True)
+                d.stones = max(0, int(d.stones) - fine)
+                await self.db.save_player(d.model_dump())
             yield event.plain_result(msg)
-            return
-        if item:
-            async with self.db.transaction():
-                t = target_doc.model_copy(deep=True)
-                t.ext["xiaoshijie"] = target_world
-                await self.db.save_player(t.model_dump())
-                await self.db.add_items(doc.uid, {item: 1})
-            yield event.plain_result(msg)
-            return
-        if fine:
-            d = doc.model_copy(deep=True)
-            d.stones = max(0, int(d.stones) - fine)
-            await self.db.save_player(d.model_dump())
-        yield event.plain_result(msg)
 
     # ---- W8-D1 灵园深化（对齐原版 xiaoshijie.js 环境创造 / 败天神殿 / 浇灌道具 / 驯服 / 仙宠岗位） ----
 
