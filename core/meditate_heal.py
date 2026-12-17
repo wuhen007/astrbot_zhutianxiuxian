@@ -11,6 +11,7 @@ from typing import Any
 EXT_KEY = "meditate_heal"
 INTERVAL_SECONDS = 10 * 60
 HEAL_RATE_PER_INTERVAL = 0.04
+HEAL_CAP_RATIO = 0.5
 
 
 def session_of(doc: Any) -> dict[str, Any] | None:
@@ -34,7 +35,7 @@ def start(
         "user_id": str(user_id or ""),
         "group_id": str(group_id or ""),
     }
-    return True, "已开始打坐疗伤；每满 10 分钟恢复一次气血，发送其他指令会结算并中断。"
+    return True, "已开始打坐疗伤；每满 10 分钟恢复一次气血，最多恢复至气血上限的 50%。发送其他指令会结算并中断。"
 
 
 def settle(
@@ -59,11 +60,12 @@ def settle(
     intervals = max(0, int((float(now) - settled_at) // INTERVAL_SECONDS))
     current = max(0, int(hp_cur))
     maximum = max(0, int(hp_max))
+    healing_cap = max(1, int(maximum * HEAL_CAP_RATIO)) if maximum > 0 else 0
     lines: list[str] = []
 
-    if current >= maximum and maximum > 0:
+    if current >= healing_cap and maximum > 0:
         ext.pop(EXT_KEY, None)
-        lines.append("气血已满，打坐疗伤结束。")
+        lines.append("已达到打坐疗伤上限（气血上限的 50%）；剩余气血需使用灵石或丹药恢复。")
         if interrupt:
             lines.append("收到新的操作，打坐疗伤已中断。")
         ended = True
@@ -71,19 +73,26 @@ def settle(
         restored = 0
         if intervals and maximum > 0:
             amount_per_interval = max(1, math.ceil(maximum * HEAL_RATE_PER_INTERVAL))
-            restored = min(maximum - current, amount_per_interval * intervals)
+            restored = min(max(0, healing_cap - current), amount_per_interval * intervals)
             current += restored
             ext["hp"] = current
             state["settled_at"] = settled_at + intervals * INTERVAL_SECONDS
-            if current >= maximum:
+            if current >= healing_cap:
                 ext.pop(EXT_KEY, None)
-                lines.append(f"打坐疗伤完成 {intervals} 个周期，气血恢复 {_format_game_number(restored)} 点，现已回满。")
+                lines.append(
+                    f"已达到打坐疗伤上限（气血上限的 50%），本次恢复 {_format_game_number(restored)} 点；"
+                    "剩余气血需使用灵石或丹药恢复。"
+                )
                 if interrupt:
                     lines.append("收到新的操作，打坐疗伤已中断。")
                 ended = True
             else:
                 ext[EXT_KEY] = state
-                lines.append(f"打坐疗伤完成 {intervals} 个周期，气血恢复 {_format_game_number(restored)} 点（{_format_game_number(current)}/{_format_game_number(maximum)}）。")
+                if interrupt:
+                    lines.append(
+                        f"本次完成 {intervals} 个周期，气血恢复 {_format_game_number(restored)} 点"
+                        f"（{_format_game_number(current)}/{_format_game_number(maximum)}）。"
+                    )
                 ended = False
         else:
             ended = False
@@ -94,9 +103,6 @@ def settle(
             if intervals == 0:
                 lines.append("本次静坐未满 10 分钟，没有结算恢复。")
             lines.append("收到新的操作，打坐疗伤已中断。")
-        elif not interrupt and not ended and intervals:
-            lines.append("打坐仍在继续；下个周期满 10 分钟后再次恢复。")
-
     if not lines:
-        return False, "", False
+        return bool(intervals and maximum > 0), "", False
     return True, "【打坐疗伤】\n" + "\n".join(lines), ended

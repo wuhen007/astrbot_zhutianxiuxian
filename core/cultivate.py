@@ -574,6 +574,14 @@ TRIB_GATE_REALM = 40          # 无妄真劫境：一键到此为止，后续走
 BREAKTHROUGH_PILL_BONUS = 0.10  # 破境丹：每次实际突破尝试增加 10 个百分点
 
 
+def _level_name(table: list[dict], index: int) -> str:
+    if not table:
+        return "未知境界"
+    index = max(0, min(len(table) - 1, int(index)))
+    row = table[index]
+    return str(row.get("level") or "未知境界") if isinstance(row, dict) else "未知境界"
+
+
 def one_key_break(
     doc: PlayerDoc,
     level_table: list[dict],
@@ -639,7 +647,7 @@ def one_key_break(
     lines = ["--- 一键突破 ---"]
     if era_note:
         lines.append(era_note)
-    lines += [f"境界：第 {start + 1} 境 → 第 {int(d.realm_index) + 1} 境",
+    lines += [f"境界：【{_level_name(level_table, start)}】→【{_level_name(level_table, d.realm_index)}】",
               f"成功 {win} 次｜失败 {fail} 次"]
     if luck:
         lines.append(f"幸运草消耗 {used} 株")
@@ -724,7 +732,7 @@ def one_key_body(
     lines = ["--- 一键破体 ---"]
     if era_note:
         lines.append(era_note)
-    lines += [f"炼体：第 {start + 1} 重 → 第 {int(d.physique_index) + 1} 重",
+    lines += [f"炼体：【{_level_name(table, start)}】→【{_level_name(table, d.physique_index)}】",
               f"成功 {win} 次｜失败 {fail} 次"]
     if luck:
         lines.append(f"幸运草消耗 {used} 株")

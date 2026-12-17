@@ -6,6 +6,7 @@ state helpers that initialize, settle, or save player state.
 """
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping
 from typing import Any, Callable
@@ -67,12 +68,24 @@ def _fashan_card(raw: Mapping[str, Any], now: float) -> dict[str, Any] | None:
         action_text = f"{kind}·{target} ×{count}（{_deadline(action.get('end'), now)}）"
     else:
         action_text = "空闲"
+    guard = raw.get("guard")
+    guard_active = isinstance(guard, Mapping) and not guard.get("ended")
+    guard_actor = str(guard.get("actor") or "") if guard_active else ""
+    state_text = str(state.get("state") or "空闲")
+    guard_rows: list[tuple[str, str]] = []
+    if guard_active:
+        actor_text = "法身" if guard_actor == "fashan" else "真身"
+        guard_rows.append(("永恒镇守", f"{actor_text}镇守中（累计纪元 +{max(0, _integer(guard.get('total')))}）"))
+        if guard_actor == "fashan":
+            state_text = "镇守中"
+            action_text = "永恒未知之地镇守"
     return _card(
         "fashan", "无上法身",
         ("所在位面", str(state.get("plane") or "未知")),
-        ("状态", str(state.get("state") or "空闲")),
+        ("状态", state_text),
         ("独立气血", f"{hp:,}/{hp_max:,}"),
         ("行动", action_text),
+        *guard_rows,
     )
 
 
@@ -117,14 +130,20 @@ def _world_card(raw: Mapping[str, Any], now: float) -> dict[str, Any] | None:
     )
 
 
-def _yuanshen_card(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    state = raw.get("yuanshen")
-    if not isinstance(state, Mapping):
+def _yuanshen_card(doc: Any, now: float) -> dict[str, Any] | None:
+    raw = getattr(doc, "ext", {})
+    raw = raw if isinstance(raw, Mapping) else {}
+    raw_state = raw.get("yuanshen")
+    if not isinstance(raw_state, Mapping):
         return None
+    # The status panel must remain read-only. Yuan Shen helpers normalize the
+    # state and lazily recover heart on their document argument, so isolate it.
+    snapshot = copy.deepcopy(doc)
+    state = yuanshen.ensure(snapshot)
     level = state.get("level")
     shenyou = state.get("shenyou")
-    current = max(0, _integer(state.get("cur")))
-    maximum = max(0, _integer(state.get("max")))
+    current = yuanshen.cur_of(snapshot)
+    maximum = yuanshen.max_of(snapshot)
     if level is None and not isinstance(shenyou, Mapping) and not (current or maximum):
         return None
 
@@ -133,14 +152,13 @@ def _yuanshen_card(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     else:
         idx = max(0, min(len(yuanshen.LEVEL_NAMES) - 1, _integer(level)))
         level_text = yuanshen.LEVEL_NAMES[idx]
-    heart = state.get("heart") if isinstance(state.get("heart"), Mapping) else {}
-    heart_current = max(0, _integer(heart.get("cur")))
-    heart_maximum = max(0, _integer(heart.get("max")))
+    heart_current, heart_maximum = yuanshen.heart_of(snapshot, now)
     journey_text = "未神游"
-    if isinstance(shenyou, Mapping):
-        place = str(shenyou.get("place_name") or "未知位面")
-        layer = max(1, _integer(shenyou.get("layer"), 1))
-        layer_name = str(shenyou.get("layer_name") or f"第 {layer} 层")
+    journey = yuanshen.journey(snapshot)
+    if isinstance(journey, Mapping):
+        place = str(journey.get("place_name") or "未知位面")
+        layer = max(1, _integer(journey.get("layer"), 1))
+        layer_name = str(journey.get("layer_name") or f"第 {layer} 层")
         journey_text = f"{place} · {layer_name}"
     return _card(
         "yuanshen", "元神",
@@ -223,7 +241,7 @@ def overview(doc: Any, now: float, *, cls_of: Callable[[str], str] | None = None
     for card in (
         _fashan_card(ext, stamp),
         _world_card(ext, stamp),
-        _yuanshen_card(ext),
+        _yuanshen_card(doc, stamp),
         _inner_world_card(ext, cls_of),
         _proxy_card(ext, stamp),
     ):

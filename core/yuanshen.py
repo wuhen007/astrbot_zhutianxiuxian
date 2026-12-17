@@ -1207,8 +1207,10 @@ def inner_cultivate(doc: Any, times: int = 1, now: float | None = None,
         try:
             from . import zhengdao as _dz
             heal = round(0.1 * win, 3)
-            left = _dz.heal(doc, heal, "内景地修炼")
-            lines.append(f"【内景地洗道】道伤 -{heal:g}（现 {left:.1f}）")
+            before = float(_dz.state_of(doc, now).get("wounds", 0.0) or 0.0)
+            left = _dz.heal(doc, heal, "内景地修炼", now)
+            actual = round(max(0.0, before - left), 3)
+            lines.append(f"【内景地洗道】道伤 -{actual:g}（现 {left:.1f}）")
         except Exception:
             pass
     lines.append(f"（单次消耗 {_format_game_number(cost)}｜成功率 {chance:.0%}｜#内景地修炼 可继续）")

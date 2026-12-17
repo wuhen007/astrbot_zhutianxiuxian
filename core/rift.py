@@ -1,8 +1,8 @@
-"""裂界副本（B10）：仙界、太初星墟独立刷新，三层远征与界源兑换。
+"""裂界副本（B10）：仙界、太初星墟轮选刷新，三层远征与界源兑换。
 
-玩法口径对齐原版 model/planeRiftFestival.js：每到 2000 世界年分别判定两界，
-基础开启概率 35%，每次未开累加 15%，上限 80%；裂界持续 4 小时。玩家在
-裂界所在位面、精确入口坐标消耗巡界玉符进入，同一玩家每处裂界只能进入一次。
+每到 2000 世界年最多开启一处，每日全服最多开启两次，任一时刻仅有一处活动；
+基础开启概率 35%，每次未开累加 15%，上限 80%；裂界持续 4 小时。玩家在裂界所在
+位面、精确入口坐标消耗巡界玉符进入，同一玩家每处裂界只能进入一次。
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ MAX_DEPTH = 3
 # 兼容旧入口中的随机种子计算；它已不再决定裂界刷新周期。
 WINDOW_SECONDS = RIFT_DURATION_SECONDS
 PLANES = ("仙界", "太初星墟")
+MAX_DAILY_OPENINGS = 2
 
 DEFINITIONS: dict[str, list[dict]] = {
     "仙界": [
@@ -76,7 +77,51 @@ def default_state() -> dict:
         # `rift` 保留作旧存档兼容字段；新逻辑以 rifts 列表为准。
         "rift": None,
         "history": [],
+        "daily_openings": {"date": "", "count": 0},
     }
+
+
+def _daily_openings(state: dict, now: float) -> dict[str, Any]:
+    """获取北京时间游戏日的裂界开启计数。"""
+    today = day_key(float(now))
+    raw = state.get("daily_openings")
+    if isinstance(raw, Mapping) and str(raw.get("date") or "") == today:
+        try:
+            count = max(0, min(MAX_DAILY_OPENINGS, int(raw.get("count", 0) or 0)))
+        except (TypeError, ValueError, OverflowError):
+            count = 0
+    else:
+        count = 0
+
+    # Upgrade old saves by accounting for openings made earlier today before
+    # the daily counter existed. IDs deduplicate history rows and active rows.
+    seen: set[str] = set()
+    opened_today = 0
+    history = state.get("history")
+    history = history if isinstance(history, list) else []
+    for row in history:
+        if not isinstance(row, Mapping) or not row.get("id"):
+            continue
+        try:
+            same_day = day_key(float(row.get("opened_at") or 0)) == today
+        except (TypeError, ValueError, OverflowError):
+            same_day = False
+        if same_day:
+            seen.add(str(row["id"]))
+            opened_today += 1
+    for row in _rift_rows(state):
+        if not isinstance(row, Mapping) or not row.get("id"):
+            continue
+        try:
+            same_day = day_key(float(row.get("opened_at") or 0)) == today
+        except (TypeError, ValueError, OverflowError):
+            same_day = False
+        if same_day and str(row["id"]) not in seen:
+            seen.add(str(row["id"]))
+            opened_today += 1
+    value = {"date": today, "count": min(MAX_DAILY_OPENINGS, max(count, opened_today))}
+    state["daily_openings"] = value
+    return value
 
 
 def _rift_rows(state: dict) -> list[dict]:
@@ -127,6 +172,7 @@ def ensure(g: Mapping | None, now: float, rng: Any,
     state["pity"] = {name: max(0, int(raw_pity.get(name, 0) or 0))
                       for name in PLANES}
     rows = _rift_rows(state)
+    daily = _daily_openings(state, now)
     opened: list[dict] = []
 
     if world_year is not None:
@@ -136,35 +182,37 @@ def ensure(g: Mapping | None, now: float, rng: Any,
         # 按跨过的 2000 年边界判定，轮询不必刚好命中整数年份。
         if boundary > 0 and boundary > checked:
             state["last_check_world_year"] = boundary
-            for plane_name in PLANES:
-                if any(r.get("plane") == plane_name
-                       and float(r.get("expires_at", 0) or 0) > now for r in rows):
-                    continue
-                chance = get_rift_refresh_chance(state, plane_name)
-                if rng.random() >= chance:
-                    state["pity"][plane_name] += 1
-                    continue
-                definitions = DEFINITIONS[plane_name]
-                definition = definitions[rng.randrange(len(definitions))]
-                rift = {
-                    "id": f"rift-{boundary}-{plane_name}",
-                    "plane": plane_name,
-                    **definition,
-                    "world_year": boundary,
-                    "opened_at": float(now),
-                    "expires_at": float(now + RIFT_DURATION_SECONDS),
-                    "anchor": 0,
-                    "contribution": {},
-                    "participants": [],
-                    "expeditions": {},
-                }
-                rows.append(rift)
-                opened.append(rift)
-                state["history"] = (list(state["history"]) + [{
-                    "id": rift["id"], "name": rift["name"], "plane": plane_name,
-                    "world_year": boundary, "opened_at": now,
-                }])[-50:]
-                state["pity"][plane_name] = 0
+            if int(daily["count"]) < MAX_DAILY_OPENINGS and not active_rifts(state, now):
+                for plane_name in PLANES:
+                    if int(daily["count"]) >= MAX_DAILY_OPENINGS or opened:
+                        break
+                    chance = get_rift_refresh_chance(state, plane_name)
+                    if rng.random() >= chance:
+                        state["pity"][plane_name] += 1
+                        continue
+                    definitions = DEFINITIONS[plane_name]
+                    definition = definitions[rng.randrange(len(definitions))]
+                    rift = {
+                        "id": f"rift-{boundary}-{plane_name}",
+                        "plane": plane_name,
+                        **definition,
+                        "world_year": boundary,
+                        "opened_at": float(now),
+                        "expires_at": float(now + RIFT_DURATION_SECONDS),
+                        "anchor": 0,
+                        "contribution": {},
+                        "participants": [],
+                        "expeditions": {},
+                    }
+                    rows.append(rift)
+                    opened.append(rift)
+                    state["history"] = (list(state["history"]) + [{
+                        "id": rift["id"], "name": rift["name"], "plane": plane_name,
+                        "world_year": boundary, "opened_at": now,
+                    }])[-50:]
+                    state["pity"][plane_name] = 0
+                    daily["count"] += 1
+                    break
 
     state["rifts"] = rows
     _sync_legacy_rift(state, now)
@@ -176,13 +224,18 @@ def admin_open(g: Mapping | None, now: float, rng: Any,
     """管理员手动开启指定裂界；手动活动不重置原版世界年概率。"""
     state = dict(g or default_state())
     state.setdefault("history", [])
+    daily = _daily_openings(state, now)
+    if int(daily["count"]) >= MAX_DAILY_OPENINGS:
+        return state, None, f"裂界今日已开启 {MAX_DAILY_OPENINGS} 次（按北京时间计），明日再开启。"
     rows = _rift_rows(state)
     if plane_name and plane_name not in PLANES:
         return state, None, f"没有「{plane_name}」这个位面。可选：{'、'.join(PLANES)}。"
+    if active_rifts(state, now):
+        return state, None, "已有一处裂界开启中；每次只开放一处，待其结束后再开启新的裂界。"
     selected = plane_name or PLANES[int(rng.random() * len(PLANES))]
     definition = DEFINITIONS[selected][rng.randrange(len(DEFINITIONS[selected]))]
     rift = {
-        "id": f"rift-manual-{selected}-{int(now)}",
+        "id": f"rift-manual-{day_key(float(now))}-{int(daily['count']) + 1}-{selected}",
         "plane": selected,
         **definition,
         "opened_at": float(now),
@@ -195,6 +248,11 @@ def admin_open(g: Mapping | None, now: float, rng: Any,
     }
     rows.append(rift)
     state["rifts"] = rows
+    state["history"] = (list(state.get("history") or []) + [{
+        "id": rift["id"], "name": rift["name"], "plane": selected,
+        "opened_at": float(now), "manual": True,
+    }])[-50:]
+    daily["count"] += 1
     _sync_legacy_rift(state, now)
     return state, rift, (f"已在{selected}开启裂界「{rift['name']}」，"
                          f"{RIFT_DURATION_SECONDS // 3600} 小时后自动消散。")
@@ -574,10 +632,12 @@ def fmt_left(seconds: float) -> str:
 
 
 def status_text(g: Mapping, doc: Any, now: float) -> str:
+    state = dict(g or {})
+    daily = _daily_openings(state, now)
     active = active_rifts(g, now)
     lines = ["--- 裂界副本 ---"]
     if not active:
-        lines.append("当前两界暂无开启中的裂界；每到 2000 世界年分别判定一次，未开启会累计概率。")
+        lines.append("当前暂无开启中的裂界；每到 2000 世界年最多开启 1 处，全服每天最多开启 2 次。")
     else:
         for rift in active:
             lines += [
@@ -586,6 +646,7 @@ def status_text(g: Mapping, doc: Any, now: float) -> str:
                 f"剩余：{fmt_left(float(rift['expires_at']) - now)}｜全服锚定度：{int(rift.get('anchor', 0))}%",
                 f"参与者：{len(rift.get('participants') or [])} 人",
             ]
+    lines.append(f"今日裂界开启：{int(daily['count'])}/{MAX_DAILY_OPENINGS}（北京时间）")
     lines.append("下次开启概率：" + "｜".join(
         f"{name} {get_rift_refresh_chance(g, name):.0%}" for name in PLANES))
     exp = expedition_of(doc)

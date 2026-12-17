@@ -76,12 +76,24 @@ def line_of(doc: Any) -> str:
     return TYPE_MAP.get(str(snap.get("type") or ""), "")
 
 
+def _level_name(levels: Sequence[Any] | None, level_id: int, fallback: str) -> str:
+    if isinstance(levels, Sequence) and not isinstance(levels, (str, bytes)) and levels:
+        index = max(0, min(len(levels) - 1, int(level_id) - 1))
+        row = levels[index]
+        name = row.get("level") if isinstance(row, Mapping) else row
+        if str(name or "").strip():
+            return str(name).strip()
+    return fallback
+
+
 def progress(doc: Any) -> dict[str, int]:
     return dict(state_of(doc)["secret"])
 
 
 def grind(doc: Any, amount: int = GRIND_PER_RUN) -> str:
     """秘境寻宝后打磨：补最低的一处秘境，返回提升的秘境名（满了返回空串）。"""
+    if not line_of(doc):
+        return ""
     st = state_of(doc)
     row = st["secret"]
     if all(row[k] >= GRIND_CAP for k in SECRETS):
@@ -92,9 +104,14 @@ def grind(doc: Any, amount: int = GRIND_PER_RUN) -> str:
     return low
 
 
-def _check(st: Mapping, row: Mapping, realm: int) -> tuple[bool, str]:
+def _check(st: Mapping, row: Mapping, realm: int,
+           realm_names: Sequence[Any] | None = None) -> tuple[bool, str]:
     if realm < int(row["realm"]):
-        return False, f"需第 {int(row['realm']) + 1} 境以上（当前第 {realm + 1} 境）"
+        required = int(row["realm"]) + 1
+        required_name = _level_name(realm_names, required, f"第 {required} 境")
+        current_id = max(1, int(realm) + 1)
+        current_name = _level_name(realm_names, current_id, f"第 {current_id} 境")
+        return False, f"需【{required_name}】以上（当前【{current_name}】）"
     hit = sum(1 for k in SECRETS if int(st["secret"][k]) >= int(row["line"]))
     if hit < int(row["need"]):
         detail = "、".join(f"{k}{int(st['secret'][k])}%" for k in SECRETS)
@@ -103,7 +120,7 @@ def _check(st: Mapping, row: Mapping, realm: int) -> tuple[bool, str]:
     return True, ""
 
 
-def status_text(doc: Any) -> str:
+def status_text(doc: Any, realm_names: Sequence[Any] | None = None) -> str:
     st = state_of(doc)
     line = line_of(doc)
     stage = int(st.get("stage", 0) or 0)
@@ -122,7 +139,9 @@ def status_text(doc: Any) -> str:
     nxt = stage
     if nxt < 2:
         row = LINES[line][nxt]
-        lines.append(f"下一阶【{row['row']}】：第 {int(row['realm']) + 1} 境起，"
+        realm_id = int(row["realm"]) + 1
+        realm_name = _level_name(realm_names, realm_id, f"第 {realm_id} 境")
+        lines.append(f"下一阶【{row['row']}】：{realm_name}起，"
                      f"{int(row['need'])} 处秘境达 {int(row['line'])}%")
         lines.append(f"提升：每次秘境 #秘境寻宝 自动打磨 +{GRIND_PER_RUN}%（补最低的一处）")
     else:
@@ -130,7 +149,8 @@ def status_text(doc: Any) -> str:
     return "\n".join(lines)
 
 
-def awaken(doc: Any, table: Sequence[Mapping], expect: str = "") -> tuple[bool, str]:
+def awaken(doc: Any, table: Sequence[Mapping], expect: str = "",
+           realm_names: Sequence[Any] | None = None) -> tuple[bool, str]:
     """按当前体质线推一阶；成功时替换灵根快照（保留通用觉醒档）。
 
     expect：指令指定的体质线（#圣体觉醒 等），与当前灵根不符时直接拒绝。
@@ -147,7 +167,8 @@ def awaken(doc: Any, table: Sequence[Mapping], expect: str = "") -> tuple[bool, 
         return False, f"{LINE_LABEL.get(line, line)}已至大成，无需再觉醒。"
     row = LINES[line][stage]
     from . import extra_cultivation
-    ok, why = _check(st, row, extra_cultivation.level_of(doc, "mijing") - 1)
+    ok, why = _check(st, row, extra_cultivation.level_of(doc, "mijing") - 1,
+                     realm_names)
     if not ok:
         return False, f"【{row['row']}·条件不足】{why}"
     target = next((r for r in table
