@@ -16,6 +16,12 @@
           <span class="SHOP-PRICE">{{ e.price_label or ("{:,}".format(e.price) ~ " " ~ (price_unit or "灵石")) }}</span>
         </div>
         <div class="SHOP-META">{{ e.cls }}{% if e.typ %} · {{ e.typ }}{% endif %}</div>
+        {% if e.status_label %}
+        <div class="SHOP-STATUS">{{ e.status_label }}</div>
+        {% endif %}
+        {% if e.description %}
+        <div class="SHOP-DESC">{{ e.description }}</div>
+        {% endif %}
       </article>
     {% else %}
       <div class="SHOP-EMPTY">坊市暂未上架商品。</div>

@@ -616,6 +616,14 @@
   margin-top: 2px; color: var(--text-dim); font-size: 8px; line-height: 1.2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+#panel.BG-shop .SHOP-STATUS {
+  margin-top: 3px; color: var(--gold-4); font-size: 8.5px; line-height: 1.2;
+  font-weight: 700; overflow-wrap: anywhere;
+}
+#panel.BG-shop .SHOP-DESC {
+  margin-top: 3px; color: var(--text-dim); font-size: 8.5px; line-height: 1.3;
+  overflow-wrap: anywhere;
+}
 #panel.BG-shop .SHOP-EMPTY { grid-column: 1 / -1; padding: 8px; color: var(--text-dim); font-size: 11px; }
 #panel.BG-shop .HINT { margin-top: 8px; padding: 5px 8px; font-size: 10px; }
 #panel.BG-shop .FT { margin-top: 6px; }

@@ -17,13 +17,16 @@ _date_key = day_key
 WENXIAN_DUNGEON_CLUE_CHANCE = 0.01
 WENXIAN_DUNGEON_CLUE_PITY = 30
 
-# 与 core/extras.DUNGEON_TABLES 同一批表；此处按「可进入顺序」排序
+# 普通降临入口的副本表，覆盖原版秘境及各位面副本；此处按「可进入顺序」排序。
 TABLES: dict[str, str] = {
+    "秘境": "item/副本/地点列表",
     "仙府": "Timelimit/限定仙府",
     "禁地": "item/副本/禁地列表",
     "仙境": "item/副本/仙境列表",
     "下界八域": "item/副本/下界八域列表",
     "九天十地": "item/副本/九天十地",
+    "遮天位面": "item/副本/遮天宇宙列表",
+    "界海": "item/副本/界海列表",
 }
 
 FEE_RATE = 0.02
@@ -304,12 +307,15 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     境界/位面/灵根等门槛复用 original_entry_quote（free_entry 只免秘境之匙，不免资源，
     与原版 entryKeys = 0 语义一致）。
     """
-    if kind not in PLANE_ADDICT_KINDS and kind not in ("秘境", "禁地", "仙境"):
+    if kind not in PLANE_ADDICT_KINDS and kind not in ("仙府", "界海"):
         return False, "该位面暂未开放沉迷连探。"
-    from . import plane as plane_mod
-    count = max(1, min(ADDICT_MAX_COUNT, int(count or 1)))
-    st = plane_mod.state_of(doc)
-    current = str(st.get("current") or plane_mod.DEFAULT_PLANE)
+    try:
+        count = int(count)
+    except (TypeError, ValueError, OverflowError):
+        return False, f"沉迷组数需在 1-{ADDICT_MAX_COUNT} 之间。"
+    if count < 1 or count > ADDICT_MAX_COUNT:
+        return False, f"沉迷组数需在 1-{ADDICT_MAX_COUNT} 之间。"
+    current = current_plane_name(doc)
     found = original_find(place, content)
     if not found or found[1] != kind:
         return False, f"没有找到「{place}」的{kind}地点。"
@@ -1652,6 +1658,21 @@ def original_find(name: str, content: Callable[[str], Any]) -> tuple[dict, str] 
             if isinstance(row, Mapping) and str(row.get("name") or "") == target:
                 return dict(row), kind
     return None
+
+
+def current_plane_name(doc: Any) -> str:
+    """Return the player's canonical plane, including legacy numeric locations."""
+    from . import plane as plane_mod
+
+    ext = getattr(doc, "ext", {})
+    ext = ext if isinstance(ext, Mapping) else {}
+    state = ext.get("plane")
+    current = state.get("current") if isinstance(state, Mapping) else None
+    if current in (None, ""):
+        legacy = ext.get("legacy_source")
+        legacy = legacy if isinstance(legacy, Mapping) else {}
+        current = legacy.get("power_place", plane_mod.DEFAULT_PLANE)
+    return plane_mod.original_name(current) or plane_mod.DEFAULT_PLANE
 
 
 def original_entry_quote(

@@ -4782,9 +4782,10 @@ class ZhutianPlugin(Star):
             async with self.db.transaction():
                 await self.db.save_player(d.model_dump())
                 await self.db.add_items(doc.uid, {"秘境之匙": 1})  # 对齐原版 Sign.ticket=1/天
-        yield event.plain_result(msg)
+        yield self._daily_action_result(event, msg, d if ok else doc, CMD_SIGN)
 
     @filter.command(CMD_TIANDAO)
+    @_serialized_player_command
     async def handle_tiandao(self, event: AstrMessageEvent):
         """天道赐福：破虚境+，每日一次（原版 UserStart.js:663-788）。"""
         if not self._allowed(event):
@@ -4800,11 +4801,7 @@ class ZhutianPlugin(Star):
             async with self.db.transaction():
                 await self.db.save_player(d.model_dump())
                 await self.db.add_items(doc.uid, items)
-        yield event.plain_result(msg)
-        # W33：原版 DAILY_SIGN_BUTTONS
-        res = self._kb(event, "", self._daily_sign_rows())
-        if res:
-            yield res
+        yield self._daily_action_result(event, msg, d if ok else doc, CMD_TIANDAO)
 
     async def _lottery_run(self, event, count: int):
         doc, err = await self._require_player(event)
@@ -4820,9 +4817,10 @@ class ZhutianPlugin(Star):
             async with self.db.transaction():
                 await self.db.save_player(d.model_dump())
                 await self.db.add_items(doc.uid, items)
-        yield event.plain_result(msg)
+        yield self._daily_action_result(event, msg, d if ok else doc, CMD_LOTTERY)
 
     @filter.command(CMD_LOTTERY)
+    @_serialized_player_command
     async def handle_lottery(self, event: AstrMessageEvent, arg: str = ""):
         """每日抽奖：#每日抽奖 次数（数据表每行等概率）。"""
         import re as _re
@@ -4833,6 +4831,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.regex(r"^#每日抽奖\*(\d+)$")
+    @_serialized_player_command
     async def handle_lottery_star(self, event: AstrMessageEvent):
         """兼容原版写法 #每日抽奖*N（AstrBot 命令匹配要求空格，故单列 regex 入口）。"""
         import re as _re
@@ -4861,6 +4860,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_DAOFA_GIFT)
+    @_serialized_player_command
     async def handle_daofa_gift(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -4874,7 +4874,7 @@ class ZhutianPlugin(Star):
             async with self.db.transaction():
                 await self.db.save_player(d.model_dump())
                 await self.db.add_items(doc.uid, items)
-        yield event.plain_result(msg)
+        yield self._daily_action_result(event, msg, d if ok else doc, CMD_DAOFA_GIFT)
 
     @filter.command(CMD_DAOFA_STATUS)
     async def handle_daofa_status(self, event: AstrMessageEvent):
@@ -5244,6 +5244,16 @@ class ZhutianPlugin(Star):
         lines.append(f"购买：#购买 {page_items[0]['name']} 1")
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
+
+    async def _shop_grid_result(self, event: AstrMessageEvent, data: dict,
+                                fallback_text: str):
+        """Render purchase/exchange catalogs through the shared grid panel."""
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if self.render_on and isinstance(rows, list) and rows:
+            png = await render.render_panel("shop", data, self.panel_dir)
+            if png:
+                return event.image_result(str(png))
+        return event.plain_result(fallback_text)
     async def _trade(self, event: AstrMessageEvent, item_name: str, qty: int, mode: str):
         doc, err = await self._require_player(event)
         if err:
@@ -5892,8 +5902,31 @@ class ZhutianPlugin(Star):
             lines = [f"--- {faction_name}·秘藏 ---"]
             lines += fc_mod.shop_list(shop_rows, str(member.get("position") or ""), faction_name)
             lines.append(f"兑换：#{'瑶池' if faction_name == '瑶池圣地' else '摇光'}兑换 物品名（源石支付）")
-            async for r in self._smart(event, chr(10).join(lines), "势力兑换"):
-                yield r
+            position = str(member.get("position") or "")
+            products = []
+            for row in shop_rows:
+                if not isinstance(row, Mapping):
+                    continue
+                requirement = row.get("要求")
+                requirement_text = "无职位限制" if not requirement else (
+                    "、".join(str(value) for value in requirement)
+                    if isinstance(requirement, list) else str(requirement)
+                )
+                products.append({
+                    "name": str(row.get("name") or "未知商品"),
+                    "cls": faction_name, "typ": "源石兑换",
+                    "price": int(row.get("出售价", 0) or 0),
+                    "price_label": f"{_format_game_number(int(row.get('出售价', 0) or 0))} 源石",
+                    "status_label": f"职位要求：{requirement_text} · 当前：{position}",
+                    "description": str(row.get("effect") or row.get("desc") or ""),
+                })
+            yield await self._shop_grid_result(event, {
+                "title": f"{faction_name}兑换", "sub": "本门专属秘藏", "footer": "诸天修仙",
+                "shop_heading": f"{faction_name}·秘藏",
+                "banner_subtitle": f"当前职位：{position}",
+                "price_unit": "源石", "rows": products,
+                "hint_text": f"兑换：#{'瑶池' if faction_name == '瑶池圣地' else '摇光'}兑换 物品名",
+            }, chr(10).join(lines))
             return
         try:
             name, qty = parse_name_quantity(
@@ -8727,13 +8760,13 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "进入宇宙秘境"):
             yield r
 
-    @filter.regex(r"^#沉迷(遮天位面|下界八域|九天十地)(?:\s*(.+?))?(\*[1-9]\d*)?\s*$")
+    @filter.regex(r"^#沉迷(遮天位面|下界八域|九天十地)(?:\s*(.+?))?(\*-?\d+)?\s*$")
     @_serialized_player_command
     async def handle_plane_addiction(self, event: AstrMessageEvent):
         """真身位面沉迷（原版 Gozhetian/Goxiajie/Gojiutianshidi）：10N 轮队列、逐轮结算。"""
         if not self._allowed(event):
             return
-        m = re.match(r"^#沉迷(遮天位面|下界八域|九天十地)(?:\s*(.+?))?(\*[1-9]\d*)?\s*$",
+        m = re.match(r"^#沉迷(遮天位面|下界八域|九天十地)(?:\s*(.+?))?(\*-?\d+)?\s*$",
                      self._msg_of(event).strip())
         if not m:
             return
@@ -8756,12 +8789,19 @@ class ZhutianPlugin(Star):
         raw = (m.group(2) or "").strip()
         if raw:
             count = 1
-            tail = re.search(r"\*([1-9]\d*)$", raw)
+            suffix = str(m.group(3) or "").lstrip("*")
+            if suffix:
+                try:
+                    count = int(suffix)
+                except ValueError:
+                    count = 0
+            tail = re.search(r"\*(-?\d+)$", raw)
             if tail:
-                count = int(tail.group(1))
+                try:
+                    count = int(tail.group(1))
+                except ValueError:
+                    count = 0
                 raw = raw[:tail.start()].strip()
-            elif (m.group(3) or "").lstrip("*").isdigit():
-                count = int(m.group(3).lstrip("*"))
             if rec_active:
                 out.append("当前已有进行中的位面沉迷，本次未重复出发。")
             else:
@@ -8770,7 +8810,8 @@ class ZhutianPlugin(Star):
                 ok2, msg2 = dg_mod.begin_plane_addiction(
                     doc, m.group(1), raw, count, now, self.content.table, rng,
                     free_entry=free_entry,
-                    keys=int((inv or {}).get("秘境之匙", 0) or 0))
+                    keys=int((inv or {}).get("秘境之匙", 0) or 0),
+                    destroyed_planes=await self._dead_planes())
                 out.append(msg2)
                 if ok2 and not free_entry:
                     async with self.db.transaction():
@@ -11254,6 +11295,7 @@ class ZhutianPlugin(Star):
     # ---- 小世界（对齐原版 Garden/xiaoshijie.js 核心链） ----
 
     @filter.command(CMD_WORLD_CREATE, "开辟小世界")
+    @_serialized_player_command
     async def handle_world_create(self, event: AstrMessageEvent, world_name: str = ""):
         if not self._allowed(event):
             return
@@ -11284,6 +11326,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_UP, "演化小世界")
+    @_serialized_player_command
     async def handle_world_up(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11335,6 +11378,7 @@ class ZhutianPlugin(Star):
                             "一键浇灌：#一键浇灌草木精华露 / #一键浇灌岁月流金沙 / #一键浇灌掌天灵液")
 
     @filter.command(CMD_WORLD_AVATAR, "分身化入小世界")
+    @_serialized_player_command
     async def handle_world_avatar(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11357,6 +11401,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_HARVEST, "收获小世界资源")
+    @_serialized_player_command
     async def handle_world_harvest(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11448,6 +11493,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_PLANT, "栽种神药")
+    @_serialized_player_command
     async def handle_world_plant(self, event: AstrMessageEvent, seed: str = ""):
         if not self._allowed(event):
             return
@@ -11459,6 +11505,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORLD_PLANT2, "栽种神药（别名）")
+    @_serialized_player_command
     async def handle_world_plant2(self, event: AstrMessageEvent, seed: str = ""):
         if not self._allowed(event):
             return
@@ -11470,6 +11517,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORLD_BATCH, "一键种植")
+    @_serialized_player_command
     async def handle_world_batch(self, event: AstrMessageEvent, seed: str = ""):
         if not self._allowed(event):
             return
@@ -11483,32 +11531,61 @@ class ZhutianPlugin(Star):
             return
         seed = (seed or "").strip()
         inv = await self.db.get_inventory(doc.uid)
-        planted = 0
-        msgs: list[str] = []
+        seed_names = [seed] if seed else [name for name in xiaoshijie.SEEDS if int(inv.get(name, 0) or 0) > 0]
+        if seed and seed not in xiaoshijie.SEEDS:
+            yield event.plain_result(f"没有「{seed}」这种种子（#种植指南 查看）。")
+            return
+        if seed and int(inv.get(seed, 0) or 0) < 1:
+            yield event.plain_result(f"纳戒中没有「{seed}」种子。")
+            return
+        if not seed_names:
+            yield event.plain_result("纳戒中没有可种植的神药种子。")
+            return
+        planted: dict[str, int] = {}
+        reasons: list[str] = []
         nw = w
-        while True:
-            ok0, msg0, nw0 = xiaoshijie.plant(nw, seed)
-            if not ok0:
-                msgs.append(msg0)
+        for seed_name in seed_names:
+            available = int(inv.get(seed_name, 0) or 0)
+            while available > 0:
+                ok0, msg0, nw0 = xiaoshijie.plant(nw, seed_name)
+                if not ok0:
+                    reasons.append(msg0)
+                    # 药田满是全局阻断；灵气/环境等要求只阻断当前种子。
+                    if "药田已满" in msg0:
+                        break
+                    break
+                nw = nw0
+                available -= 1
+                planted[seed_name] = planted.get(seed_name, 0) + 1
+            if reasons and "药田已满" in reasons[-1]:
                 break
-            # 确认种子库存
-            if int(inv.get(seed, 0)) < 1:
-                msgs.append(f"{seed} 种子用尽（已种 {planted} 株）。")
-                break
-            nw = nw0
-            inv = {**inv, seed: int(inv.get(seed, 0)) - 1}
-            planted += 1
-        if planted:
+        planted_total = sum(planted.values())
+        if planted_total:
             d = doc.model_copy(deep=True)
             d.ext["xiaoshijie"] = nw
-            async with self.db.transaction():
-                await self.db.save_player(d.model_dump())
-                await self.db.remove_item(doc.uid, seed, planted)
-            yield event.plain_result(f"一键种植完成：{seed} ×{planted}。" + ("\n" + msgs[-1] if msgs else ""))
+            try:
+                async with self.db.transaction(immediate=True):
+                    latest_inv = await self.db.get_inventory(doc.uid)
+                    if any(int(latest_inv.get(name, 0) or 0) < qty
+                           for name, qty in planted.items()):
+                        raise RuntimeError("种子数量已变化")
+                    await self.db.save_player(d.model_dump())
+                    for name, qty in planted.items():
+                        if not await self.db.remove_item(doc.uid, name, qty):
+                            raise RuntimeError("种子数量已变化")
+            except RuntimeError:
+                yield event.plain_result("种子数量已变化，本次种植未提交，请重新发送指令。")
+                return
+            summary = "、".join(f"{name} ×{qty}" for name, qty in planted.items())
+            result = f"一键种植完成：{summary}。"
+            if reasons:
+                result += "\n未继续种植：" + "；".join(dict.fromkeys(reasons))
+            yield event.plain_result(result)
         else:
-            yield event.plain_result(msgs[-1] if msgs else "未能种植。")
+            yield event.plain_result("；".join(dict.fromkeys(reasons)) if reasons else "未能种植。")
 
     @filter.command(CMD_WORLD_WATER, "一键浇灌")
+    @_serialized_player_command
     async def handle_world_water(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11543,6 +11620,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORLD_WORKSHOP_UP, "升级小世界工坊")
+    @_serialized_player_command
     async def handle_world_workshop_up(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11577,6 +11655,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_GUARD, "小世界守卫")
+    @_serialized_player_command
     async def handle_world_guard(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11605,6 +11684,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_RIPEN, "催熟小世界作物")
+    @_serialized_player_command
     async def handle_world_ripen(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11627,6 +11707,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_STEAL, "小世界偷菜")
+    @_serialized_player_command
     async def handle_world_steal(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11699,6 +11780,7 @@ class ZhutianPlugin(Star):
     # ---- W8-D1 灵园深化（对齐原版 xiaoshijie.js 环境创造 / 败天神殿 / 浇灌道具 / 驯服 / 仙宠岗位） ----
 
     @filter.command(CMD_WORLD_JIAOGUAN, "乾坤造化瓶全田催熟")
+    @_serialized_player_command
     async def handle_world_jiaoguan(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11747,6 +11829,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_TEMPLE, "建立败天神殿")
+    @_serialized_player_command
     async def handle_world_temple(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11754,6 +11837,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORLD_TEMPLE2, "建造败天神殿（别名）")
+    @_serialized_player_command
     async def handle_world_temple2(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -11896,6 +11980,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_RECALL, "召回休息仙宠")
+    @_serialized_player_command
     async def handle_world_recall(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -11903,6 +11988,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORLD_RECALL2, "处理分配（召回别名）")
+    @_serialized_player_command
     async def handle_world_recall2(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -11910,6 +11996,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_WORLD_GUARD_SET, "设置仙宠守卫")
+    @_serialized_player_command
     async def handle_world_guard_set(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -11934,6 +12021,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_WORLD_GUARD_UNSET, "撤下仙宠守卫")
+    @_serialized_player_command
     async def handle_world_guard_unset(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -12065,6 +12153,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.regex(r"^#使用(.+?)创造环境$")
+    @_serialized_player_command
     async def handle_world_env(self, event: AstrMessageEvent):
         """#使用材料名创造环境（原版 8 道具 → 8 环境）。"""
         import re as _re
@@ -12098,6 +12187,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.regex(r"^#(?:使用|浇灌)?(草木精华露|岁月流金沙|掌天灵液)\s*(?:催熟|浇灌)?\s*(?:第)?(\d+)(?:号)?(?:作物|药田)?$")
+    @_serialized_player_command
     async def handle_world_water_item(self, event: AstrMessageEvent):
         """使用浇灌道具催熟单株（原版同款正则）。"""
         import re as _re
@@ -12129,6 +12219,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.regex(r"^#一键浇灌(草木精华露|岁月流金沙|掌天灵液)$")
+    @_serialized_player_command
     async def handle_world_batch_water(self, event: AstrMessageEvent):
         """一键浇灌道具（原版 3/6/12h 直译，无冷却）。"""
         import re as _re
@@ -12156,6 +12247,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.regex(r"^#分配仙宠(.+?)到(.+?)$")
+    @_serialized_player_command
     async def handle_world_assign(self, event: AstrMessageEvent):
         """分配仙宠到工坊（原版同款正则）。"""
         import re as _re
@@ -14322,10 +14414,23 @@ class ZhutianPlugin(Star):
             return
         pts = int(doc.ext.get("shitu_points", 0))
         lines = [f"--- 师徒商店（我的积分 {pts}）---"]
+        rows = []
         for name, cost in self.SHITU_SHOP.items():
             lines.append(f"· {name}：{cost} 积分")
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+            item = self.item_index.get(name) or {}
+            rows.append({
+                "name": name, "cls": "师徒积分兑换",
+                "typ": str(item.get("type") or item.get("class") or "道具"),
+                "price": cost, "price_label": f"{cost} 积分",
+                "description": str(item.get("effect") or item.get("desc") or ""),
+            })
+        lines.append(f"兑换：{CMD_SHITU_EX} 商品名")
+        yield await self._shop_grid_result(event, {
+            "title": "师徒商店", "sub": "师徒积分兑换", "footer": "诸天修仙",
+            "shop_heading": "师徒商店", "banner_subtitle": f"持有积分 {pts}",
+            "price_unit": "积分", "rows": rows,
+            "hint_text": f"兑换：{CMD_SHITU_EX} 商品名",
+        }, "\n".join(lines))
     @filter.command(CMD_SHITU_EX, "师徒兑换")
     async def handle_shitu_ex(self, event: AstrMessageEvent, thing_name: str = ""):
         if not self._allowed(event):
@@ -14887,6 +14992,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_RAID_SPY, "探查洗劫点")
+    @_serialized_player_command
     async def handle_raid_spy(self, event: AstrMessageEvent, place: str = ""):
         if not self._allowed(event):
             return
@@ -14905,19 +15011,22 @@ class ZhutianPlugin(Star):
             return
         d = doc.model_copy(deep=True)
         d.stones -= cost
-        await self.db.save_player(d.model_dump())
+        async with self.db.transaction(immediate=True):
+            await self.db.save_player(d.model_dump())
         loot = s.get("one") or []
         preview = "、".join(f"{x['name']}×{x.get('数量', 1)}" for x in loot[:5])
+        guard_preview = adventure.raid_guard_preview(int(s.get("Grade", 1)))
         async for r in self._smart(
             event,
             f"你花 {_format_game_number(cost)} 灵石买通了 {s['name']} 的账房……\n"
-            f"传闻库中藏着：{preview} 等。\n守卫实力约 {s['Grade']} 档（血 {_format_game_number(adventure.raid_guard(s['Grade'])['hp'])}）。\n"
+            f"传闻库中藏着：{preview} 等。\n守卫实力约 {s['Grade']} 档（血 {_format_game_number(guard_preview['hp'])}）。\n"
             f"#洗劫 {s['name']} 干一票大的！",
             f"探查 · {s['name']}",
         ):
             yield r
 
     @filter.command(CMD_RAID, "洗劫")
+    @_serialized_player_command
     async def handle_raid(self, event: AstrMessageEvent, place: str = ""):
         if not self._allowed(event):
             return
@@ -14928,22 +15037,7 @@ class ZhutianPlugin(Star):
         if not place:
             yield event.plain_result("格式：#洗劫 地点名（#洗劫列表 查看）。")
             return
-        # CD 检查（劫光令可清）
-        last = float(doc.ext.get("raid_ts", 0.0))
         now = time.time()
-        if now - last < adventure.RAID_CD:
-            have = dict(await self.db.get_inventory(doc.uid)).get("劫光令", 0)
-            if have > 0:
-                d = doc.model_copy(deep=True)
-                async with self.db.transaction():
-                    await self.db.save_player(d.model_dump())
-                    await self.db.remove_item(doc.uid, "劫光令", 1)
-                doc = d
-                yield event.plain_result("你祭出一枚劫光令，劫光一闪，天道禁制化为虚无（洗劫冷却重置）！")
-            else:
-                remain = int((adventure.RAID_CD - (now - last)) / 60) + 1
-                yield event.plain_result(f"每 120 分钟洗劫一次，CD 中（余 {remain} 分钟）；劫光令可重置。")
-                return
         shops = {s["name"]: s for s in (self.content.table("item/shop列表") or [])}
         s = shops.get(place.strip())
         if not s:
@@ -14956,13 +15050,132 @@ class ZhutianPlugin(Star):
             return
         st = self._stats(doc)
         import random as _random
-        rng = _random.Random(f"{doc.uid}:raid:{time.time()}")
-        me = {"atk": st.atk, "defense": st.defense, "hp": st.hp, "bao": st.bao}
-        won, log = adventure.raid_fight(me, adventure.raid_guard(grade), rng)
+        rng = _random.Random(f"{doc.uid}:raid:{int(now * 1000)}")
+        monster = adventure.raid_npc(
+            str(s.get("name") or place.strip()), grade,
+            self.content.table("item/npc列表") or [], rng,
+        )
+        if not monster:
+            yield event.plain_result(f"「{s.get('name') or place}」的守卫数据缺失，无法发起洗劫，未消耗灵石。")
+            return
+        from .core.combat.engine import run_1v1
+        from .core.combat.loadout import build_fighter, build_xijie_npc_fighter
+        from .core import xijie as xijie_mod
+        hp_cur, hp_max = self._hp_pair(doc)
+        me = build_fighter(
+            doc, doc.name or "道友", st.atk, st.defense, hp_max, st.bao,
+            self.item_index.get, skill_tables=self._battle_skill_tables(),
+        )
+        me.hp = max(1, min(int(hp_cur), int(me.hp_max)))
+        raw_guard = adventure.raid_guard(monster, {
+            "atk": st.atk, "defense": st.defense,
+            "hp_max": hp_max, "current_hp": hp_cur,
+        }, grade)
+        guard = build_xijie_npc_fighter(
+            raw_guard, self.item_index.get, self._battle_skill_tables())
+        player_authority = xijie_mod._player_authority(doc)
+        npc_authority = xijie_mod._npc_authority(monster)
+        me.tags["auth_of"] = player_authority
+        me.tags["auth21"] = xijie_mod._realm_authority21(player_authority)
+        guard.tags["auth_of"] = npc_authority
+        guard.tags["auth21"] = xijie_mod._realm_authority21(npc_authority)
+        suppression_message = ""
+        if monster.get("帝道规则") or monster.get("皇道法则") or monster.get("道途压制"):
+            old_fields = xijie_mod._legacy(doc)
+            gap = max(0, npc_authority - player_authority)
+            missing_imperial = not any(
+                int(old_fields.get(field, 0) or 0) >= required
+                for field, required in xijie_mod.IMPERIAL_REALM_REQUIREMENTS.items()
+            )
+            if missing_imperial or gap:
+                dominant = npc_authority >= 16 and player_authority < 16
+                configured = min(.9, max(0.0, float(monster.get("法则压制比例", 0) or 0)))
+                realm_reduction = (min(.85, .70 + max(0, gap - 1) * .05) if dominant
+                                   else min(.60, max(1, gap) * .18))
+                base_reduction = max(configured, realm_reduction) if missing_imperial else realm_reduction
+                mitigation = xijie_mod._root_mitigation(doc)
+                remain = 1 - min(.90, base_reduction * (1 - mitigation))
+                me.atk = max(1, int(me.atk * remain))
+                me.defense = max(1, int(me.defense * remain))
+                me.hp_max = max(1, int(me.hp_max * remain))
+                me.hp = max(1, min(me.hp_max, int(me.hp * remain)))
+                me.speed = max(1, int(me.speed * remain))
+                me.bao = min(1.0, max(0.0, me.bao * remain))
+                me.crit_damage = max(1.0, float(me.crit_damage or 1.5) * remain)
+                for effect_name in (
+                    "orb", "orb_damage_flat", "lifesteal", "dodge_chance",
+                    "dodge_chance_once", "reflect", "reflect_pct", "reflect_chance",
+                    "damage_reduction", "recoil_reduction", "low_hp_shield_ratio",
+                    "combo_attack_pct", "execute_pct", "extra_action_chance",
+                    "skill_replay_chance", "take_damage_attack_pct", "time_rewind_chance",
+                    "time_rewind_heal_pct", "pet_combat_bonus", "summon_pct", "shield",
+                ):
+                    if effect_name in me.effects:
+                        me.effects[effect_name] = float(me.effects[effect_name] or 0) * remain
+                for effect_name in ("dmg_dealt_mult", "dmg_taken_mult"):
+                    if effect_name in me.effects:
+                        value = float(me.effects[effect_name] or 1)
+                        me.effects[effect_name] = 1 + (value - 1) * remain
+                for effect_name in ("type_dealt", "type_taken"):
+                    effect_map = me.effects.get(effect_name)
+                    if isinstance(effect_map, Mapping):
+                        me.effects[effect_name] = {
+                            key: float(value or 0) * remain
+                            for key, value in effect_map.items()
+                        }
+                if missing_imperial:
+                    source = old_fields.get("学习的功法") or doc.ext.get("gongfa") or []
+                    techniques = [str(name) for name in source] if isinstance(source, (list, tuple)) else []
+                    sealed = [name for name in techniques if any(
+                        name == base_name or name.startswith(base_name + "·")
+                        for base_name in xijie_mod.SEALED_TECHNIQUES
+                    )]
+                    if sealed:
+                        for tag in ("atk_skills", "def_skills", "heal_skills"):
+                            me.tags[tag] = [skill for skill in me.tags.get(tag, [])
+                                            if skill.get("name") not in sealed]
+                        me.skills = tuple(skill for skill in me.skills if skill not in sealed)
+                law = ("皇道法则" if monster.get("皇道法则") else
+                       "帝道规则" if monster.get("帝道规则") else "道途法则")
+                suppression_message = (
+                    f"【{law}压制】灵根抵消 {int(mitigation * 100)}% 法则威压，"
+                    f"全属性保留 {int(remain * 100)}%"
+                    + (f"；{'、'.join(sealed)}失效" if missing_imperial and sealed else "") + "。"
+                )
+        # 完成地点、守卫和资源校验后再检查冷却，避免无效地点或资源不足时消耗劫光令。
+        last = float(doc.ext.get("raid_ts", 0.0))
+        use_jieguang = False
+        if now - last < adventure.RAID_CD:
+            have = int((await self.db.get_inventory(doc.uid) or {}).get("劫光令", 0) or 0)
+            if have <= 0:
+                remain = int((adventure.RAID_CD - (now - last)) / 60) + 1
+                yield event.plain_result(f"每 120 分钟洗劫一次，CD 中（余 {remain} 分钟）；劫光令可重置。")
+                return
+            use_jieguang = True
+        battle_result = run_1v1(me, guard, rng)
+        won = battle_result.winner == 0
+        log = ([suppression_message] if suppression_message else []) + battle_result.log
         d = doc.model_copy(deep=True)
         d.stones = max(0, d.stones - strengthen)
         d.ext["raid_ts"] = now
         d.ext["modao"] = float(d.ext.get("modao", 0) or 0) + adventure.RAID_MODAO_PER_GRADE * grade
+
+        async def commit_raid_result(updated: PlayerDoc, items: Mapping[str, int] | None = None):
+            async with self.db.transaction(immediate=True):
+                latest = await self.db.get_player(doc.uid)
+                if not latest:
+                    raise RuntimeError("玩家存档已变化，本次洗劫结果未提交。")
+                latest_last = float((latest.get("ext") or {}).get("raid_ts", 0.0) or 0.0)
+                if latest_last != last:
+                    raise RuntimeError("洗劫冷却状态已变化，本次结果未提交，请重新查看冷却。")
+                if now - latest_last < adventure.RAID_CD and not use_jieguang:
+                    raise RuntimeError("洗劫仍在冷却中，本次结果未提交。")
+                if use_jieguang and not await self.db.remove_item(doc.uid, "劫光令", 1):
+                    raise RuntimeError("劫光令数量已变化，本次洗劫结果未提交。")
+                await self.db.save_player(updated.model_dump())
+                if items:
+                    await self.db.add_items(doc.uid, dict(items))
+
         if won:
             loot = s.get("one") or []
             picked = rng.sample(loot, k=min(3, len(loot))) if loot else []
@@ -14971,27 +15184,35 @@ class ZhutianPlugin(Star):
                 gains[str(x["name"])] = int(x.get("数量", 1) or 1)
             stones_gain = int(s["price"] * grade * rng.uniform(0.5, 1.5))
             d.stones += stones_gain
-            async with self.db.transaction():
-                await self.db.save_player(d.model_dump())
-                if gains:
-                    await self.db.add_items(doc.uid, gains)
+            try:
+                await commit_raid_result(d, gains)
+            except RuntimeError as exc:
+                yield event.plain_result(str(exc))
+                return
             loot_txt = "，".join(f"{k} ×{v}" for k, v in gains.items()) or "（空手但赢了面子）"
+            token_note = "\n你祭出劫光令，天道禁制消散，本次洗劫冷却已重置。" if use_jieguang else ""
             async for r in self._smart(
                 event,
                 f"夜色掩护下你潜入 {s['name']}——守卫被你放倒！\n"
                 + "\n".join(log[-4:]) + f"\n💰 掠得：{loot_txt}；灵石 +{_format_game_number(stones_gain)}\n"
-                f"（强化费 −{_format_game_number(strengthen)}，魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}）",
+                f"（强化费 −{_format_game_number(strengthen)}，魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}）"
+                + token_note,
                 f"洗劫 · {s['name']}",
             ):
                 yield r
         else:
             loss = int(s["price"] * grade * 0.3)
             d.stones = max(0, d.stones - loss)
-            await self.db.save_player(d.model_dump())
+            try:
+                await commit_raid_result(d)
+            except RuntimeError as exc:
+                yield event.plain_result(str(exc))
+                return
+            token_note = "；劫光令已用于重置本次冷却" if use_jieguang else ""
             async for r in self._smart(
                 event,
                 f"夜袭 {s['name']} 失手——守卫把你打了出来！\n"
-                + "\n".join(log[-4:]) + f"\n❌ 灵石 −{_format_game_number(loss)}（疗伤封口费），魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}",
+                + "\n".join(log[-4:]) + f"\n❌ 灵石 −{_format_game_number(loss)}（疗伤封口费），魔道值 +{adventure.RAID_MODAO_PER_GRADE * grade}{token_note}",
                 f"洗劫失败 · {s['name']}",
             ):
                 yield r
@@ -15903,8 +16124,52 @@ class ZhutianPlugin(Star):
         d.ext["yuanshi"] = y
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
-        async for r in self._smart(event, yuanshi.market_text(g, stones, y, now), f"源石坊 · {g}"):
-            yield r
+        market_state = yuanshi.market_state(y, now)
+        used = len(market_state["purchased"].get(g) or [])
+        inspected = market_state["inspected"].get(g) or {}
+        garden_cfg = yuanshi.GARDENS[g]
+        balance = int(doc.stones if garden_cfg["currency"] == "灵石"
+                      else y.get("amount", 0) or 0)
+        garden_cooldown = False
+        if g == "天字号":
+            last_bought = float((y.get("cooldown") or {}).get(g, 0) or 0)
+            garden_cooldown = now - last_bought < float(garden_cfg["cooldownHours"]) * 3600
+        rows = []
+        for stone in stones:
+            inspection = stone.get("inspection") or {}
+            if stone.get("purchased"):
+                purchase_status = "已购"
+            elif market_state.get("pending"):
+                purchase_status = "先切开当前已购源石"
+            elif used >= int(garden_cfg["dailyLimit"]):
+                purchase_status = "今日购买次数已用完"
+            elif garden_cooldown:
+                purchase_status = f"冷却中（{garden_cfg['cooldownHours']} 小时）"
+            else:
+                purchase_status = ("可购买" if balance >= int(stone.get("price", 0) or 0)
+                                   else f"{garden_cfg['currency']}不足")
+            rows.append({
+                "name": f"{g}·{stone['no']}号石",
+                "cls": "已购" if stone.get("purchased") else "待购",
+                "typ": stone.get("surface") or "石皮未辨",
+                "price": int(stone.get("price", 0) or 0),
+                "price_label": f"{_format_game_number(int(stone.get('price', 0) or 0))} {garden_cfg['currency']}",
+                "status_label": purchase_status,
+                "description": "\n".join(str(line) for line in (inspection.get("lines") or []))
+                              or "石中所藏尚未辨明，购入后可切开查看。",
+            })
+        fallback = yuanshi.market_text(g, stones, y, now)
+        yield await self._shop_grid_result(event, {
+            "title": f"源石坊·{g}", "sub": "赌石货架", "footer": "诸天修仙",
+            "shop_heading": f"源石坊·{g}",
+            "banner_subtitle": (
+                f"今日已购 {used}/{yuanshi.GARDENS[g]['dailyLimit']} · "
+                f"今日勘石 {len(inspected)}/{yuanshi.INSPECTS_PER_GARDEN} · "
+                f"{garden_cfg['currency']}余额 {_format_game_number(balance)}"
+            ),
+            "price_unit": yuanshi.GARDENS[g]["currency"], "rows": rows,
+            "hint_text": "勘石：#勘石 序号 · 购买：#购石 序号 · 购买后选择 #一刀切 / #层层剥石 / #封源切法",
+        }, fallback)
 
     @filter.command(CMD_STONE_INSPECT, "勘石")
     @_serialized_player_command
@@ -19211,11 +19476,46 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         st = endless.state_of(doc)
-        text = endless.shop_text(
-            st, self._endless_shop(), endless.celestial_of(time.time()), time.time()
-        )
-        async for r in self._smart(event, text, "无尽商店"):
-            yield r
+        now = time.time()
+        content = self._endless_shop()
+        celestial = endless.celestial_of(now)
+        text = endless.shop_text(st, content, celestial, now)
+        counts = endless.shop_today(st, now)
+        rows = []
+        for product in endless.shop_products(content):
+            product_id = str(product.get("id") or "")
+            action = str(product.get("action") or "item")
+            limit = endless.shop_limit(product, celestial)
+            used = int(counts.get(product_id, 0) or 0)
+            if limit > 0:
+                status = f"今日限购 {used}/{limit}" + (" · 已售罄" if used >= limit else "")
+            else:
+                status = "不限购"
+            description = str(product.get("description") or "")
+            if action == "clue":
+                description = (description + "；购买后引动先天至宝出世").strip("；")
+            elif action == "era":
+                description = (description + "；购买后直接增加纪元积累").strip("；")
+            elif action not in ("item", "clue", "era"):
+                status = "暂未开放"
+            rows.append({
+                "name": str(product.get("name") or "未知商品"),
+                "cls": f"商品编号 {product_id}", "typ": "道痕兑换",
+                "price": endless.shop_price(product, celestial),
+                "price_label": f"{_format_game_number(endless.shop_price(product, celestial))} 道痕",
+                "status_label": status, "description": description,
+            })
+        png_result = await self._shop_grid_result(event, {
+            "title": "无尽商店", "sub": "劫境道痕兑换", "footer": "诸天修仙",
+            "shop_heading": "无尽商店货架",
+            "banner_subtitle": (
+                f"持有道痕 {_format_game_number(int(st.get('marks_total', 0) or 0))} · "
+                f"{celestial.get('name')} · 价格 ×{float(celestial.get('shop', 1) or 1):.2f}"
+            ),
+            "price_unit": "道痕", "rows": rows,
+            "hint_text": f"购买：{CMD_ENDLESS_BUY} 编号或名称[*数量]",
+        }, text)
+        yield png_result
 
     @filter.command(CMD_ENDLESS_BUY, "无尽购买")
     async def handle_endless_buy(self, event: AstrMessageEvent, item: str = ""):
@@ -19344,8 +19644,24 @@ class ZhutianPlugin(Star):
             _random.Random(f"{doc.uid}:merchant:{st.get('layer')}"),
         )
         await self.db.save_player(endless.save(doc, st2).model_dump())
-        async for r in self._smart(event, endless.merchant_text(st2), "劫境商人"):
-            yield r
+        fallback = endless.merchant_text(st2)
+        offers = st2.get("merchant") or []
+        rows = [{
+            "name": str(offer.get("name") or "未知商品"),
+            "cls": f"本层商品 {index}", "typ": f"折扣 {float(offer.get('discount', 1) or 1) * 10:.1f} 折",
+            "price": int(offer.get("price", 0) or 0),
+            "price_label": f"{_format_game_number(int(offer.get('price', 0) or 0))} 道痕",
+            "status_label": f"数量 ×{int(offer.get('qty', 1) or 1)}",
+            "description": str(offer.get("desc") or ""),
+        } for index, offer in enumerate(offers, 1)]
+        result = await self._shop_grid_result(event, {
+            "title": "劫境商人", "sub": "本层限时折扣", "footer": "诸天修仙",
+            "shop_heading": "劫境商人货单",
+            "banner_subtitle": f"未带出的道痕 {_format_game_number(int(st2.get('marks', 0) or 0))}",
+            "price_unit": "道痕", "rows": rows,
+            "hint_text": f"购买：{CMD_ENDLESS_MERCHANT_BUY} 编号（本层有效）",
+        }, fallback)
+        yield result
 
     @filter.command(CMD_ENDLESS_MERCHANT_BUY, "劫境购买")
     async def handle_endless_merchant_buy(self, event: AstrMessageEvent, idx: str = ""):
@@ -19873,9 +20189,94 @@ class ZhutianPlugin(Star):
             for name, (gate, factor, _desc) in secret.PLACES.items():
                 lines.append(f"· {name}｜每 1 次约 {_format_game_number(int(addict.PLACE_COST * factor))} 灵石"
                              f"、{addict.MINUTES_PER_COUNT} 分钟、{addict.ROUNDS_PER_COUNT} 层")
-            lines.append(f"格式：{CMD_ADDICT} 地点*次数（1-{addict.MAX_COUNT}）")
+            addiction_kinds = tuple(dict.fromkeys((*dungeon.PLANE_ADDICT_KINDS, "界海")))
+            for kind in addiction_kinds:
+                table_path = dungeon.ORIGINAL_TABLES.get(kind)
+                if not table_path:
+                    continue
+                rows = self.content.table(table_path) or []
+                names = [str(row.get("name")) for row in rows
+                         if isinstance(row, Mapping) and row.get("name")]
+                if names:
+                    lines.append(f"· {kind}副本：{len(names)} 处（如 {'、'.join(names[:3])}）")
+            lines.append(f"格式：{CMD_ADDICT} 地点*组数；位面副本可加类别，例如「{CMD_ADDICT} 遮天位面 灵墟洞天*1」。")
             async for r in self._smart(event, "\n".join(lines), "沉迷秘境"):
                 yield r
+            return
+
+        categories = list(dict.fromkeys((*dungeon.PLANE_ADDICT_KINDS, "界海")))
+        requested_kind = next((kind for kind in categories
+                               if raw.startswith(kind + " ")), "")
+        place_spec = raw[len(requested_kind):].strip() if requested_kind else raw
+        candidate_names = []
+        if requested_kind:
+            category_rows = self.content.table(dungeon.ORIGINAL_TABLES[requested_kind]) or []
+            candidate_names = [str(row.get("name")) for row in category_rows
+                               if isinstance(row, Mapping) and row.get("name")]
+            if not place_spec:
+                yield event.plain_result(
+                    f"{requested_kind}副本可选：{' / '.join(candidate_names)}；"
+                    f"格式：{CMD_ADDICT} {requested_kind} 地点*组数。"
+                )
+                return
+        else:
+            for kind in categories:
+                table_path = dungeon.ORIGINAL_TABLES.get(kind)
+                if not table_path:
+                    continue
+                table_rows = self.content.table(table_path) or []
+                candidate_names.extend(str(row.get("name")) for row in table_rows
+                                        if isinstance(row, Mapping) and row.get("name"))
+        try:
+            original_place, original_count = parse_name_quantity(
+                place_spec, known_names=candidate_names)
+        except ValueError:
+            original_place, original_count = "", 0
+        original_match = dungeon.original_find(original_place, self.content.table) if original_place else None
+        if original_match and (not requested_kind or original_match[1] == requested_kind):
+            original_row, original_kind = original_match
+            if original_count < 1 or original_count > dungeon.ADDICT_MAX_COUNT:
+                yield event.plain_result(
+                    f"沉迷组数需在 1-{dungeon.ADDICT_MAX_COUNT} 之间。"
+                )
+                return
+            if isinstance((doc.ext or {}).get(dungeon.PLANE_ADDICT_KEY), dict):
+                yield event.plain_result("已有进行中的位面沉迷，请先发送 #沉迷收获结算到期进度。")
+                return
+            if doc.state != "空闲" or self._session(doc):
+                yield event.plain_result(f"道友正在「{doc.state or '秘境'}」中，无法沉迷。")
+                return
+            inv = await self.db.get_inventory(doc.uid)
+            now = time.time()
+            free_entry = suiyun_mod.free_entry(doc)
+            ok, message = dungeon.begin_plane_addiction(
+                doc, original_kind, str(original_row.get("name") or original_place),
+                original_count, now, self.content.table,
+                random.Random(f"{doc.uid}:plane-addict:{original_kind}:{original_place}:{int(now)}"),
+                free_entry=free_entry,
+                keys=int((inv or {}).get("秘境之匙", 0) or 0),
+                destroyed_planes=await self._dead_planes(),
+            )
+            if not ok:
+                yield event.plain_result(message)
+                return
+            try:
+                async with self.db.transaction(immediate=True):
+                    if not free_entry and not await self.db.remove_item(
+                            doc.uid, "秘境之匙", original_count):
+                        raise RuntimeError("秘境之匙数量已变化")
+                    await self.db.save_player(doc.model_dump())
+            except RuntimeError:
+                yield event.plain_result("秘境之匙数量已变化，本次沉迷未提交，请重新操作。")
+                return
+            yield event.plain_result(message)
+            return
+
+        if requested_kind:
+            yield event.plain_result(
+                f"「{original_place or place_spec}」不是{requested_kind}副本。"
+                f"可选：{' / '.join(candidate_names)}"
+            )
             return
         try:
             place, cnt = parse_name_quantity(raw, known_names=secret.PLACES)
@@ -20974,12 +21375,12 @@ class ZhutianPlugin(Star):
             return
         ok, message, rewards = rift.sign_in(doc, time.time())
         if not ok:
-            yield event.plain_result(message)
+            yield self._daily_action_result(event, message, doc, CMD_RIFT_SIGN)
             return
         async with self.db.transaction(immediate=True):
             await self.db.save_player(doc.model_dump())
             await self.db.add_items(doc.uid, rewards)
-        yield event.plain_result(message)
+        yield self._daily_action_result(event, message, doc, CMD_RIFT_SIGN)
 
     @filter.command(CMD_RIFT_EXCHANGE, "界源兑换")
     @_rift_ui_response
@@ -20992,12 +21393,26 @@ class ZhutianPlugin(Star):
             return
         raw = (name or "").strip()
         if not raw:
-            lines = [f"【界源兑换】当前界源：{rift.source_of(doc)}"]
+            source_count = rift.source_of(doc)
+            lines = [f"【界源兑换】当前界源：{source_count}"]
             lines.append("可兑换：" + "、".join(
                 f"{item}（{int(spec.get('cost', 0) or 0)} 界源）"
                 for item, spec in rift.EXCHANGES.items()))
             lines.append(f"发送 {CMD_RIFT_EXCHANGE} 名字 进行兑换。")
-            yield event.plain_result("\n".join(lines))
+            products = [{
+                "name": item, "cls": "裂界战利品", "typ": "界源兑换",
+                "price": int(spec.get("cost", 0) or 0),
+                "price_label": f"{int(spec.get('cost', 0) or 0)} 界源",
+                "status_label": f"可兑换 ×{int(spec.get('qty', 1) or 1)}",
+                "description": "完成裂界探索后，用界源换取该物品。",
+            } for item, spec in rift.EXCHANGES.items()]
+            yield await self._shop_grid_result(event, {
+                "title": "界源兑换", "sub": "裂界战利品", "footer": "诸天修仙",
+                "shop_heading": "界源兑换货架",
+                "banner_subtitle": f"当前界源 {source_count}",
+                "price_unit": "界源", "rows": products,
+                "hint_text": f"兑换：{CMD_RIFT_EXCHANGE} 物品名",
+            }, "\n".join(lines))
             return
         if raw == CMD_ENDLESS_KEY_ITEM:
             inv = await self.db.get_inventory(doc.uid)
@@ -22898,6 +23313,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_FISH_SIGN, alias={"#仙钓签到", "#垂钓签到"})
+    @_serialized_player_command
     async def handle_fish_sign(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -22908,19 +23324,15 @@ class ZhutianPlugin(Star):
         ok, msg, items, _streak = fish_mod.sign(
             doc, time.time(), random.Random(f"{doc.uid}:fishsign:{int(time.time()) // 86400}"))
         if not ok:
-            yield event.plain_result(msg)
+            yield self._daily_action_result(event, msg, doc, CMD_FISH_SIGN)
             return
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
             await self.db.add_items(doc.uid, items)
-        async for r in self._smart(event, msg, "垂纶签到"):
-            yield r
-        # W33：原版 DAILY_SIGN_BUTTONS + W34 垂钓众生按钮（B7）
-        res = self._kb(event, "", self._daily_sign_rows(), _uk_row([
-            _uk_btn("fish.cast", "🎣 垂钓众生", uid=doc.uid, style="primary"),
-        ], fallback=CMD_FISH_CAST, timeout=600))
-        if res:
-            yield res
+        yield self._daily_action_result(
+            event, msg, doc, CMD_FISH_SIGN,
+            extra_actions=(("垂钓众生", CMD_FISH_CAST),),
+        )
 
     @filter.command(CMD_FISH_CAST, alias={"#垂钓众生"})
     async def handle_fish_cast(self, event: AstrMessageEvent, arg: str = ""):
@@ -23037,6 +23449,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(msg)
 
     @filter.command(CMD_FISH_EXCHANGE, "愿鳞兑换")
+    @_serialized_player_command
     async def handle_fish_exchange(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -23046,29 +23459,65 @@ class ZhutianPlugin(Star):
             return
         parts = (arg or "").replace("＊", "*").replace("*", " ").split()
         if not parts:
-            async for r in self._smart(event, fish_mod.wish_text(), "愿鳞兑换"):
-                yield r
+            wish = fish_mod.data().get("wish", {})
+            fish_inventory = await self.db.get_inventory(doc.uid)
+            wish_state = fish_mod.state_of(doc)
+            claimed_wish = {str(value) for value in (wish_state.get("wish_exchanges") or [])}
+            products = []
+            for name, row in wish.items():
+                reward = row.get("reward") or {}
+                cost = int(row.get("cost") or 0)
+                unique = bool(row.get("unique"))
+                products.append({
+                    "name": str(name), "cls": "众生愿鳞兑换",
+                    "typ": "唯一物品" if unique else "常规兑换",
+                    "price": cost, "price_label": f"{cost} 众生愿鳞",
+                    "status_label": ("已兑换" if name in claimed_wish else "限兑一次")
+                                    if unique else "可重复兑换",
+                    "description": f"获得 {reward.get('name', '未知物品')} ×{reward.get('amount', 1)}",
+                })
+            yield await self._shop_grid_result(event, {
+                "title": "愿鳞兑换", "sub": "众生鱼谱奖励", "footer": "诸天修仙",
+                "shop_heading": "愿鳞兑换货架",
+                "banner_subtitle": f"持有众生愿鳞 {int((fish_inventory or {}).get(fish_mod.SCALE_ITEM, 0) or 0)}",
+                "price_unit": "众生愿鳞", "rows": products,
+                "hint_text": f"兑换：{CMD_FISH_EXCHANGE} 商品名 [份数]",
+            }, fish_mod.wish_text())
             return
         cfg = fish_mod.wish_cost(parts[0])
         if not cfg:
             yield event.plain_result(f"愿鳞兑换单里没有「{parts[0]}」。")
             return
-        qty = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
-        cost, _reward = cfg
-        need = cost * max(1, qty)
-        inv = await self.db.get_inventory(doc.uid)
-        have = int(inv.get(fish_mod.SCALE_ITEM, 0) or 0)
-        if have < need:
-            yield event.plain_result(f"{fish_mod.SCALE_ITEM}不足：需 {need}，现有 {have}。")
+        if len(parts) > 2 or (len(parts) > 1 and not parts[1].isdigit()):
+            yield event.plain_result(f"格式：{CMD_FISH_EXCHANGE} 名称 [1-99份]")
             return
-        ok, msg, items = fish_mod.exchange(doc, parts[0], qty)
-        if not ok:
-            yield event.plain_result(msg)
+        qty = int(parts[1]) if len(parts) > 1 else 1
+        if qty < 1 or qty > 99:
+            yield event.plain_result("愿鳞兑换数量需为 1-99。")
             return
-        async with self.db.transaction():
-            await self.db.remove_item(doc.uid, fish_mod.SCALE_ITEM, need)
-            await self.db.add_items(doc.uid, items)
-        yield event.plain_result(msg)
+        result_message = ""
+        async with self.db.transaction(immediate=True):
+            latest = await self.db.get_player(doc.uid)
+            if not latest:
+                result_message = "玩家存档已变化，请重新踏入仙途后兑换。"
+            else:
+                fresh = PlayerDoc(**latest)
+                current_inventory = await self.db.get_inventory(doc.uid)
+                need = int(cfg[0]) * qty
+                have = int(current_inventory.get(fish_mod.SCALE_ITEM, 0) or 0)
+                if have < need:
+                    result_message = f"{fish_mod.SCALE_ITEM}不足：需 {need}，现有 {have}。"
+                else:
+                    ok, msg, items = fish_mod.exchange(fresh, parts[0], qty)
+                    if not ok:
+                        result_message = msg
+                    elif not await self.db.remove_item(doc.uid, fish_mod.SCALE_ITEM, need):
+                        result_message = "众生愿鳞数量已变化，本次兑换未完成，请重新查看纳戒。"
+                    else:
+                        result_message = msg
+                        await self.db.add_items(doc.uid, items)
+                        await self.db.save_player(fresh.model_dump())
+        yield event.plain_result(result_message)
 
     @filter.command(CMD_FK_LIST, "鱼王列表")
     async def handle_fk_list(self, event: AstrMessageEvent):
@@ -24553,11 +25002,24 @@ class ZhutianPlugin(Star):
         tier = (tier or "").strip()
         if not tier:
             lines = ["--- 道法卡 ---"]
+            rows = []
             for name, cfg in daofa.CARDS.items():
                 lines.append(f"· {name}：{_format_game_number(cfg['price'])} 灵石｜{cfg['days']} 天｜"
                              f"出金档 +{cfg['loot']}、签到 +{cfg['sign']:.0%}、天骄冷却 -{cfg['tianjiao_cd']:.0%}")
+                rows.append({
+                    "name": name, "cls": "道法仙术卡", "typ": f"有效 {cfg['days']} 天",
+                    "price": int(cfg["price"]),
+                    "price_label": f"{_format_game_number(int(cfg['price']))} 灵石",
+                    "description": (f"秘境出金档 +{cfg['loot']}；签到奖励 +{cfg['sign']:.0%}；"
+                                    f"天骄冷却 -{cfg['tianjiao_cd']:.0%}。购买后立即生效。"),
+                })
             lines.append(f"购买：{CMD_CARD_BUY} 日卡/周卡/月卡")
-            yield event.plain_result("\n".join(lines))
+            yield await self._shop_grid_result(event, {
+                "title": "道法卡", "sub": "购买后立即生效", "footer": "诸天修仙",
+                "shop_heading": "道法仙术卡", "banner_subtitle": "道法仙术权益增益",
+                "price_unit": "灵石", "rows": rows,
+                "hint_text": f"购买：{CMD_CARD_BUY} 日卡 / 周卡 / 月卡",
+            }, "\n".join(lines))
             return
         ok, msg, d = daofa.buy_card(doc, tier, time.time())
         if ok:
@@ -27848,9 +28310,25 @@ class ZhutianPlugin(Star):
             if not found:
                 yield event.plain_result(
                     f"格式：{CMD_ENTER} 名字（可选：{' / '.join(secret.PLACES)}；"
-                    f"或 #禁地 / #仙境 / #下界八域 / #九天十地 里的地名）")
+                    f"或 #秘境 / #仙府 / #禁地 / #仙境 / #下界八域 / #九天十地 / #遮天位面 / #界海 里的地名）")
                 return
             drow, kind = found
+            ext = doc.ext if isinstance(doc.ext, Mapping) else {}
+            spouse_uid = str(ext.get("daolv") or "")
+            intimacy_map = ext.get("qinmidu")
+            intimacy_map = intimacy_map if isinstance(intimacy_map, Mapping) else {}
+            partner_intimacy = (int(intimacy_map.get(spouse_uid, 0) or 0)
+                                if spouse_uid else None)
+            gate_quote = dungeon.original_entry_quote(
+                doc, drow, kind, dungeon.current_plane_name(doc),
+                # #降临秘境维持门票价格；此处只复用原版地点资格门槛。
+                free_entry=True,
+                partner_intimacy=partner_intimacy,
+                destroyed_planes=await self._dead_planes(),
+            )
+            if not gate_quote.get("ok"):
+                yield event.plain_result(str(gate_quote.get("reason") or "当前条件不满足。"))
+                return
             gate = dungeon.gate_of(drow.get("Price", 0))
             fee = 0 if suiyun_mod.free_entry(doc) else dungeon.fee_of(drow.get("Price", 0))
             desc = (f"{drow.get('Grade') or kind}｜门票 {_format_game_number(fee)} 灵石｜"
@@ -29235,11 +29713,24 @@ class ZhutianPlugin(Star):
             yield event.plain_result("拍卖行空空如也。发「#上架 物品 数量 单价」开张。")
             return
         lines = [f"--- 拍卖行（第 {pages and min(int(page or 1), pages)}/{pages} 页）---"]
+        grid_rows = []
         for r in rows:
             lines.append(f"· {r['id']}号：{r['item']} ×{r['qty']} — {r['price']} 灵石/件（{r['seller_name']}）")
+            item = self.item_index.get(str(r["item"])) or {}
+            grid_rows.append({
+                "name": str(r["item"]), "cls": f"拍卖单号 {r['id']}",
+                "typ": f"出售者 {r['seller_name']}",
+                "price": int(r["price"]),
+                "price_label": f"{_format_game_number(int(r['price']))} 灵石/件",
+                "status_label": f"数量 ×{int(r['qty'])} · 总价 {_format_game_number(int(r['price']) * int(r['qty']))} 灵石",
+                "description": str(item.get("effect") or item.get("desc") or item.get("type") or "玩家寄售物品"),
+            })
         lines.append(f"购买：{CMD_BUY_LOT} 单号")
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+        yield await self._shop_grid_result(event, {
+            "title": "拍卖行", "sub": f"第 {min(int(page or 1), pages)}/{pages} 页", "footer": "诸天修仙",
+            "shop_heading": "玩家寄售货架", "banner_subtitle": f"本页 {len(rows)} 件商品",
+            "rows": grid_rows, "hint_text": f"购买：{CMD_BUY_LOT} 单号",
+        }, "\n".join(lines))
     @filter.command(CMD_BUY_LOT, "购买拍卖品")
     async def handle_buy_lot(self, event: AstrMessageEvent, lot_id: int = 0):
         if not self._allowed(event):
@@ -31309,15 +31800,31 @@ class ZhutianPlugin(Star):
             f"--- 「{name}」宗门商店 ---",
             f"道友贡献度：{contrib}",
         ]
+        rows = []
+        sect_state = await self.db.get_sect(name)
+        fund = int((sect_state or {}).get("fund", 0) or 0)
         for n in self.SECT_SHOP_ITEMS:
             item = self.item_index.get(n)
             if not item:
                 continue
             price = max(1, int(float(item.get("出售价", 1) or 1) * self.SECT_PRICE_MULT))
             lines.append(f"· {n} — {price} 贡献度（{item.get('type', item.get('class', '?'))}）")
+            restock = int(float(item.get("出售价", 1) or 1))
+            rows.append({
+                "name": n, "cls": "宗门贡献兑换",
+                "typ": str(item.get("type") or item.get("class") or "物品"),
+                "price": price, "price_label": f"{price} 贡献度",
+                "status_label": f"宗门基金库存 {fund // max(1, restock)} 件",
+                "description": str(item.get("effect") or item.get("desc") or ""),
+            })
         lines.append(f"兑换：{CMD_SECT_EXCHANGE} 商品名 数量")
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+        yield await self._shop_grid_result(event, {
+            "title": "宗门商店", "sub": "宗门贡献度兑换", "footer": "诸天修仙",
+            "shop_heading": f"{name}·宗门商店",
+            "banner_subtitle": f"个人贡献度 {contrib} · 宗门基金 {_format_game_number(fund)} 灵石",
+            "price_unit": "贡献度", "rows": rows,
+            "hint_text": f"兑换：{CMD_SECT_EXCHANGE} 商品名 数量",
+        }, "\n".join(lines))
     @filter.command(CMD_SECT_EXCHANGE, "宗门兑换")
     async def handle_sect_exchange(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -32559,8 +33066,25 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         rows = self.content.table("item/势力商店/岁云剑宫商店") or []
-        async for r in self._smart(event, suiyun_mod.shop_text(rows), "岁云剑宫商店"):
-            yield r
+        products = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            price = max(1, int(row.get("出售价", 0) or 0) // suiyun_mod.SHOP_PRICE_DIV)
+            products.append({
+                "name": str(row.get("name") or "未知商品"),
+                "cls": str(row.get("class") or "宫主专供"),
+                "typ": str(row.get("type") or ""), "price": price,
+                "price_label": f"{_format_game_number(price)} 灵石",
+                "description": str(row.get("effect") or row.get("desc") or ""),
+            })
+        yield await self._shop_grid_result(event, {
+            "title": "岁云剑宫商店", "sub": "宫主专供", "footer": "诸天修仙",
+            "shop_heading": "岁云剑宫兑换货架",
+            "banner_subtitle": "价格按原价 ÷100 折算为灵石",
+            "price_unit": "灵石", "rows": products,
+            "hint_text": f"兑换：{CMD_SY_BUY} 物品名 [数量]",
+        }, suiyun_mod.shop_text(rows))
 
     @filter.command(CMD_SY_BUY, "剑宫兑换")
     async def handle_sy_buy(self, event: AstrMessageEvent, arg: str = ""):
@@ -34670,7 +35194,8 @@ class ZhutianPlugin(Star):
 
     # ------------------------------------------------ W16-F1/F2：活动与无尽轮回
 
-    async def _ac_finish(self, event, doc: PlayerDoc, result, title: str):
+    async def _ac_finish(self, event, doc: PlayerDoc, result, title: str,
+                        daily_command: str = ""):
         ok, msg, delta = result
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
@@ -34679,13 +35204,16 @@ class ZhutianPlugin(Star):
                     await self.db.add_items(doc.uid, {name: qty})
                 elif qty < 0:
                     await self.db.remove_item(doc.uid, name, -qty)
-        if ok:
+        if daily_command:
+            yield self._daily_action_result(event, msg, doc, daily_command)
+        elif ok:
             async for r in self._smart(event, msg, title):
                 yield r
         else:
             yield event.plain_result(msg)
 
     @filter.command(CMD_AC_XH, "星海之缘签到（成仙后，连签7天里程碑）")
+    @_serialized_player_command
     async def handle_ac_xh(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -34695,7 +35223,7 @@ class ZhutianPlugin(Star):
             return
         async for r in self._ac_finish(event, doc, ac_mod.xinghai_sign(
                 doc, time.time(), mingge.multiplier(doc, "签到奖励倍率"),
-                1), "星海之缘"):
+                1), "星海之缘", daily_command=CMD_AC_XH):
             yield r
 
     @filter.command(CMD_AC_GACHA, "召唤爱莉希雅（消耗1次召唤）")
@@ -34987,6 +35515,44 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if not (arg or "").strip():
+            state = rs_mod.base.state_of(doc)
+            bought = state.get("original_exchanges") or {}
+            rights = (rs_mod.archive_of(doc).get("branchRights") or {})
+            products = []
+            for product in rs_mod.EXCHANGES:
+                count = int(bought.get(product["key"], 0) or 0)
+                cost = math.floor(int(product["pointCost"]) * (1 + count * 0.5) + 0.5)
+                required = str(product.get("requiredGrade") or "")
+                status = "已达限购" if count >= int(product.get("max", 1)) else (
+                    f"需支线权限 {required}×1" if required and int(rights.get(required, 0) or 0) < 1
+                    else f"已购 {count}/{int(product.get('max', 1))}"
+                )
+                products.append({
+                    "name": str(product["name"]), "cls": "无尽轮回兑换",
+                    "typ": f"第 {count + 1} 次单价",
+                    "price": cost, "price_label": f"{_format_game_number(cost)} 点数",
+                    "status_label": status,
+                    "description": str(product.get("description") or ""),
+                })
+            for name, cost, description in rs_mod.base.EXCHANGES:
+                products.append({
+                    "name": name, "cls": "轮回点数兑换", "typ": "兼容商品",
+                    "price": int(cost), "price_label": f"{_format_game_number(cost)} 点",
+                    "description": description,
+                })
+            points = int(state.get("points", 0) or 0)
+            fallback = "--- 轮回兑换 ---\n" + "\n".join(
+                f"· {row['name']}｜{row['price_label']}｜{row['description']}"
+                for row in products)
+            yield await self._shop_grid_result(event, {
+                "title": "轮回兑换", "sub": "无尽轮回点数货架", "footer": "诸天修仙",
+                "shop_heading": "轮回兑换货架",
+                "banner_subtitle": f"持有轮回点数 {points}",
+                "price_unit": "点数", "rows": products,
+                "hint_text": f"兑换：{CMD_RS_EXCH} 商品名",
+            }, fallback)
+            return
         ok, msg = rs_mod.exchange(doc, arg)
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
@@ -35079,13 +35645,87 @@ class ZhutianPlugin(Star):
         injected = self._BTN_MSGS.get(id(event))
         return str(injected) if injected else str(getattr(event, "message_str", "") or "")
 
-    def _daily_sign_rows(self):
-        """W33：原版 DAILY_SIGN_BUTTONS（去巡界——port 无该指令）。"""
-        acts = [("修仙签到", CMD_SIGN), ("天道赐福", CMD_TIANDAO),
-                ("道法赐福", CMD_DAOFA_GIFT), ("垂纶", CMD_FISH_SIGN),
-                ("星海之缘", CMD_AC_XH), ("每日抽奖", CMD_LOTTERY)]
-        return _uk_row([_uk_btn("page.cmd", name, a1=cmd) for name, cmd in acts],
-                       fallback=" / ".join(cmd for _, cmd in acts), timeout=86400)
+    def _daily_sign_rows(self, event: AstrMessageEvent, doc: PlayerDoc,
+                         current_command: str = "", now: float | None = None):
+        """Build input-filling buttons only for today's still-available claims."""
+        now = time.time() if now is None else float(now)
+        today = day_key(now)
+        ext = doc.ext if isinstance(doc.ext, Mapping) else {}
+        exclude = {str(current_command or "").strip()}
+        actions: list[tuple[str, str]] = []
+
+        if ext.get("last_sign_date") != today and CMD_SIGN not in exclude:
+            actions.append(("修仙签到", CMD_SIGN))
+
+        if (int(doc.realm_index) + 1 >= blessing.GATE_LEVEL_ID
+                and ext.get("tiandao_day") != today and CMD_TIANDAO not in exclude):
+            actions.append(("天道赐福", CMD_TIANDAO))
+
+        if (daofa.active(doc, now) and ext.get("daofa_day") != today
+                and CMD_DAOFA_GIFT not in exclude):
+            actions.append(("道法赐福", CMD_DAOFA_GIFT))
+
+        fish_state = fish_mod.state_of(doc)
+        if fish_state.get("sign_day") != today and CMD_FISH_SIGN not in exclude:
+            actions.append(("垂纶", CMD_FISH_SIGN))
+
+        if str(event.get_group_id() or "").strip():
+            raw_rift = ext.get("rift_sign")
+            if not isinstance(raw_rift, Mapping):
+                raw_rift = ext.get("巡界签到")
+            raw_rift = raw_rift if isinstance(raw_rift, Mapping) else {}
+            rift_day = str(raw_rift.get("last_date") or raw_rift.get("lastDate") or "")
+            if rift_day != today and CMD_RIFT_SIGN not in exclude:
+                actions.append(("巡界签到", CMD_RIFT_SIGN))
+
+        ac_doc = doc.model_copy(deep=True)
+        ac_state = ac_mod.state_of(ac_doc)
+        legacy = ext.get("legacy_source")
+        legacy = legacy if isinstance(legacy, Mapping) else {}
+        legacy_player = legacy.get("player") if isinstance(legacy.get("player"), Mapping) else legacy
+        legacy_player = legacy_player if isinstance(legacy_player, Mapping) else {}
+        legacy_xh_streak = int(legacy_player.get("星海之缘签到天数", 0) or 0)
+        legacy_anniversary_streak = int(legacy_player.get("周年签到天数", 0) or 0)
+        xh_available = (
+            int(doc.realm_index) >= 41
+            and ac_state.get("xh_day") != day_key(now).replace("-", "")
+            and int(ac_state.get("xh_streak", 0) or 0) < 999
+            and legacy_xh_streak != 999
+            and legacy_anniversary_streak != 999
+        )
+        if xh_available and CMD_AC_XH not in exclude:
+            actions.append(("星海签到", CMD_AC_XH))
+
+        if int(ext.get("lottery_tickets", 0) or 0) > 0 and CMD_LOTTERY not in exclude:
+            actions.append(("每日抽奖", CMD_LOTTERY))
+        return actions
+
+    def _daily_action_result(self, event: AstrMessageEvent, text: str,
+                             doc: PlayerDoc, current_command: str,
+                             extra_actions: tuple[tuple[str, str], ...] = ()):
+        now = time.time()
+        actions = self._daily_sign_rows(event, doc, current_command, now)
+        seen = {command for _, command in actions}
+        actions.extend((label, command) for label, command in extra_actions
+                       if command not in seen)
+        if actions and _qq_input_buttons_ready(event) and _uk_avail():
+            rows = []
+            for start in range(0, len(actions), 5):
+                batch = actions[start:start + 5]
+                row = _uk_row(
+                    [_uk_btn("page.cmd", label, a1=command)
+                     for label, command in batch],
+                    fallback=" / ".join(command for _, command in batch),
+                    timeout=86400,
+                )
+                if row is not None:
+                    rows.append(row)
+            result = self._kb(event, text, *rows)
+            if result is not None:
+                return result
+        if actions:
+            text += "\n今日仍可领取：" + "、".join(command for _, command in actions)
+        return event.plain_result(text)
 
     def _kb(self, event: AstrMessageEvent, text: str, *rows):
         """W30：构造「短文本 + 按钮」结果（组件不可用自动降级纯文本）。"""
@@ -35141,7 +35781,23 @@ class ZhutianPlugin(Star):
     async def handle_pe_shop(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        yield event.plain_result(pe_mod.war_shop(None, self.content.table("圣地战功商店", [])))
+        source_rows = self.content.table("圣地战功商店", [])
+        if isinstance(source_rows, Mapping):
+            source_rows = source_rows.get("products", source_rows.get("圣地战功商店", []))
+        source_rows = source_rows if isinstance(source_rows, list) else []
+        rows = [{
+            "name": str(row.get("name") or "未知商品"),
+            "cls": "战功兑换", "typ": str(row.get("type") or ""),
+            "price": int(row.get("price", 0) or 0),
+            "price_label": f"{_format_game_number(int(row.get('price', 0) or 0))} 战功",
+            "description": str(row.get("description", row.get("desc", "")) or ""),
+        } for row in source_rows if isinstance(row, Mapping)]
+        fallback = pe_mod.war_shop(None, source_rows)
+        yield await self._shop_grid_result(event, {
+            "title": "战功商店", "sub": "位面事件战功兑换", "footer": "诸天修仙",
+            "shop_heading": "战功兑换货架", "price_unit": "战功", "rows": rows,
+            "hint_text": f"兑换：{CMD_PE_BUY} 商品名",
+        }, fallback)
 
     @filter.command(CMD_PE_BUY, "战功兑换 名称")
     async def handle_pe_buy(self, event: AstrMessageEvent, arg: str = ""):
@@ -35206,6 +35862,46 @@ class ZhutianPlugin(Star):
         else:
             lines.append("本次未带来可购买的货物。")
         return "\n".join(lines)
+
+    async def _merchant_stock_result(self, event: AstrMessageEvent,
+                                     event_row: Mapping[str, Any]):
+        merchant = event_row.get("merchant") or {}
+        merchant_name = str(merchant.get("name") or "云游商人")
+        stock = event_row.get("stock") or []
+        command = (CMD_PE_XW_BUY if merchant_name == "白须仙翁" else
+                   CMD_PE_HEIM_BUY if merchant_name == "黑衣神秘人" else
+                   "#购买道人商品")
+        rows = []
+        for item in stock:
+            sold = bool(item.get("soldTo"))
+            price = int(item.get("price", 0) or 0)
+            rows.append({
+                "name": str(item.get("name") or "稀有商品"),
+                "cls": merchant_name, "typ": "限时游商",
+                "price": price,
+                "price_label": f"{_format_game_number(price)} 源石",
+                "status_label": "已售罄" if sold else f"商品编号 {item.get('id')} · 尚未售出",
+                "description": str(item.get("desc") or "限量稀缺商品"),
+            })
+        if merchant_name == "绝美仙子" and not rows:
+            rows = [{
+                "name": sign, "cls": "绝美仙缘签", "typ": "24小时加成",
+                "price": pe_mod.XIANGZI_COST,
+                "price_label": f"{_format_game_number(pe_mod.XIANGZI_COST)} 灵石",
+                "description": desc,
+            } for sign, desc in (
+                (sign, effect)
+                for sign, (_key, effect) in pe_mod.SIGN_EFFECTS.items()
+            )]
+        minutes = max(1, math.ceil((float(event_row.get("expires_at") or 0) - time.time()) / 60))
+        hint = (f"购买：{command} 商品编号" if stock else "求签：#求取 问道签 / 历练签 / 寻缘签")
+        return await self._shop_grid_result(event, {
+            "title": f"神秘来客·{merchant_name}", "sub": "限时货单", "footer": "诸天修仙",
+            "shop_heading": f"{merchant_name}·限时货单",
+            "banner_subtitle": f"剩余 {minutes} 分钟 · 抵达精确坐标后可交易",
+            "price_unit": "源石", "rows": rows,
+            "hint_text": hint,
+        }, self._merchant_stock_text(event_row))
 
     async def _buy_merchant_stock(self, event: AstrMessageEvent,
                                  merchant_name: str, raw_index: str) -> str:
@@ -35273,7 +35969,10 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         _doc, merchant, message = await self._active_merchant(event, "白须仙翁")
-        yield event.plain_result(message or self._merchant_stock_text(merchant))
+        if message:
+            yield event.plain_result(message)
+        else:
+            yield await self._merchant_stock_result(event, merchant)
 
     @filter.command(CMD_PE_XW_BUY, "购买仙翁商品 编号（源石计价）")
     async def handle_pe_xw_buy(self, event: AstrMessageEvent, arg: str = ""):
@@ -35286,7 +35985,10 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         _doc, merchant, message = await self._active_merchant(event, "矮胖道人")
-        yield event.plain_result(message or self._merchant_stock_text(merchant))
+        if message:
+            yield event.plain_result(message)
+        else:
+            yield await self._merchant_stock_result(event, merchant)
 
     @filter.command("#购买道人商品", "购买矮胖道人限时功法 编号")
     async def handle_pe_daoren_buy(self, event: AstrMessageEvent, arg: str = ""):
@@ -35299,7 +36001,10 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         _doc, merchant, message = await self._active_merchant(event, "黑衣神秘人")
-        yield event.plain_result(message or self._merchant_stock_text(merchant))
+        if message:
+            yield event.plain_result(message)
+        else:
+            yield await self._merchant_stock_result(event, merchant)
 
     @filter.command(CMD_PE_HEIM_BUY, "购买黑市商品 编号（源石计价）")
     async def handle_pe_heim_buy(self, event: AstrMessageEvent, arg: str = ""):
@@ -35314,6 +36019,9 @@ class ZhutianPlugin(Star):
         _doc, merchant, message = await self._active_merchant(event, "绝美仙子")
         if message:
             yield event.plain_result(message)
+            return
+        if not (arg or "").strip():
+            yield await self._merchant_stock_result(event, merchant)
             return
         uid = str(event.get_sender_id())
         response = ""
@@ -40474,6 +41182,32 @@ class ZhutianPlugin(Star):
         st = xgm_mod.state_of(doc)
         if not st.get("active"):
             yield event.plain_result("需先进入仙古秘境！")
+            return
+        if not (name or "").strip():
+            spot = xn_mod.npc_at(st)
+            npc_data = (spot or {}).get("npc") or {}
+            trade_items = ((npc_data.get("trade") or {}).get("items") or [])
+            if not trade_items:
+                yield event.plain_result(xn_mod.trade_text(st))
+                return
+            infamy = int(st.get("infamy", 0) or 0)
+            price_multiplier = (2.0 if infamy >= 200 else 1.5 if infamy >= 100
+                                else 1.2 if infamy >= 50 else 1.0)
+            rows = [{
+                "name": str(item.get("name") or "未知商品"),
+                "cls": str(npc_data.get("name") or "仙古秘境商人"),
+                "typ": "NPC商店", "price": int(float(item.get("price", 0) or 0) * price_multiplier),
+                "price_label": f"{_format_game_number(int(float(item.get('price', 0) or 0) * price_multiplier))} {item.get('currency') or '灵石'}",
+                "status_label": f"凶名溢价 ×{price_multiplier:g}" if price_multiplier > 1 else "",
+                "description": str(item.get("description") or item.get("desc") or "仙古秘境限地交易。"),
+            } for item in trade_items]
+            yield await self._shop_grid_result(event, {
+                "title": "仙古秘境·NPC商店", "sub": "当前位置交易", "footer": "诸天修仙",
+                "shop_heading": str(npc_data.get("name") or "NPC商店"),
+                "banner_subtitle": f"当前位置 {st.get('map', {}).get('pos', {})}",
+                "rows": rows,
+                "hint_text": f"购买：{CMD_XGN_TRADE} 物品名",
+            }, xn_mod.trade_text(st))
             return
         ok, text, stone_delta = xn_mod.buy(doc, st, name.strip(),
                                            random.Random(f"{doc.uid}:xgn:buy:{time.time()}"))

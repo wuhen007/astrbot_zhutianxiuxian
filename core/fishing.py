@@ -564,7 +564,23 @@ def exchange(doc: Any, name: str, qty: int) -> tuple[bool, str, dict[str, int]]:
     if not cfg:
         return False, f"愿鳞兑换单里没有「{name}」（#愿鳞兑换 看清单）。", {}
     cost, reward = cfg
-    qty = max(1, min(99, int(qty)))
+    try:
+        qty = int(qty)
+    except (TypeError, ValueError, OverflowError):
+        return False, "愿鳞兑换数量需为 1-99。", {}
+    if qty < 1 or qty > 99:
+        return False, "愿鳞兑换数量需为 1-99。", {}
+    product = data()["wish"].get(name) or {}
+    st = state_of(doc)
+    if product.get("unique"):
+        claimed = {str(value) for value in (st.get("wish_exchanges") or [])}
+        if name in claimed:
+            return False, f"「{name}」为唯一兑换物，你已经兑换过了。", {}
+        if qty != 1:
+            return False, f"「{name}」为唯一兑换物，每次只能兑换一份。", {}
+        claimed.add(name)
+        st["wish_exchanges"] = sorted(claimed)
+        set_state(doc, st)
     need = cost * qty
     items = {str(reward.get("name")): int(reward.get("amount") or 1) * qty}
     return True, (f"以 {need} 枚{SCALE_ITEM} 换得 "
