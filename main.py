@@ -31481,12 +31481,45 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        habitat = doc.ext.get("xiaoshijie")
+        residents = []
+        if isinstance(habitat, Mapping):
+            raw_residents = habitat.get("pets", habitat.get("栖息地", []))
+            if isinstance(raw_residents, list):
+                residents = [row for row in raw_residents
+                             if isinstance(row, Mapping) and row.get("name")]
+        habitat_lines = []
+        for resident in residents:
+            name = str(resident.get("name") or "仙宠")
+            quality = str(resident.get("quality", resident.get("品级", "未知品级")) or "未知品级")
+            pet_type = str(resident.get("type", "未知") or "未知")
+            level = resident.get("level", resident.get("等级", 1))
+            level_cap = resident.get("max_level", resident.get("等级上限"))
+            level_text = f"等级 {level}/{level_cap}" if level_cap else f"等级 {level}"
+            energy = resident.get("energy", resident.get("精力"))
+            max_energy = resident.get("max_energy", resident.get("最大精力"))
+            energy_text = f"精力 {energy}/{max_energy}" if energy is not None else ""
+            if resident.get("guard", resident.get("守卫", False)):
+                location = "担任守卫"
+            else:
+                workshop = resident.get("workshop", resident.get("工坊"))
+                location = f"工坊：{workshop}" if workshop else "栖息地休息"
+            details = " · ".join(part for part in (level_text, energy_text, location) if part)
+            habitat_lines.append(f"· {name}（{quality}·{pet_type}系）｜{details}")
         my_pet, info = self._pet_info(doc)
         if not my_pet:
             choices = await self._pet_switch_options(doc)
-            message = f"尚无出战仙宠。发「{CMD_PET_GET} 名字」首次领养，或「{CMD_PET_SWITCH} 名字或编号」从契约栏、纳戒选宠。"
+            message = "当前没有出战仙宠。"
+            if habitat_lines:
+                message += "\n小世界栖息地仙宠：\n" + "\n".join(habitat_lines)
+                if len(residents) == 1:
+                    message += f"\n喂养：{CMD_PET_FEED} 口粮名称 数量"
+                else:
+                    message += f"\n喂养指定仙宠：{CMD_PET_FEED} 仙宠名 口粮名称 数量"
+            elif not choices:
+                message += f"\n道友尚无仙宠。发「{CMD_PET_GET} 名字」首次领养。"
             if choices:
-                message += "\n可选仙宠：\n" + "\n".join(choices)
+                message += f"\n契约栏/纳戒可选仙宠（{CMD_PET_SWITCH} 名字或编号）：\n" + "\n".join(choices)
             yield event.plain_result(message)
             return
         quality = str((info or {}).get("品级", my_pet.get("品级", "仙胎")))
@@ -31510,11 +31543,15 @@ class ZhutianPlugin(Star):
             png = await render.render_panel("pet", pet_data, self.panel_dir)
             if png:
                 yield event.image_result(str(png))
+                extra_lines = []
                 if choices:
-                    note = (f"\n切换：{CMD_PET_SWITCH} 名字或编号"
-                            if len(choices) > 1 else "\n当前没有其他可切换仙宠")
-                    yield event.plain_result("仙宠清单（当前出战宠标注为不可切换）：\n"
-                                             + "\n".join(choices) + note)
+                    extra_lines.extend(["契约栏/纳戒仙宠（当前出战宠不可切换）：", *choices,
+                                        f"切换：{CMD_PET_SWITCH} 名字或编号"])
+                if habitat_lines:
+                    extra_lines.extend(["小世界栖息地仙宠：", *habitat_lines,
+                                        f"喂养指定仙宠：{CMD_PET_FEED} 仙宠名 口粮名称 数量"])
+                if extra_lines:
+                    yield event.plain_result("\n".join(extra_lines))
                 return
         lines = [
             f"--- 仙宠 {my_pet['name']}（{(info or {}).get('品级', '?')}）---",
@@ -31526,9 +31563,12 @@ class ZhutianPlugin(Star):
             f"喂养：{CMD_PET_FEED} 口粮名称*数量（当前品级每级所需 {pet.advance_item(grade) or '已达上限'}）",
         ]
         if choices:
-            lines.extend(["仙宠清单（当前出战宠标注为不可切换）：", *choices])
+            lines.extend(["契约栏/纳戒仙宠（当前出战宠不可切换）：", *choices])
             lines.append(f"切换：{CMD_PET_SWITCH} 名字或编号" if len(choices) > 1
                          else "当前没有其他可切换仙宠")
+        if habitat_lines:
+            lines.extend(["小世界栖息地仙宠：", *habitat_lines,
+                          f"喂养指定仙宠：{CMD_PET_FEED} 仙宠名 口粮名称 数量"])
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
     @filter.command(CMD_PET_FEED, "喂养仙宠；无出战宠时可喂养小世界寄养宠")
