@@ -5227,6 +5227,9 @@ class ZhutianPlugin(Star):
         except ValueError as exc:
             yield event.plain_result(f"{exc} 格式：{command} 物品名 1（或 物品名*1）。")
             return
+        if qty < 1:
+            yield event.plain_result("数量须为正整数。")
+            return
         if not item_name:
             yield event.plain_result(f"格式：{command} 名字 数量（数量可省略）")
             return
