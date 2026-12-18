@@ -126,6 +126,45 @@ def _wound_ok(doc: Any) -> tuple[bool, str]:
     return True, ""
 
 
+def deduction_cost_line() -> str:
+    """Single source of truth for the visible per-layer deduction cost."""
+    return (
+        "本次消耗："
+        f"修为 {_format_game_number(LAYER_COST['exp'])}｜"
+        f"血气 {_format_game_number(LAYER_COST['exp'])}｜"
+        f"仙道潜力 {LAYER_COST['potential']}｜"
+        f"寿元 {_format_game_number(LAYER_COST['shouyuan'])} 年｜"
+        f"心神 {LAYER_COST['heart']}｜"
+        f"纪元积累 {LAYER_COST['era']}"
+    )
+
+
+def deduction_status_text(doc: Any, now: float | None = None) -> str:
+    """Show the same prerequisites, current resources and cost on every reply."""
+    now = time.time() if now is None else float(now)
+    ext = getattr(doc, "ext", {}) or {}
+    try:
+        from . import fashan as _fs
+        era = int(_fs.era_of(doc))
+    except Exception:
+        era = 0
+    try:
+        from . import yuanshen as _ys
+        heart_cur, heart_max = _ys.heart_of(doc, now)
+    except Exception:
+        heart_cur, heart_max = 0, 0
+    shouyuan = int(float(ext.get("shouyuan", 0) or 0))
+    potential = int(float(ext.get("potential", 0) or 0))
+    return "\n".join((
+        "前置：已 #证道成帝（或权柄 ≥20）｜无道伤｜不在身灭道消冷却",
+        deduction_cost_line(),
+        (f"当前：修为 {_format_game_number(int(getattr(doc, 'exp', 0) or 0))}｜"
+         f"血气 {_format_game_number(_xueqi(doc))}｜仙道潜力 {potential}｜"
+         f"寿元 {_format_game_number(shouyuan)} 年｜"
+         f"心神 {heart_cur}/{heart_max}｜纪元积累 {era}"),
+    ))
+
+
 # ---------------------------------------------------------------- 推演己道
 
 def deduction_bonus(doc: Any) -> dict[str, float]:
@@ -143,37 +182,49 @@ def deduce(doc: PlayerDoc, now: float | None = None,
     now = time.time() if now is None else float(now)
     rng = rng or random.Random()
     st = state_of(doc)
+    status_text = deduction_status_text(doc, now)
+
+    def answer(message: str) -> str:
+        return f"{message}\n{status_text}"
+
     if st["hongchen"] or st["layers"] >= LAYERS:
-        return False, "二十层己道已推演圆满——半步仙帝，可问 #祭道 / #唯一道之上。", {}
+        return False, answer("二十层己道已推演圆满——半步仙帝，可问 #祭道 / #唯一道之上。"), {}
     if not (_reached(doc) or _authority(doc) >= 20):
-        return False, "推演己道需先 #证道成帝（路尽级仙帝）。", {}
+        return False, answer("推演己道需先 #证道成帝（路尽级仙帝）。"), {}
     if now < float(st.get("death_until", 0) or 0):
         left = (float(st["death_until"]) - now) / 60
-        return False, f"上次推演身灭道消，真血重聚尚需 {left:.0f} 分钟。", {}
+        return False, answer(f"上次推演身灭道消，真血重聚尚需 {left:.0f} 分钟。"), {}
     ok, why = _wound_ok(doc)
     if not ok:
-        return False, why, {}
+        return False, answer(why), {}
 
     if _xueqi(doc) < LAYER_COST["exp"] or int(getattr(doc, "exp", 0) or 0) < LAYER_COST["exp"]:
-        return False, (f"推演需修为与血气各 {_format_game_number(LAYER_COST['exp'])}（当前 "
-                       f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。"), {}
+        return False, answer(
+            f"推演需修为与血气各 {_format_game_number(LAYER_COST['exp'])}（当前 "
+            f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / "
+            f"{_format_game_number(_xueqi(doc))}）。"), {}
     pot = int(float((getattr(doc, "ext", {}) or {}).get("potential", 0) or 0))
     if pot < LAYER_COST["potential"]:
-        return False, f"仙道潜力不足：需 {LAYER_COST['potential']}（现有 {pot}）。", {}
+        return False, answer(f"仙道潜力不足：需 {LAYER_COST['potential']}（现有 {pot}）。"), {}
     shouyuan = int(float((getattr(doc, "ext", {}) or {}).get("shouyuan", 0) or 0))
     if shouyuan <= LAYER_COST["shouyuan"]:
-        return False, f"推演需燃烧 {_format_game_number(LAYER_COST['shouyuan'])} 年寿元（现有 {_format_game_number(shouyuan)}）——先延寿。", {}
+        return False, answer(
+            f"推演需燃烧 {_format_game_number(LAYER_COST['shouyuan'])} 年寿元"
+            f"（现有 {_format_game_number(shouyuan)}）——先延寿。"), {}
     try:
         from . import fashan as _fs
         if _fs.era_of(doc) < LAYER_COST["era"]:
-            return False, f"纪元积累不足：需 {LAYER_COST['era']}（现有 {_fs.era_of(doc)}），镇守永恒未知之地可得。", {}
+            return False, answer(
+                f"纪元积累不足：需 {LAYER_COST['era']}（现有 {_fs.era_of(doc)}），"
+                "镇守永恒未知之地可得。"), {}
     except Exception:
         pass
     try:
         from . import yuanshen as _ys
         ok_h, _, _ = _ys.consume_heart(doc, LAYER_COST["heart"], now)
         if not ok_h:
-            return False, f"心神不足：需 {LAYER_COST['heart']} 点——精神宇宙归位后再来。", {}
+            return False, answer(
+                f"心神不足：需 {LAYER_COST['heart']} 点——精神宇宙归位后再来。"), {}
     except Exception:
         pass
     try:
@@ -202,10 +253,11 @@ def deduce(doc: PlayerDoc, now: float | None = None,
             _dz.add_wounds(doc, 1.0, "推演身灭道消", now)
         except Exception:
             pass
-        return True, (f"【推演己道 · 第 {layer}/{LAYERS} 层】"
-                      + ("尸骸仙帝一掌镇压——" if layer == LAYERS else "推演歧路，神魂重创——")
-                      + f"身灭道消！真血重聚需 {DEATH_CD // 60} 分钟（劫灰 {st['ash']}）。"
-                        "已耗潜力/寿元/心神/纪元不退，修为血气各损一半。"), {}
+        return True, answer(
+            f"【推演己道 · 第 {layer}/{LAYERS} 层】"
+            + ("尸骸仙帝一掌镇压——" if layer == LAYERS else "推演歧路，神魂重创——")
+            + f"身灭道消！真血重聚需 {DEATH_CD // 60} 分钟（劫灰 {st['ash']}）。"
+              "已耗潜力/寿元/心神/纪元不退，修为血气各损一半。"), {}
     st["layers"] = layer
     save(doc, st)
     try:
@@ -223,8 +275,9 @@ def deduce(doc: PlayerDoc, now: float | None = None,
     tail = ("　".join(marks)) if marks else ""
     if layer == LAYERS:
         tail = "尸骸仙帝败退——【半步仙帝】！可 #祭道 / #唯一道之上。"
-    return True, (f"【推演己道 · 第 {layer}/{LAYERS} 层】道则如星图展开，"
-                  f"己道又坚一层（帝威 +5%）。{tail}"), {}
+    return True, answer(
+        f"【推演己道 · 第 {layer}/{LAYERS} 层】道则如星图展开，"
+        f"己道又坚一层（帝威 +5%）。{tail}"), {}
 
 
 # ---------------------------------------------------------------- 合道 / 体系境界
@@ -354,7 +407,7 @@ def live(doc: PlayerDoc, era: Mapping[str, Any] | None, now: float | None = None
         return False, f"前世道果未沉，还需 {left / 60:.0f} 分钟方可再入一世。"
     ok, why = _wound_ok(doc)
     if not ok:
-        return False, why, {}
+        return False, why
     v = VOWS[st["vow"]]
     n = st["life"] + 1
     cost = max(1, int(LIFE_BASE_COST * (2 ** (n - 1)) * _era_cost(era)
@@ -399,7 +452,7 @@ def live(doc: PlayerDoc, era: Mapping[str, Any] | None, now: float | None = None
             pass
         return True, (f"【逆活九世 · 第 {n} 世】心魔趁虚而入，一世积累崩散"
                       f"（成功率 {chance:.0%}，劫灰 {st['ash']}）。\n"
-                      "修为血气已耗于世中；再发 #逆活九世 重走当世。"), {}
+                      "修为血气已耗于世中；再发 #逆活九世 重走当世。")
     st["life"] = n
     st["last_life_at"] = now
     if n >= LIVES:
@@ -420,12 +473,12 @@ def live(doc: PlayerDoc, era: Mapping[str, Any] | None, now: float | None = None
             pass
         return True, ("≡≡≡ 九世归一 · 红尘仙 ≡≡≡\n"
                       "九世道果归一，此前大道自动圆满——岁月长河中，你走了出来。\n"
-                      "帝威 +100%｜八重己道尽皆圆满｜道伤尽消｜称号【红尘仙】。"), {}
+                      "帝威 +100%｜八重己道尽皆圆满｜道伤尽消｜称号【红尘仙】。")
     save(doc, st)
     return True, (f"【逆活九世 · 第 {n} 世】一世沉浮，道果入腹"
                   f"（成功率 {chance:.0%}）——已逆活 {n}/9 世。\n"
                   f"消耗修为血气各 {_format_game_number(cost)}、潜力 {n}、寿元 {_format_game_number(sy_cost)} 年、"
-                  f"元神 {_format_game_number(LIFE_YUANSHEN * n)}。冷却 30 分钟后 #逆活九世 继续。"), {}
+                  f"元神 {_format_game_number(LIFE_YUANSHEN * n)}。冷却 30 分钟后 #逆活九世 继续。")
 
 
 def panel(doc: Any, now: float | None = None) -> str:

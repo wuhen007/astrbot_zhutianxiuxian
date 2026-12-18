@@ -204,7 +204,8 @@ def start_team(state: dict, uid: str, players: Mapping[str, Any], now: float | N
         "stage_started": now, "phase_end": now + PHASE_SECONDS,
         "retry_stage": None, "enemy_state": None, "sacrifice_buff": 0.0,
         "member_hp": {}, "last_result": None, "stage_reports": [],
-        "cumulative_reward": 0, "expires_at": now + TEAM_TTL,
+        "cumulative_reward": 0, "awarded_era_by_member": {},
+        "expires_at": now + TEAM_TTL,
     })
     return team, (f"【共赴古史】{ '、'.join(getattr(players[m], 'name', '') or m for m in members)}同时踏入时间长河！\n"
                   "队伍已被同一古史节点锁定，首段探索将在15分钟后统一结算。")
@@ -231,8 +232,9 @@ def start_solo(state: dict, uid: str, doc: Any, now: float | None = None,
         "group_id": "", "created_at": now, "started_at": now,
         "stage": "initial", "stage_started": now, "phase_end": now + PHASE_SECONDS,
         "retry_stage": None, "enemy_state": None, "sacrifice_buff": 0.0,
-        "member_hp": {}, "last_result": None, "expires_at": now + TEAM_TTL,
-        "solo": True,
+        "member_hp": {}, "last_result": None, "stage_reports": [],
+        "cumulative_reward": 0, "awarded_era_by_member": {},
+        "expires_at": now + TEAM_TTL, "solo": True,
     }
     root["teams"][team_id] = team
     root["player_team"][uid] = team_id
@@ -543,7 +545,8 @@ def finish_team(state: dict, team_id: str, now: float | None = None) -> bool:
                 "primary_name", "enemy_names", "enemy_state", "member_hp", "rescue_end",
                 "sacrifice_buff", "imperial_pill", "old_man_reward", "settlement",
                 "last_result", "last_outcome", "pending_reward", "last_roster",
-                "enemy_multipliers", "cumulative_reward", "stage_reports"):
+                "enemy_multipliers", "cumulative_reward", "awarded_era_by_member",
+                "stage_reports"):
         team.pop(key, None)
     team["status"] = "recruiting"
     team["expires_at"] = now + TEAM_TTL

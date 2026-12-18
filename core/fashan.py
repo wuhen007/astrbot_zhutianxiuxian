@@ -145,7 +145,8 @@ def begin_shangcang(doc: Any, row: Mapping, count: int, now: float) -> tuple[boo
                   f"到期发 #法身沉迷收获 结算；真身仍可自由行动。")
 
 
-def begin(doc: Any, plane_name: str, count: int, now: float) -> tuple[bool, str]:
+def begin(doc: Any, plane_name: str, count: int, now: float, *,
+          addiction: bool | None = None) -> tuple[bool, str]:
     """#法身探索 / #法身沉迷：法身位置必须等于目标位面。"""
     st = state_of(doc)
     if not st["owned"]:
@@ -161,8 +162,10 @@ def begin(doc: Any, plane_name: str, count: int, now: float) -> tuple[bool, str]
         return False, "法身血量耗尽，先 #法身疗伤。"
     count = max(1, min(MAX_COUNT, int(count or 1)))
     rounds = count * ROUNDS_PER_COUNT
-    st["action"] = {"kind": "沉迷" if count > 1 else "探索", "plane": plane_name,
-                    "count": count, "rounds": rounds, "start": float(now),
+    is_addiction = count > 1 if addiction is None else bool(addiction)
+    st["action"] = {"kind": "沉迷" if is_addiction else "探索", "plane": plane_name,
+                    "count": count, "rounds": rounds, "addiction": is_addiction,
+                    "start": float(now),
                     "end": float(now) + count * MINUTES_PER_COUNT * 60}
     st["state"] = "行动中"
     kind = st["action"]["kind"]
@@ -1278,6 +1281,8 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
     stage_reward = max(0, int(event.get("reward_delta", 0) or 0))
     # complete_stage already advances the action's cumulative reward receipt.
     era = add_era(doc, stage_reward)
+    river_state["awarded_era"] = (
+        max(0, int(river_state.get("awarded_era", 0) or 0)) + era)
     body_max = max(1, int(st.get("hp_max", 0) or 1))
     st["hp"] = min(body_max, int(body_max * min(1.0, hp_after / hp_max)))
     notes = [str(line) for line in (result.get("log") or [])][-16:]
@@ -1287,7 +1292,9 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
              *notes]
     if result.get("suppression"):
         lines.append(str(result["suppression"]))
-    lines.append(f"纪元积累 +{era}（本次法身长河累计 +{int(river_state['cumulative_reward'])}）。")
+    lines.append(
+        f"纪元积累 +{era}（本次法身长河累计实际到账 "
+        f"+{int(river_state['awarded_era'])}）。")
 
     if winner == 0:
         # The original grants only the stage-specific era reward here; it does not
@@ -1316,9 +1323,8 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
     elif winner == 1:
         loss = int(before.exp * 0.10)
         actor.exp = max(0, int(actor.exp) - loss)
-        stage_reward = max(0, int(event.get("reward_delta", 1) or 0))
-        era = add_era(doc, stage_reward)
-        lines.append(f"败退岁月沉淀 +{stage_reward}（现纪元积累 +{era}）。")
+        lines.append(
+            f"败退岁月沉淀 +{stage_reward}（本次实际到账 +{era}）。")
         lines.append(f"法身败退，修为 -{_format_game_number(loss)}；不触发真身待援、炼化或过去身抹除。")
     else:
         lines.append("双方战势未分，依原版本段结算岁月沉淀；本次不扣修为。")
