@@ -1,5 +1,15 @@
 # 诸天修仙 (AstrBot 移植版)
 
+> **⚠️ 0.1.17 重要更新（作者名变更）**
+>
+> 本插件作者名已由 `wuhen` 改为 `wuhen007`。AstrBot 用「作者名/插件名」识别插件，旧版（0.1.16 及更早）记录的是 `wuhen/astrbot_zhutianxiuxian`，新版是 `wuhen007/astrbot_zhutianxiuxian`，在后台直接点「更新」会失败，报错类似 `Downloaded plugin does not match the installed plugin 'wuhen/astrbot_zhutianxiuxian'.`——这不是网络问题，也不是插件包损坏。
+>
+> **升级方法（二选一；升到 0.1.17 后以后即可正常点更新）**
+> 1. **卸载后重装（推荐）**：插件管理 → 卸载（**不要勾选“删除配置 / 删除数据”**）→ 插件市场重新安装 0.1.17。
+> 2. **改作者名后更新**：把 `metadata.yaml` 里的 `author: wuhen` 改为 `author: wuhen007`（只改这一行），重启 AstrBot 后再点「更新」。
+>
+> **存档不受影响**，无需重新开局。更新前建议备份 `data/plugin_data/` 下的 `astrbot_zhutianxiuxian`、`zhutian`、`zhutian_b2` 三个目录。完整步骤与常见问题见 [0.1.17 更新说明](./docs/诸天万界修仙_0.1.17_更新说明.md)。
+
 诸天修仙是一款基于 [AstrBot](https://github.com/Soulter/AstrBot) 的群聊文字修仙游戏。本项目基于 Python 重构，玩法参考[上游原作](https://gitee.com/mo-wuming/zhutianxiuxian1.0)，并在本地数值与逻辑上进行了大量优化与适配。
 
 ## 安装
@@ -85,6 +95,7 @@ QQ 官方机器人还需开启上方的“获取群内全部消息”和“主�
 ## 文档
 
 - [新手攻略](./docs/新手攻略_诸天修仙_AstrBot移植版.md)：涵盖开局、修炼、职业、战斗、经营与师徒的详尽指南。
+- [0.1.17 更新说明](./docs/诸天万界修仙_0.1.17_更新说明.md)：作者名变更、旧版升级失败的处理方法与 FAQ。
 - [更新日志](./CHANGELOG.md)：版本演进与玩法调整。
 
 ## 配置与数据
