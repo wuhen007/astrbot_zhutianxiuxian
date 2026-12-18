@@ -2488,6 +2488,113 @@ class ZhutianPlugin(Star):
             )
             return False
 
+    def _queue_addiction_round_notification(self, doc: PlayerDoc,
+                                            rec: Mapping[str, Any],
+                                            receipt: str, text: str) -> None:
+        """Persist one idempotent per-settlement notice before attempting delivery."""
+        uid = str(getattr(doc, "uid", "") or "")
+        receipt = str(receipt or "").strip()
+        text = str(text or "").strip()
+        if not uid or not receipt or not text:
+            return
+        queue = doc.ext.get("addiction_round_notifications_pending")
+        queue = queue if isinstance(queue, list) else []
+        if any(isinstance(item, Mapping) and str(item.get("receipt") or "") == receipt
+               for item in queue):
+            return
+        origin = {key: str(rec.get(key) or "")
+                  for key in ("platform_id", "group_id", "user_id")}
+        doc.ext["addiction_round_notifications_pending"] = [
+            *queue[-31:], {
+                "receipt": receipt, "rec": origin, "text": text,
+                "attempts": 0, "next_attempt_at": 0.0,
+            },
+        ]
+
+    def _active_addiction_conflict(self, doc: PlayerDoc, current: str = "") -> str:
+        """Find another live true-body addiction slot to prevent cross-slot overlap."""
+        ext = doc.ext if isinstance(doc.ext, Mapping) else {}
+        slots = (
+            ("ordinary", "addiction", "普通沉迷秘境"),
+            ("plane", dungeon.PLANE_ADDICT_KEY, "位面/宗门沉迷"),
+        )
+        for key, field, label in slots:
+            if key != current and isinstance(ext.get(field), Mapping):
+                return label
+        forbidden = ext.get("forbidden_trip")
+        if (current != "forbidden" and isinstance(forbidden, Mapping)
+                and forbidden.get("addict")):
+            return "禁地/仙境沉迷"
+        sx = ext.get("shengxu")
+        sx_action = sx.get("action") if isinstance(sx, Mapping) else None
+        if (current != "shengxu" and isinstance(sx_action, Mapping)
+                and sx_action.get("addict")):
+            return "圣墟沉迷"
+        sc = ext.get("shangcang")
+        sc_action = sc.get("action") if isinstance(sc, Mapping) else None
+        if (current != "shangcang" and isinstance(sc_action, Mapping)
+                and sc_action.get("addict")):
+            return "上苍之上沉迷"
+        return ""
+
+    async def _deliver_addiction_round_notifications(
+            self, uid: str, *, player_lock_held: bool = False) -> bool:
+        """Deliver queued success/loss/progress messages and retain failed sends for retry."""
+        async def deliver_locked() -> bool:
+            raw = await self.db.get_player(str(uid))
+            if not raw:
+                return False
+            ext = raw.get("ext") if isinstance(raw.get("ext"), Mapping) else {}
+            queue = ext.get("addiction_round_notifications_pending")
+            if not isinstance(queue, list) or not queue:
+                return True
+            now = time.time()
+            current = [dict(item) for item in queue if isinstance(item, Mapping)]
+            sent_receipts: set[str] = set()
+            updated: dict[str, dict] = {}
+            for item in current:
+                receipt = str(item.get("receipt") or "")
+                if not receipt or float(item.get("next_attempt_at", 0) or 0) > now:
+                    continue
+                origin = item.get("rec")
+                text = str(item.get("text") or "")
+                sent = isinstance(origin, Mapping) and await self._notify_addiction_result(origin, text)
+                if sent:
+                    sent_receipts.add(receipt)
+                else:
+                    attempts = max(0, int(item.get("attempts", 0) or 0)) + 1
+                    delay = min(3600, 30 * (2 ** min(7, attempts - 1)))
+                    updated[receipt] = {
+                        **item, "attempts": attempts,
+                        "next_attempt_at": now + delay,
+                    }
+            latest = await self.db.get_player(str(uid))
+            if not latest:
+                return False
+            staged = PlayerDoc(**latest)
+            latest_queue = staged.ext.get("addiction_round_notifications_pending")
+            latest_queue = latest_queue if isinstance(latest_queue, list) else []
+            remaining = []
+            for item in latest_queue:
+                if not isinstance(item, Mapping):
+                    continue
+                receipt = str(item.get("receipt") or "")
+                if receipt in sent_receipts:
+                    continue
+                remaining.append(updated.get(receipt, dict(item)))
+            if remaining:
+                staged.ext["addiction_round_notifications_pending"] = remaining[-32:]
+            else:
+                staged.ext.pop("addiction_round_notifications_pending", None)
+            if sent_receipts or updated:
+                await self.db.save_player(staged.model_dump())
+            return not remaining
+
+        if player_lock_held:
+            return await deliver_locked()
+        async with self._pl_lock(str(uid)):
+            return await deliver_locked()
+
     async def _deliver_addiction_notification(self, uid: str, *, clear: bool = False) -> bool:
         """Deliver or clear a persisted terminal-settlement notice with retry backoff."""
         async with self._pl_lock(str(uid)):
@@ -3844,6 +3951,27 @@ class ZhutianPlugin(Star):
             existing = await self.db.get_player(uid)
             if existing:
                 doc = PlayerDoc(**existing)
+                root_repaired = False
+                current_linggen = doc.ext.get("linggen")
+                legacy_source = doc.ext.get("legacy_source")
+                legacy_linggen = (legacy_source.get("灵根")
+                                  if isinstance(legacy_source, Mapping) else None)
+                has_linggen = (isinstance(current_linggen, Mapping) and bool(current_linggen)
+                               or isinstance(legacy_linggen, Mapping) and bool(legacy_linggen))
+                if not has_linggen:
+                    if not self.linggen_table:
+                        yield event.plain_result("灵根数据尚未加载，暂时无法补齐角色灵根；请稍后重试或联系管理员。")
+                        return
+                    repaired = linggen.roll(
+                        self.linggen_table,
+                        random.Random(f"{uid}:initial-linggen:repair"),
+                    )
+                    if not repaired:
+                        yield event.plain_result("灵根数据未包含可用条目，角色未作修改；请联系管理员检查插件数据。")
+                        return
+                    doc.ext["linggen"] = repaired
+                    await self.db.save_player(doc.model_dump())
+                    root_repaired = True
                 if nickname and str(doc.name or "").strip() in ("", uid):
                     names = {str(row.get("name") or "") for row in await self.db.all_players()
                              if str(row.get("uid")) != uid}
@@ -3854,20 +3982,30 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(doc.model_dump())
                     yield event.plain_result(f"【仙途·同步】已将道友昵称同步为「{nickname}」，无需重复踏入仙途。")
                     return
-                yield event.plain_result("道友已踏入仙途，无需重复此举。")
+                if root_repaired:
+                    yield event.plain_result(
+                        f"道友已踏入仙途。已为旧存档补齐初始灵根「{doc.ext['linggen'].get('name', '未知')}」。")
+                else:
+                    yield event.plain_result("道友已踏入仙途，无需重复此举。")
                 return
             doc = create_player(
                 uid, nickname, self.content.table("Level/练气境界"),
                 linggen_table=self.linggen_table,
             )
+            if not self.linggen_table or not isinstance(doc.ext.get("linggen"), Mapping) or not doc.ext.get("linggen"):
+                yield event.plain_result("灵根数据未能加载，未创建无灵根角色；请稍后重试或联系管理员检查插件数据。")
+                return
             import random as _random
             mg = mingge.ensure(doc, self.content, _random.Random(f"{uid}:mingge"))
             await self.db.save_player(doc.model_dump())
         entry = realm_entry(doc, self.content.table("Level/练气境界"))
         fate = f"\n命格判定：「{mg.get('name')}」——{mg.get('desc', '')}" if mg else ""
+        root = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), Mapping) else {}
+        root_text = linggen.describe(root) if root else ""
         yield event.plain_result(
             f"恭喜道友 {doc.name or '道友'} 踏入仙途！\n"
-            f"起始境界：「{entry.get('level', '凡人')}」{fate}\n"
+            f"起始境界：「{entry.get('level', '凡人')}」\n"
+            f"初始灵根：「{root_text or root.get('name', '未明')}」{fate}\n"
             f"发送「{CMD_STATUS}」查看状态。"
         )
 
@@ -7268,6 +7406,7 @@ class ZhutianPlugin(Star):
             staged = original.model_copy(deep=True)
             gains: dict[str, int] = {}
             messages: list[str] = []
+            addiction_settlement_text = ""
             event_texts: list[str] = []
 
             def pupil_callback(actor, place_name, base_items, special_items, pupil_rng):
@@ -7504,6 +7643,7 @@ class ZhutianPlugin(Star):
                     return False, text or "", ""
                 gains.update(item_delta)
                 messages.append(text or "")
+                addiction_settlement_text = str(text or "")
 
             fs_state = fashan.state_of(staged)
             fs_action = fs_state.get("action")
@@ -7563,6 +7703,63 @@ class ZhutianPlugin(Star):
 
             if not messages:
                 return False, "", ""
+            if isinstance(addiction, Mapping):
+                settled_record = (staged.ext or {}).get(dungeon.PLANE_ADDICT_KEY)
+                terminal = not isinstance(settled_record, Mapping)
+                settled_record = settled_record if isinstance(settled_record, Mapping) else {}
+                round_no = int(settled_record.get("rounds_done", addiction.get("rounds_total", 0)) or 0)
+                seed = str(addiction.get("settlement_seed") or f"{uid}:{addiction.get('start_at', 0)}")
+                outcome = ("战败" if any(token in addiction_settlement_text
+                                         for token in ("战败", "战败中断", "探索失败", "不敌"))
+                           else "完成")
+                status_note = (f"沉迷行动已{outcome}。" if terminal else
+                               f"沉迷进度：{round_no}/{int(addiction.get('rounds_total', 0) or 0)} 轮。")
+                notice = f"【沉迷历练·逐轮结算】\n{addiction_settlement_text}\n{status_note}"
+                notification_origin = copy.deepcopy(dict(addiction))
+                if event is not None:
+                    if not notification_origin.get("platform_id"):
+                        notification_origin["platform_id"] = str(event.get_platform_id() or "")
+                    if not notification_origin.get("group_id"):
+                        notification_origin["group_id"] = str(event.get_group_id() or "")
+                    if not notification_origin.get("user_id"):
+                        notification_origin["user_id"] = str(event.get_sender_id() or uid)
+                self._queue_addiction_round_notification(
+                    staged, notification_origin, f"plane:{seed}:round:{round_no}", notice)
+                if terminal:
+                    staged.ext["last_addiction_settlement"] = {
+                        "receipt": f"plane:{seed}", "kind": str(addiction.get("kind") or "位面秘境"),
+                        "place": str(addiction.get("place") or ""),
+                        "status": "died" if outcome == "战败" else "completed",
+                        "ended_at": float(now),
+                        "text": notice,
+                    }
+                    # Older builds allowed the custom Qingmingshan and plane slots
+                    # to coexist. A terminal plane settlement supersedes any
+                    # ordinary slot left beside it, regardless of the old slot's
+                    # timestamp; otherwise #沉迷收获 can fall back to that stale
+                    # location after the plane action has been removed.
+                    stale = staged.ext.get("addiction")
+                    if isinstance(stale, Mapping):
+                        try:
+                            stale_start = float(stale.get("start", stale.get("start_time", 0)) or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            stale_start = 0.0
+                        archived = dict(stale)
+                        archived.update({"status": "superseded", "end": float(now),
+                                         "end_time": float(now)})
+                        staged = addict.push_history(staged, archived)
+                        staged.ext.pop("addiction", None)
+                        owner = staged.ext.get("addiction_state_owner")
+                        if isinstance(owner, Mapping):
+                            owner_start = float(owner.get("action_state_start", -1) or 0)
+                            if (staged.state == "沉迷中"
+                                    and owner_start == float(stale_start)):
+                                staged.state = str(owner.get("state") or "空闲")
+                                staged.state_start = float(owner.get("state_start", 0) or 0)
+                            staged.ext.pop("addiction_state_owner", None)
+                        elif (staged.state == "沉迷中"
+                              and float(staged.state_start or 0) == stale_start):
+                            staged.state, staged.state_start = "空闲", 0.0
             async with self.db.transaction():
                 for name, quantity in gains.items():
                     if int(quantity) > 0:
@@ -7572,6 +7769,8 @@ class ZhutianPlugin(Star):
                 await self.db.save_player(staged.model_dump())
                 if cal != calamity.ensure(copy.deepcopy(cal_before or {})):
                     await self.db.save_calamity(cal)
+        if isinstance(addiction, Mapping) and messages:
+            await self._deliver_addiction_round_notifications(uid, player_lock_held=True)
         return True, "\n".join(str(text) for text in messages if text), "\n".join(dict.fromkeys(event_texts))
 
     async def _settle_due_dungeon_actions(self) -> None:
@@ -7613,17 +7812,124 @@ class ZhutianPlugin(Star):
 
         for uid in await self.db.all_player_uids():
             await self._deliver_addiction_notification(str(uid))
+            await self._deliver_addiction_round_notifications(str(uid))
             await self._settle_ordinary_addiction(str(uid), now)
             async with self._pl_lock(uid):
                 raw = await self.db.get_player(uid)
                 if not raw:
                     continue
                 doc = PlayerDoc(**raw)
+                from .core import forbidden_land as fl_mod
+                forbidden_trip = copy.deepcopy(fl_mod.trip_of(doc))
+                if isinstance(forbidden_trip, Mapping) and forbidden_trip.get("addict"):
+                    due, due_text, due_gains = fl_mod.settle(
+                        doc, now, random.Random(f"{uid}:forbidden-addict:{int(now)}"))
+                    if due:
+                        after = fl_mod.trip_of(doc)
+                        terminal = not isinstance(after, Mapping)
+                        round_no = int((after or {}).get(
+                            "rounds_done", forbidden_trip.get("rounds_total", 0)) or 0)
+                        notice = f"【禁地/仙境沉迷结算】\n{due_text}"
+                        if terminal:
+                            notice += "\n沉迷行动已全部结算。"
+                            doc.ext["last_addiction_settlement"] = {
+                                "receipt": f"forbidden:{forbidden_trip.get('start_at', 0)}",
+                                "kind": str(forbidden_trip.get("kind") or "forbidden"),
+                                "place": str(forbidden_trip.get("name") or ""),
+                                "status": "completed", "ended_at": now, "text": notice,
+                            }
+                        else:
+                            notice += (f"\n沉迷进度：{round_no}/"
+                                       f"{int(forbidden_trip.get('rounds_total', 0) or 0)} 轮。")
+                        notification_origin = dict(forbidden_trip)
+                        if not notification_origin.get("user_id"):
+                            notification_origin["user_id"] = str(uid)
+                        self._queue_addiction_round_notification(
+                            doc, notification_origin,
+                            f"forbidden:{forbidden_trip.get('start_at', 0)}:round:{round_no}",
+                            notice)
+                        async with self.db.transaction():
+                            await self.db.save_player(doc.model_dump())
+                            if due_gains:
+                                await self.db.add_items(uid, due_gains)
+                        await self._deliver_addiction_round_notifications(
+                            uid, player_lock_held=True)
+                        raw = await self.db.get_player(uid)
+                        if not raw:
+                            continue
+                        doc = PlayerDoc(**raw)
+                from .core import shengxu as sx_mod, shangcang as sc_mod
+                sx_state = sx_mod.state_of(doc)
+                sx_action = sx_state.get("action")
+                if (isinstance(sx_action, Mapping) and sx_action.get("addict")
+                        and float(sx_action.get("end") or 0) <= now):
+                    sx_before = copy.deepcopy(dict(sx_action))
+                    ok_sx, text_sx, items_sx, _learned_sx = sx_mod.settle(
+                        doc, sx_state, now,
+                        random.Random(f"{uid}:shengxu-addict:{sx_before.get('settlement_id') or sx_before.get('start')}"))
+                    if ok_sx:
+                        notice = f"【圣墟沉迷结算】\n{text_sx}\n沉迷行动已全部结算。"
+                        self._queue_addiction_round_notification(
+                            doc, sx_before,
+                            f"shengxu:{sx_before.get('settlement_id') or sx_before.get('start', 0)}",
+                            notice)
+                        doc.ext["last_addiction_settlement"] = {
+                            "receipt": str(sx_before.get("settlement_id") or ""),
+                            "kind": "圣墟", "place": str(sx_before.get("dungeon") or ""),
+                            "status": "died" if "失败" in text_sx else "completed",
+                            "ended_at": now, "text": notice,
+                        }
+                        async with self.db.transaction():
+                            await self.db.save_player(doc.model_dump())
+                            if items_sx:
+                                await self.db.add_items(uid, items_sx)
+                        await self._deliver_addiction_round_notifications(
+                            uid, player_lock_held=True)
+                        raw = await self.db.get_player(uid)
+                        if not raw:
+                            continue
+                        doc = PlayerDoc(**raw)
+                sc_state = sc_mod.state_of(doc)
+                sc_action = sc_state.get("action")
+                if (isinstance(sc_action, Mapping) and sc_action.get("addict")
+                        and float(sc_action.get("end") or 0) <= now):
+                    sc_before = copy.deepcopy(dict(sc_action))
+                    innate_mult, _world = await self._innate_dungeon_mult(doc)
+                    ok_sc, text_sc, items_sc = sc_mod.settle(
+                        doc, sc_state, now,
+                        random.Random(f"{uid}:shangcang-addict:{sc_before.get('start')}"),
+                        self.content.table(sc_mod.TABLE), innate_mult=innate_mult)
+                    if ok_sc:
+                        notice = f"【上苍之上沉迷结算】\n{text_sc}\n沉迷行动已全部结算。"
+                        self._queue_addiction_round_notification(
+                            doc, sc_before,
+                            f"shangcang:{sc_before.get('start', 0)}:{sc_before.get('place', '')}",
+                            notice)
+                        doc.ext["last_addiction_settlement"] = {
+                            "receipt": f"shangcang:{sc_before.get('start', 0)}",
+                            "kind": "上苍之上", "place": str(sc_before.get("place") or ""),
+                            "status": "died" if "败" in text_sc else "completed",
+                            "ended_at": now, "text": notice,
+                        }
+                        async with self.db.transaction():
+                            await self.db.save_player(doc.model_dump())
+                            if items_sc:
+                                await self.db.add_items(uid, items_sc)
+                        await self._deliver_addiction_round_notifications(
+                            uid, player_lock_held=True)
+                        raw = await self.db.get_player(uid)
+                        if not raw:
+                            continue
+                        doc = PlayerDoc(**raw)
                 state = (doc.ext or {}).get("fashan")
                 state = state if isinstance(state, dict) else {}
                 fashan_action = state.get("action")
                 ordinary_fashan = (isinstance(fashan_action, dict)
                                    and fashan_action.get("kind") == "原版地点")
+                generic_fashan_addiction = (isinstance(fashan_action, dict)
+                                            and fashan_action.get("kind") == "沉迷"
+                                            and state.get("state") == "行动中"
+                                            and fashan.remaining(state, now) <= 0)
                 # 原版 shijianchangheTask/ShengxuExploreTask/SecretPlaceplusTask：
                 # 圣墟、界海、时间长河的法身行动到期由定时任务自动结算，无需手动收获。
                 special_fashan = (isinstance(fashan_action, dict)
@@ -7632,9 +7938,31 @@ class ZhutianPlugin(Star):
                                   and fashan.remaining(state, now) <= 0)
                 if (not isinstance((doc.ext or {}).get("original_expedition"), dict)
                         and not isinstance((doc.ext or {}).get(dungeon.PLANE_ADDICT_KEY), dict)
-                        and not ordinary_fashan and not special_fashan):
+                        and not ordinary_fashan and not special_fashan
+                        and not generic_fashan_addiction):
                     continue
                 rng = random.Random(f"{uid}:original-dungeon:{int(now)}")
+                if generic_fashan_addiction:
+                    innate_mult, _innate_world = await self._innate_dungeon_mult(doc)
+                    try:
+                        ok, msg = fashan.settle(doc, now, rng, innate_mult=innate_mult)
+                        if ok:
+                            note = f"【法身沉迷结算】\n{msg}\n行动已结算。"
+                            receipt = (f"fashan:{fashan_action.get('kind')}:{fashan_action.get('start')}:"
+                                       f"{fashan_action.get('end')}:{fashan_action.get('plane')}")
+                            self._queue_addiction_round_notification(doc, fashan_action, receipt, note)
+                            doc.ext["last_addiction_settlement"] = {
+                                "receipt": receipt, "kind": "法身沉迷",
+                                "place": str(fashan_action.get("plane") or ""),
+                                "status": "completed", "ended_at": now, "text": note,
+                            }
+                            async with self.db.transaction():
+                                await self.db.save_player(doc.model_dump())
+                            await self._deliver_addiction_round_notifications(
+                                uid, player_lock_held=True)
+                    except Exception as exc:
+                        logger.warning(f"[zhutian] 玩家 {uid} 法身沉迷结算未提交: {exc}")
+                    continue
                 if special_fashan:
                     try:
                         ok, msg = await self._settle_fashan_special(
@@ -7643,7 +7971,22 @@ class ZhutianPlugin(Star):
                         logger.warning(f"[zhutian] 玩家 {uid} 法身特殊行动结算未提交: {exc}")
                         continue
                     if ok:
-                        await notify_fashan_result(fashan_action, msg)
+                        if fashan_action.get("addict"):
+                            note = f"【法身沉迷结算】\n{msg}\n行动已结算。"
+                            receipt = (f"fashan:{fashan_action.get('kind')}:{fashan_action.get('start')}:"
+                                       f"{fashan_action.get('end')}:{fashan_action.get('place') or fashan_action.get('dungeon')}")
+                            self._queue_addiction_round_notification(doc, fashan_action, receipt, note)
+                            doc.ext["last_addiction_settlement"] = {
+                                "receipt": receipt, "kind": "法身沉迷",
+                                "place": str(fashan_action.get("place") or fashan_action.get("dungeon") or ""),
+                                "status": "completed", "ended_at": now, "text": note,
+                            }
+                            async with self.db.transaction():
+                                await self.db.save_player(doc.model_dump())
+                            await self._deliver_addiction_round_notifications(
+                                uid, player_lock_held=True)
+                        else:
+                            await notify_fashan_result(fashan_action, msg)
                     continue
                 try:
                     settled, text, event_text = await self._settle_player_dungeon_action(
@@ -7667,7 +8010,8 @@ class ZhutianPlugin(Star):
                             if not notify_action.get(key):
                                 notify_action[key] = fashan_action.get(key)
                     await notify_fashan_result(notify_action, text)
-                elif settled and platform_id and group_id:
+                elif (settled and platform_id and group_id
+                      and not isinstance((raw.get("ext") or {}).get(dungeon.PLANE_ADDICT_KEY), Mapping)):
                     await self._push_to_group(platform_id, group_id, "game", text)
 
     async def _settle_ordinary_addiction(self, uid: str, now: float, *,
@@ -7686,14 +8030,11 @@ class ZhutianPlugin(Star):
                 rec = copy.deepcopy(ext.get("addiction")) if isinstance(ext, Mapping) else None
                 result = await self._settle_ordinary_addiction_locked(uid, now)
         settled, text = result
+        if text and notify and isinstance(rec, Mapping):
+            await self._deliver_addiction_round_notifications(
+                uid, player_lock_held=player_lock_held)
         if settled and notify and isinstance(rec, Mapping):
-            if not await self._deliver_addiction_notification(uid):
-                logger.info(
-                    f"[zhutian] 沉迷秘境结算通知已排队等待重试 "
-                    f"{uid}/{rec.get('settlement_id') or rec.get('start')}"
-                )
-        elif settled and isinstance(rec, Mapping):
-            await self._deliver_addiction_notification(uid, clear=True)
+            await self._deliver_addiction_notification(uid)
         return result
 
     async def _settle_ordinary_addiction_locked(self, uid: str, now: float
@@ -7788,6 +8129,8 @@ class ZhutianPlugin(Star):
         text = addict.summary_text(working)
         if working.get("deaths"):
             text += "\n你重伤倒地，先「#疗伤」。"
+        notification_receipt = f"{receipt}:through:{int(working.get('settled_count', 0) or 0)}"
+        notification_text = f"【沉迷逐轮结算】\n{text}"
         async with self.db.transaction():
             latest = await self.db.get_player(uid)
             if not latest:
@@ -7821,15 +8164,16 @@ class ZhutianPlugin(Star):
             current.exp += exp_gain
             current.ext["xueqi"] = int(current.ext.get("xueqi", 0) or 0) + xueqi_gain
             current.ext["hp"] = max(0, int(hp_cur))
+            self._queue_addiction_round_notification(
+                current, current_rec, notification_receipt, notification_text)
             current_owner = current.ext.get("addiction_state_owner")
             if terminal:
                 current.ext.pop("addiction", None)
-                current.ext["addiction_notification_pending"] = {
-                    "receipt": receipt,
-                    "rec": copy.deepcopy(rec),
-                    "text": text,
-                    "attempts": 0,
-                    "next_attempt_at": 0.0,
+                current.ext["last_addiction_settlement"] = {
+                    "receipt": receipt, "kind": "秘境",
+                    "place": str(working.get("place") or rec.get("place") or ""),
+                    "status": str(working.get("status") or "completed"),
+                    "ended_at": float(now), "text": notification_text,
                 }
                 if (isinstance(current_owner, dict)
                         and str(current_owner.get("settlement_id") or "") == receipt):
@@ -7851,7 +8195,7 @@ class ZhutianPlugin(Star):
             if item_gains:
                 await self.db.add_items(uid, item_gains)
         if not terminal:
-            return False, ""
+            return False, text
         return True, text
 
     def _original_dungeon_battle(self, doc: PlayerDoc, action: dict,
@@ -8329,6 +8673,8 @@ class ZhutianPlugin(Star):
             if route_action:
                 action = fashan.state_of(doc).get("action")
                 if isinstance(action, dict):
+                    if action.get("addiction"):
+                        action["addict"] = True
                     action.update({
                         "platform_id": str(event.get_platform_id() or ""),
                         "group_id": str(event.get_group_id() or ""),
@@ -8551,13 +8897,44 @@ class ZhutianPlugin(Star):
             yield event.plain_result(f"{m.group(2)}列表为空，请联系管理。")
             return
         now = time.time()
+        trip_before = copy.deepcopy(fl_mod.trip_of(doc))
         done, settle_msg, settle_gains = fl_mod.settle(
             doc, now, random.Random(f"{doc.uid}:trip:{int(now)}"))
         if done:
+            trip_after = fl_mod.trip_of(doc)
+            if isinstance(trip_before, Mapping) and trip_before.get("addict"):
+                round_no = int((trip_after or {}).get(
+                    "rounds_done", trip_before.get("rounds_done", 0)) or 0)
+                terminal = not isinstance(trip_after, Mapping)
+                note = f"【禁地/仙境沉迷结算】\n{settle_msg}"
+                if terminal:
+                    note += "\n沉迷行动已全部结算。"
+                    doc.ext["last_addiction_settlement"] = {
+                        "receipt": f"forbidden:{trip_before.get('start_at', 0)}",
+                        "kind": str(trip_before.get("kind") or "forbidden"),
+                        "place": str(trip_before.get("name") or ""),
+                        "status": "completed", "ended_at": now, "text": note,
+                    }
+                else:
+                    note += (f"\n沉迷进度：{round_no}/"
+                             f"{int(trip_before.get('rounds_total', 0) or 0)} 轮。")
+                notification_origin = dict(trip_before)
+                if not notification_origin.get("platform_id"):
+                    notification_origin["platform_id"] = str(event.get_platform_id() or "")
+                if not notification_origin.get("group_id"):
+                    notification_origin["group_id"] = str(event.get_group_id() or "")
+                if not notification_origin.get("user_id"):
+                    notification_origin["user_id"] = str(event.get_sender_id() or doc.uid)
+                self._queue_addiction_round_notification(
+                    doc, notification_origin,
+                    f"forbidden:{trip_before.get('start_at', 0)}:round:{round_no}", note)
             async with self.db.transaction():
                 await self.db.save_player(doc.model_dump())
                 if settle_gains:
                     await self.db.add_items(doc.uid, settle_gains)
+            if isinstance(trip_before, Mapping) and trip_before.get("addict"):
+                await self._deliver_addiction_round_notifications(
+                    doc.uid, player_lock_held=True)
             yield event.plain_result(settle_msg)
         raw = (m.group(3) or "").strip()
         if not raw:
@@ -8572,6 +8949,10 @@ class ZhutianPlugin(Star):
             return
         if m.group(1) == "沉迷":
             # 原版沉迷（SecretPlaceplus.js）：10N 轮、7 分钟一轮，资源 10N 计 + 秘境之匙 N（岁云免费）。
+            conflict = self._active_addiction_conflict(doc, current="forbidden")
+            if conflict:
+                yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
+                return
             from .core import suiyun as _sy
             free_entry = _sy.free_entry(doc)
             cnt = int(cnt_txt) if cnt_txt.strip().isdigit() else 1
@@ -8583,12 +8964,18 @@ class ZhutianPlugin(Star):
             if not ok:
                 yield event.plain_result(msg)
                 return
+            trip = fl_mod.trip_of(doc)
+            if isinstance(trip, dict):
+                trip.update({
+                    "platform_id": str(event.get_platform_id() or ""),
+                    "group_id": str(event.get_group_id() or ""),
+                    "user_id": str(event.get_sender_id() or doc.uid),
+                })
             async with self.db.transaction():
                 await self.db.save_player(doc.model_dump())
                 if not free_entry and not await self.db.remove_item(doc.uid, "秘境之匙", cnt):
                     raise RuntimeError("秘境之匙数量已变化，沉迷出发未提交。")
-            async for r in self._smart(event, msg, f"{m.group(2)}"):
-                yield r
+            yield event.plain_result(msg)
             return
         ok, msg = fl_mod.begin(doc, land, kind, now)
         if not ok:
@@ -8774,6 +9161,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        await self._deliver_addiction_round_notifications(doc.uid, player_lock_held=True)
         from .core import dungeon as dg_mod, suiyun as _sy
         now = time.time()
         rng = random.Random(f"{doc.uid}:paddict:{int(now)}")
@@ -8804,6 +9192,8 @@ class ZhutianPlugin(Star):
                 raw = raw[:tail.start()].strip()
             if rec_active:
                 out.append("当前已有进行中的位面沉迷，本次未重复出发。")
+            elif conflict := self._active_addiction_conflict(doc, current="plane"):
+                out.append(f"已有「{conflict}」正在进行，本次未重复出发。")
             else:
                 inv = await self.db.get_inventory(doc.uid)
                 free_entry = _sy.free_entry(doc)
@@ -8815,8 +9205,26 @@ class ZhutianPlugin(Star):
                 out.append(msg2)
                 if ok2 and not free_entry:
                     async with self.db.transaction():
+                        record = doc.ext.get(dg_mod.PLANE_ADDICT_KEY)
+                        if isinstance(record, dict):
+                            record.update({
+                                "platform_id": str(event.get_platform_id() or ""),
+                                "group_id": str(event.get_group_id() or ""),
+                                "user_id": str(event.get_sender_id() or doc.uid),
+                            })
                         if not await self.db.remove_item(doc.uid, "秘境之匙", count):
                             raise RuntimeError("秘境之匙数量已变化，沉迷出发未提交。")
+                        await self.db.save_player(doc.model_dump())
+                elif ok2:
+                    record = doc.ext.get(dg_mod.PLANE_ADDICT_KEY)
+                    if isinstance(record, dict):
+                        record.update({
+                            "platform_id": str(event.get_platform_id() or ""),
+                            "group_id": str(event.get_group_id() or ""),
+                            "user_id": str(event.get_sender_id() or doc.uid),
+                        })
+                    async with self.db.transaction():
+                        await self.db.save_player(doc.model_dump())
         if not out:
             out.append("用法：#沉迷遮天位面|下界八域|九天十地 地点[*组数]（1-12 组，"
                        "每组 10 轮；需先穿梭到位面并发送 #沉迷收获 之外的本指令结算进度）")
@@ -8839,6 +9247,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        await self._deliver_addiction_round_notifications(doc.uid, player_lock_held=True)
         from .core import dungeon as dg_mod, sect_deep as sec_mod
         now = time.time()
         rng = random.Random(f"{doc.uid}:saddict:{int(now)}")
@@ -8863,7 +9272,10 @@ class ZhutianPlugin(Star):
             elif (m.group(3) or "").lstrip("*").isdigit():
                 count = int(m.group(3).lstrip("*"))
             target = await self.db.get_sect(name) if name else None
-            if not name or not target or int(target.get("level", 0) or 0) < 3:
+            conflict = self._active_addiction_conflict(doc, current="plane")
+            if conflict:
+                out.append(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
+            elif not name or not target or int(target.get("level", 0) or 0) < 3:
                 out.append("宗门等级不足：3 级（一流）方能开启宗门秘境，快「#宗门捐赠灵石」众筹升级。")
             elif doc.state != "空闲":
                 out.append(f"道友正在「{doc.state}」中，无法分心。")
@@ -8877,6 +9289,14 @@ class ZhutianPlugin(Star):
                     keys=int((inv or {}).get("秘境之匙", 0) or 0),
                     sect_name=name, sect_power=sect_power,
                     residence=str(sect_state.get("place") or ""))
+                if begin_result[0]:
+                    record = doc.ext.get(dg_mod.PLANE_ADDICT_KEY)
+                    if isinstance(record, dict):
+                        record.update({
+                            "platform_id": str(event.get_platform_id() or ""),
+                            "group_id": str(event.get_group_id() or ""),
+                            "user_id": str(event.get_sender_id() or doc.uid),
+                        })
                 out.append(begin_result[1])
         elif raw and rec_active:
             out.append("当前已有进行中的沉迷，本次未重复出发。")
@@ -8917,6 +9337,12 @@ class ZhutianPlugin(Star):
         count = 1 if m.group(1) == "探索" else 3
         ok, msg = fashan.begin(doc, m.group(2), count, time.time())
         if ok:
+            action = fashan.state_of(doc).get("action")
+            if isinstance(action, dict):
+                action["addict"] = m.group(1) == "沉迷"
+                action.update({"platform_id": str(event.get_platform_id() or ""),
+                               "group_id": str(event.get_group_id() or ""),
+                               "user_id": str(event.get_sender_id() or doc.uid)})
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
@@ -8954,6 +9380,12 @@ class ZhutianPlugin(Star):
             return
         ok, msg = fashan.begin_shangcang(doc, row, count, time.time())
         if ok:
+            action = fashan.state_of(doc).get("action")
+            if isinstance(action, dict):
+                action["addict"] = m.group(1) == "沉迷"
+                action.update({"platform_id": str(event.get_platform_id() or ""),
+                               "group_id": str(event.get_group_id() or ""),
+                               "user_id": str(event.get_sender_id() or doc.uid)})
             async with self.db.transaction():
                 await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
@@ -9003,6 +9435,11 @@ class ZhutianPlugin(Star):
         count = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
         ok, msg = fashan.begin(doc, parts[0], count, time.time())
         if ok:
+            action = fashan.state_of(doc).get("action")
+            if isinstance(action, dict):
+                action.update({"platform_id": str(event.get_platform_id() or ""),
+                               "group_id": str(event.get_group_id() or ""),
+                               "user_id": str(event.get_sender_id() or doc.uid)})
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
@@ -9049,7 +9486,27 @@ class ZhutianPlugin(Star):
         if action.get("kind") != "时间长河":
             ok, msg = fashan.settle(doc, now, rng, innate_mult=innate_mult)
             if ok:
+                if action.get("addict") or action.get("kind") == "沉迷":
+                    origin = dict(action)
+                    if not origin.get("platform_id"):
+                        origin["platform_id"] = str(event.get_platform_id() or "")
+                    if not origin.get("group_id"):
+                        origin["group_id"] = str(event.get_group_id() or "")
+                    if not origin.get("user_id"):
+                        origin["user_id"] = str(event.get_sender_id() or doc.uid)
+                    receipt = (f"fashan:{action.get('kind')}:{action.get('start')}:"
+                               f"{action.get('end')}:{action.get('place') or action.get('dungeon')}")
+                    note = f"【法身沉迷结算】\n{msg}\n行动已结算。"
+                    self._queue_addiction_round_notification(doc, origin, receipt, note)
+                    doc.ext["last_addiction_settlement"] = {
+                        "receipt": receipt, "kind": str(action.get("kind") or "法身沉迷"),
+                        "place": str(action.get("place") or action.get("dungeon") or ""),
+                        "status": "completed", "ended_at": now, "text": note,
+                    }
                 await self.db.save_player(doc.model_dump())
+                if action.get("addict") or action.get("kind") == "沉迷":
+                    await self._deliver_addiction_round_notifications(
+                        doc.uid, player_lock_held=True)
             yield event.plain_result(msg)
             return
 
@@ -9374,6 +9831,7 @@ class ZhutianPlugin(Star):
             yield r
 
     @filter.command(CMD_EXTRA_MAIN, alias=EXTRA_ALIASES)
+    @_serialized_player_command
     async def handle_extras(self, event: AstrMessageEvent, arg: str = ""):
         """W6-3：补齐 help.json 里有指令无玩法的条目（帮助页/图鉴/境界/天骄/副本）。"""
         if not self._allowed(event):
@@ -9517,7 +9975,8 @@ class ZhutianPlugin(Star):
         count = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
         now = time.time()
         async for r in self._fashan_run(
-                event, lambda d: fashan.begin_shengxu(d, site, count, now),
+                event, lambda d: fashan.begin_shengxu(
+                    d, site, count, now, addiction=True),
                 route_action=True):
             yield r
 
@@ -14022,21 +14481,47 @@ class ZhutianPlugin(Star):
 
     # ---- W8-F4 场域圣墟（ext["shengxu"]，db 仍 v17） ----
 
-    async def _sx_open(self, event: AstrMessageEvent):
+    async def _sx_open(self, event: AstrMessageEvent, *, player_lock_held: bool = False):
         """取玩家 + 惰性结算到期探索。返回 (doc, st, prefix, err)。"""
         doc, err = await self._require_player(event)
         if err:
             return None, None, "", err
         now = time.time()
         st = sx_mod.state_of(doc)
+        action_before = copy.deepcopy(st.get("action")) if isinstance(st.get("action"), Mapping) else None
         ok, msg, items, _learned = sx_mod.settle(
             doc, st, now, random.Random(f"{doc.uid}:sx:{int(now)}"))
         prefix = ""
         if ok:
+            if isinstance(action_before, Mapping) and action_before.get("addict"):
+                notification_origin = dict(action_before)
+                if not notification_origin.get("platform_id"):
+                    notification_origin["platform_id"] = str(event.get_platform_id() or "")
+                if not notification_origin.get("group_id"):
+                    notification_origin["group_id"] = str(event.get_group_id() or "")
+                if not notification_origin.get("user_id"):
+                    notification_origin["user_id"] = str(event.get_sender_id() or doc.uid)
+                notice = f"【圣墟沉迷结算】\n{msg}"
+                self._queue_addiction_round_notification(
+                    doc, notification_origin,
+                    f"shengxu:{action_before.get('settlement_id') or action_before.get('start', 0)}",
+                    notice)
+                doc.ext["last_addiction_settlement"] = {
+                    "receipt": str(action_before.get("settlement_id") or ""),
+                    "kind": "圣墟", "place": str(action_before.get("dungeon") or ""),
+                    "status": "completed", "ended_at": now, "text": notice,
+                }
             if items:
                 await self.db.add_items(doc.uid, items)
             await self.db.save_player(doc.model_dump())
             prefix = msg + "\n"
+            if isinstance(action_before, Mapping) and action_before.get("addict"):
+                await self._deliver_addiction_round_notifications(
+                    doc.uid, player_lock_held=player_lock_held)
+                latest = await self.db.get_player(doc.uid)
+                if latest:
+                    doc = PlayerDoc(**latest)
+                    st = sx_mod.state_of(doc)
         return doc, st, prefix, None
 
     @filter.command(CMD_SX_DUNGEONS, "圣墟副本一览")
@@ -14083,11 +14568,12 @@ class ZhutianPlugin(Star):
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(prefix + msg)
 
+    @_serialized_player_command
     @filter.command(CMD_SX_ADDICT, "沉迷圣墟（连探）")
     async def handle_sx_addict(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
-        doc, _st, prefix, err = await self._sx_open(event)
+        doc, _st, prefix, err = await self._sx_open(event, player_lock_held=True)
         if err:
             yield event.plain_result(err)
             return
@@ -14099,8 +14585,20 @@ class ZhutianPlugin(Star):
         if not count.strip().isdigit():
             yield event.plain_result("次数须为 1~12 的整数。")
             return
+        conflict = self._active_addiction_conflict(doc, current="shengxu")
+        if conflict:
+            yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
+            return
         ok, msg = sx_mod.begin(doc, name.strip(), int(count.strip()), time.time())
         if ok:
+            action = sx_mod.state_of(doc).get("action")
+            if isinstance(action, dict):
+                action["addict"] = True
+                action.update({
+                    "platform_id": str(event.get_platform_id() or ""),
+                    "group_id": str(event.get_group_id() or ""),
+                    "user_id": str(event.get_sender_id() or doc.uid),
+                })
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(prefix + msg)
 
@@ -14259,13 +14757,14 @@ class ZhutianPlugin(Star):
 
     # ---- W8-F5 上苍之上（ext["shangcang"]，db 仍 v17） ----
 
-    async def _sc_open(self, event: AstrMessageEvent):
+    async def _sc_open(self, event: AstrMessageEvent, *, player_lock_held: bool = False):
         """取玩家 + 惰性结算到期历练。返回 (doc, st, prefix, err)。"""
         doc, err = await self._require_player(event)
         if err:
             return None, None, "", err
         now = time.time()
         st = sc_mod.state_of(doc)
+        action_before = copy.deepcopy(st.get("action")) if isinstance(st.get("action"), Mapping) else None
         # 原版 ShangcangTask 只读取倍率、不消费盘古待用（消费点仅在秘境/位面沉迷）
         innate_mult, _innate_world = await self._innate_dungeon_mult(doc)
         ok, msg, items = sc_mod.settle(
@@ -14273,10 +14772,35 @@ class ZhutianPlugin(Star):
             self.content.table(sc_mod.TABLE), innate_mult=innate_mult)
         prefix = ""
         if ok:
+            if isinstance(action_before, Mapping) and action_before.get("addict"):
+                notification_origin = dict(action_before)
+                if not notification_origin.get("platform_id"):
+                    notification_origin["platform_id"] = str(event.get_platform_id() or "")
+                if not notification_origin.get("group_id"):
+                    notification_origin["group_id"] = str(event.get_group_id() or "")
+                if not notification_origin.get("user_id"):
+                    notification_origin["user_id"] = str(event.get_sender_id() or doc.uid)
+                notice = f"【上苍之上沉迷结算】\n{msg}\n沉迷行动已全部结算。"
+                self._queue_addiction_round_notification(
+                    doc, notification_origin,
+                    f"shangcang:{action_before.get('settlement_id') or action_before.get('start', 0)}",
+                    notice)
+                doc.ext["last_addiction_settlement"] = {
+                    "receipt": str(action_before.get("settlement_id") or ""),
+                    "kind": "上苍之上", "place": str(action_before.get("place") or ""),
+                    "status": "completed", "ended_at": now, "text": notice,
+                }
             if items:
                 await self.db.add_items(doc.uid, items)
             await self.db.save_player(doc.model_dump())
             prefix = msg + "\n"
+            if isinstance(action_before, Mapping) and action_before.get("addict"):
+                await self._deliver_addiction_round_notifications(
+                    doc.uid, player_lock_held=player_lock_held)
+                latest = await self.db.get_player(doc.uid)
+                if latest:
+                    doc = PlayerDoc(**latest)
+                    st = sc_mod.state_of(doc)
         return doc, st, prefix, None
 
     @filter.command(CMD_SC, "上苍之上（空参 = 面板/结算）")
@@ -14309,14 +14833,22 @@ class ZhutianPlugin(Star):
         ok, msg = sc_mod.begin(doc, st, row, 1, time.time(),
                               daofa.active(doc, time.time()))
         if ok:
+            action = sc_mod.state_of(doc).get("action")
+            if isinstance(action, dict):
+                action.update({
+                    "platform_id": str(event.get_platform_id() or ""),
+                    "group_id": str(event.get_group_id() or ""),
+                    "user_id": str(event.get_sender_id() or doc.uid),
+                })
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(prefix + msg)
 
+    @_serialized_player_command
     @filter.command(CMD_SC_ADDICT, "沉迷上苍之上（连探）")
     async def handle_sc_addict(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
-        doc, st, prefix, err = await self._sc_open(event)
+        doc, st, prefix, err = await self._sc_open(event, player_lock_held=True)
         if err:
             yield event.plain_result(err)
             return
@@ -14334,9 +14866,21 @@ class ZhutianPlugin(Star):
             yield event.plain_result(
                 "上苍禁地仅：" + "、".join(str(r.get("name")) for r in rows))
             return
+        conflict = self._active_addiction_conflict(doc, current="shangcang")
+        if conflict:
+            yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
+            return
         ok, msg = sc_mod.begin(doc, st, row, int(count.strip()), time.time(),
                               daofa.active(doc, time.time()))
         if ok:
+            action = sc_mod.state_of(doc).get("action")
+            if isinstance(action, dict):
+                action["addict"] = True
+                action.update({
+                    "platform_id": str(event.get_platform_id() or ""),
+                    "group_id": str(event.get_group_id() or ""),
+                    "user_id": str(event.get_sender_id() or doc.uid),
+                })
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(prefix + msg)
 
@@ -20183,6 +20727,7 @@ class ZhutianPlugin(Star):
     # ---- B9：沉迷秘境（限时挂机 + 逐轮自动结算） ----
 
     @filter.command(CMD_ADDICT, "沉迷秘境")
+    @_serialized_player_command
     async def handle_addict(self, event: AstrMessageEvent, target: str = ""):
         if not self._allowed(event):
             return
@@ -20209,6 +20754,11 @@ class ZhutianPlugin(Star):
             lines.append(f"格式：{CMD_ADDICT} 地点*组数；位面副本可加类别，例如「{CMD_ADDICT} 遮天位面 灵墟洞天*1」。")
             async for r in self._smart(event, "\n".join(lines), "沉迷秘境"):
                 yield r
+            return
+
+        conflict = self._active_addiction_conflict(doc)
+        if conflict:
+            yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算后再出发。")
             return
 
         categories = list(dict.fromkeys((*dungeon.PLANE_ADDICT_KINDS, "界海")))
@@ -20250,6 +20800,9 @@ class ZhutianPlugin(Star):
             if isinstance((doc.ext or {}).get(dungeon.PLANE_ADDICT_KEY), dict):
                 yield event.plain_result("已有进行中的位面沉迷，请先发送 #沉迷收获结算到期进度。")
                 return
+            if isinstance((doc.ext or {}).get("addiction"), Mapping):
+                yield event.plain_result("已有普通沉迷秘境正在进行，请先发送 #沉迷收获结算。")
+                return
             if doc.state != "空闲" or self._session(doc):
                 yield event.plain_result(f"道友正在「{doc.state or '秘境'}」中，无法沉迷。")
                 return
@@ -20267,6 +20820,13 @@ class ZhutianPlugin(Star):
             if not ok:
                 yield event.plain_result(message)
                 return
+            record = doc.ext.get(dungeon.PLANE_ADDICT_KEY)
+            if isinstance(record, dict):
+                record.update({
+                    "platform_id": str(event.get_platform_id() or ""),
+                    "group_id": str(event.get_group_id() or ""),
+                    "user_id": str(event.get_sender_id() or doc.uid),
+                })
             try:
                 async with self.db.transaction(immediate=True):
                     if not free_entry and not await self.db.remove_item(
@@ -20340,6 +20900,7 @@ class ZhutianPlugin(Star):
         )
 
     @filter.command(CMD_ADDICT_CLAIM, "沉迷收获")
+    @_serialized_player_command
     async def handle_addict_claim(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -20347,7 +20908,15 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        from .core import dungeon as dg_mod
+        await self._deliver_addiction_round_notifications(doc.uid, player_lock_held=True)
+        latest = await self.db.get_player(doc.uid)
+        if latest:
+            # Delivery reloads and saves the player while removing the outbox.
+            # Do not continue with the stale object returned by _require_player,
+            # otherwise a later settlement save can resurrect an already-sent
+            # notice (especially for forbidden-land actions).
+            doc = PlayerDoc(**latest)
+        from .core import dungeon as dg_mod, shengxu as sx_mod, shangcang as sc_mod
         if isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict):
             now = time.time()
             rng = random.Random(f"{doc.uid}:paddict:{int(now)}")
@@ -20355,10 +20924,171 @@ class ZhutianPlugin(Star):
                 doc, now, rng, event=event)
             if event_text:
                 await self._push_to_subscribers("game", event_text)
+            await self._deliver_addiction_round_notifications(
+                doc.uid, player_lock_held=True)
             yield event.plain_result(msg or "位面沉迷尚无已到轮次，稍后再来。")
             return
+        from .core import forbidden_land as fl_mod
+        forbidden_trip = copy.deepcopy(fl_mod.trip_of(doc))
+        if isinstance(forbidden_trip, Mapping) and forbidden_trip.get("addict"):
+            now = time.time()
+            done, text, gains = fl_mod.settle(
+                doc, now, random.Random(f"{doc.uid}:forbidden-claim:{int(now)}"))
+            if not done:
+                yield event.plain_result(fl_mod.remaining_text(doc, now) or "禁地/仙境沉迷尚无到期轮次。")
+                return
+            after = fl_mod.trip_of(doc)
+            terminal = not isinstance(after, Mapping)
+            round_no = int((after or {}).get(
+                "rounds_done", forbidden_trip.get("rounds_done", 0)) or 0)
+            notice = f"【禁地/仙境沉迷结算】\n{text}"
+            if terminal:
+                notice += "\n沉迷行动已全部结算。"
+                doc.ext["last_addiction_settlement"] = {
+                    "receipt": f"forbidden:{forbidden_trip.get('start_at', 0)}",
+                    "kind": str(forbidden_trip.get("kind") or "forbidden"),
+                    "place": str(forbidden_trip.get("name") or ""),
+                    "status": "completed", "ended_at": now, "text": notice,
+                }
+            else:
+                notice += (f"\n沉迷进度：{round_no}/"
+                           f"{int(forbidden_trip.get('rounds_total', 0) or 0)} 轮。")
+            self._queue_addiction_round_notification(
+                doc, forbidden_trip,
+                f"forbidden:{forbidden_trip.get('start_at', 0)}:round:{round_no}", notice)
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+                if gains:
+                    await self.db.add_items(doc.uid, gains)
+            await self._deliver_addiction_round_notifications(
+                doc.uid, player_lock_held=True)
+            yield event.plain_result(text)
+            return
+        sx_state = sx_mod.state_of(doc)
+        sx_action = sx_state.get("action")
+        if isinstance(sx_action, Mapping) and sx_action.get("addict"):
+            now = time.time()
+            if float(sx_action.get("end") or 0) > now:
+                yield event.plain_result("圣墟沉迷仍在进行，结算时间到后可再次发送 #沉迷收获。")
+                return
+            sx_before = copy.deepcopy(dict(sx_action))
+            ok, text, items, _learned = sx_mod.settle(
+                doc, sx_state, now,
+                random.Random(f"{doc.uid}:shengxu-claim:{sx_before.get('settlement_id') or now}"))
+            if ok:
+                notice = f"【圣墟沉迷结算】\n{text}\n沉迷行动已全部结算。"
+                notification_origin = dict(sx_before)
+                if not notification_origin.get("platform_id"):
+                    notification_origin["platform_id"] = str(event.get_platform_id() or "")
+                if not notification_origin.get("group_id"):
+                    notification_origin["group_id"] = str(event.get_group_id() or "")
+                if not notification_origin.get("user_id"):
+                    notification_origin["user_id"] = str(event.get_sender_id() or doc.uid)
+                self._queue_addiction_round_notification(
+                    doc, notification_origin,
+                    f"shengxu:{sx_before.get('settlement_id') or sx_before.get('start', 0)}",
+                    notice)
+                doc.ext["last_addiction_settlement"] = {
+                    "receipt": str(sx_before.get("settlement_id") or ""),
+                    "kind": "圣墟", "place": str(sx_before.get("dungeon") or ""),
+                    "status": "died" if "失败" in text else "completed",
+                    "ended_at": now, "text": notice,
+                }
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    if items:
+                        await self.db.add_items(doc.uid, items)
+                await self._deliver_addiction_round_notifications(
+                    doc.uid, player_lock_held=True)
+                yield event.plain_result(text)
+                return
+        sc_state = sc_mod.state_of(doc)
+        sc_action = sc_state.get("action")
+        if isinstance(sc_action, Mapping) and sc_action.get("addict"):
+            now = time.time()
+            if float(sc_action.get("end") or 0) > now:
+                yield event.plain_result("上苍之上沉迷仍在进行，结算时间到后可再次发送 #沉迷收获。")
+                return
+            sc_before = copy.deepcopy(dict(sc_action))
+            innate_mult, _world = await self._innate_dungeon_mult(doc)
+            ok, text, items = sc_mod.settle(
+                doc, sc_state, now,
+                random.Random(f"{doc.uid}:shangcang-claim:{sc_before.get('start')}"),
+                self.content.table(sc_mod.TABLE), innate_mult=innate_mult)
+            if ok:
+                notice = f"【上苍之上沉迷结算】\n{text}\n沉迷行动已全部结算。"
+                notification_origin = dict(sc_before)
+                if not notification_origin.get("platform_id"):
+                    notification_origin["platform_id"] = str(event.get_platform_id() or "")
+                if not notification_origin.get("group_id"):
+                    notification_origin["group_id"] = str(event.get_group_id() or "")
+                if not notification_origin.get("user_id"):
+                    notification_origin["user_id"] = str(event.get_sender_id() or doc.uid)
+                self._queue_addiction_round_notification(
+                    doc, notification_origin,
+                    f"shangcang:{sc_before.get('start', 0)}:{sc_before.get('place', '')}",
+                    notice)
+                doc.ext["last_addiction_settlement"] = {
+                    "receipt": f"shangcang:{sc_before.get('start', 0)}",
+                    "kind": "上苍之上", "place": str(sc_before.get("place") or ""),
+                    "status": "died" if "败" in text else "completed",
+                    "ended_at": now, "text": notice,
+                }
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                    if items:
+                        await self.db.add_items(doc.uid, items)
+                await self._deliver_addiction_round_notifications(
+                    doc.uid, player_lock_held=True)
+                yield event.plain_result(text)
+                return
+        latest = await self.db.get_player(doc.uid)
+        if latest:
+            doc = PlayerDoc(**latest)
+        ordinary_rec = doc.ext.get("addiction")
+        latest_settlement = doc.ext.get("last_addiction_settlement")
+        if isinstance(ordinary_rec, Mapping) and isinstance(latest_settlement, Mapping):
+            try:
+                ordinary_start = float(
+                    ordinary_rec.get("start", ordinary_rec.get("start_time", 0)) or 0)
+                settlement_end = float(latest_settlement.get("ended_at", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                ordinary_start, settlement_end = 0.0, 0.0
+            if (settlement_end > 0 and settlement_end >= ordinary_start
+                    and latest_settlement.get("text")):
+                # Migrate legacy overlapping records lazily: a newer completed
+                # action is authoritative, so never settle/display the old
+                # Qingmingshan record after that result has already been saved.
+                staged = doc.model_copy(deep=True)
+                archived = dict(ordinary_rec)
+                archived.update({"status": "superseded", "end": settlement_end,
+                                 "end_time": settlement_end})
+                staged = addict.push_history(staged, archived)
+                staged.ext.pop("addiction", None)
+                owner = staged.ext.get("addiction_state_owner")
+                if isinstance(owner, Mapping):
+                    try:
+                        owner_start = float(owner.get("action_state_start", -1) or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        owner_start = -1.0
+                    if (staged.state == "沉迷中" and owner_start == ordinary_start):
+                        staged.state = str(owner.get("state") or "空闲")
+                        staged.state_start = float(owner.get("state_start", 0) or 0)
+                    staged.ext.pop("addiction_state_owner", None)
+                elif (staged.state == "沉迷中"
+                      and float(staged.state_start or 0) == ordinary_start):
+                    staged.state, staged.state_start = "空闲", 0.0
+                await self.db.save_player(staged.model_dump())
+                yield event.plain_result(str(latest_settlement["text"]))
+                return
+
         settled_now, settlement_text = await self._settle_ordinary_addiction(
-            doc.uid, time.time(), notify=False)
+            doc.uid, time.time(), notify=False, player_lock_held=True)
+        if settlement_text:
+            await self._deliver_addiction_round_notifications(
+                doc.uid, player_lock_held=True)
+            yield event.plain_result(settlement_text)
+            return
         if settled_now:
             yield event.plain_result(settlement_text)
             return
@@ -20367,6 +21097,10 @@ class ZhutianPlugin(Star):
             doc = PlayerDoc(**latest)
         rec = doc.ext.get("addiction")
         if not isinstance(rec, dict):
+            last_settlement = doc.ext.get("last_addiction_settlement")
+            if isinstance(last_settlement, Mapping) and last_settlement.get("text"):
+                yield event.plain_result(str(last_settlement["text"]))
+                return
             hist = addict.history_of(doc)
             if hist:
                 async for r in self._smart(event, addict.summary_text(hist[0]), "沉迷收获"):
@@ -34290,9 +35024,21 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import extra_cultivation as extra_mod
-        if extra_mod.selected_track(doc) == "xiangu":
+        selected_track = extra_mod.selected_track(doc)
+        # At the main-realm cap, legacy saves without an explicit route continue
+        # through the source game's Xiangu/Jinshifa breakthrough instead of
+        # falling into zhengdao. Never override a route the player explicitly chose.
+        if (selected_track == "xiangu"
+                or (selected_track is None and doc.realm_index >= dz_mod.REALM_CAP)):
             async for response in self._xiangu_route_charge(event, doc):
                 yield response
+            return
+        if selected_track in ("mijing", "huafen") and doc.realm_index >= dz_mod.REALM_CAP:
+            label = extra_mod.TRACK_NAMES.get(selected_track, selected_track)
+            yield event.plain_result(
+                f"主境已至【无境】，当前修炼路线为「{label}」。"
+                f"本次没有进入仙古今世法；请使用「{CMD_DZ_CHARGE_EXTREME}」或该路线对应的冲关玩法。"
+            )
             return
         inv = await self.db.get_inventory(doc.uid)
         result = dz_mod.charge(doc, inv, time.time(), random.Random())

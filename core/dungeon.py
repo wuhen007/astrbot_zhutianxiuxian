@@ -327,6 +327,10 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     ext = getattr(doc, "ext", {}) or {}
     if isinstance(ext.get(PLANE_ADDICT_KEY), Mapping):
         return False, "已有进行中的位面沉迷，先发送原指令结算收获。"
+    if isinstance(ext.get("addiction"), Mapping):
+        return False, "已有普通沉迷秘境正在进行，请先发送 #沉迷收获结算，不能同时开启位面沉迷。"
+    if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
+        return False, f"道友正在「{getattr(doc, 'state', '历练中')}」中，无法开启位面沉迷。"
     mult = ADDICT_ROUNDS_PER_COUNT * count
     price = int(quote.get("price", 0) or 0) * mult
     experience = int(quote.get("experience", 0) or 0) * mult
@@ -876,6 +880,10 @@ def begin_sect_addiction(doc: Any, place: str, count: int, now: float,
     ext = getattr(doc, "ext", {}) or {}
     if isinstance(ext.get(PLANE_ADDICT_KEY), Mapping):
         return False, "已有进行中的沉迷行动，先发送 #沉迷收获。", 0
+    if isinstance(ext.get("addiction"), Mapping):
+        return False, "已有普通沉迷秘境正在进行，请先发送 #沉迷收获结算。", 0
+    if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
+        return False, f"道友正在「{getattr(doc, 'state', '历练中')}」中，无法开启宗门沉迷。", 0
     price = int(row.get("Price", 0) or 0) * ADDICT_ROUNDS_PER_COUNT * count
     if price and int(getattr(doc, "stones", 0) or 0) < price:
         return False, f"没有灵石寸步难行，攒到 {_format_game_number(price)} 灵石才够哦～", 0
