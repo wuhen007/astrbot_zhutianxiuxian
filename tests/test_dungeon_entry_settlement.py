@@ -10,12 +10,14 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from collections.abc import Mapping
 from types import MethodType, SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import addict, dungeon, xtzb
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
 
 
 NOW = 1_000.0
@@ -42,7 +44,9 @@ def _handlers():
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         *methods,
     ], type_ignores=[])
-    env = {"PlayerDoc": PlayerDoc, "random": random, "re": re,
+    env = {"copy": copy, "Mapping": Mapping,
+           "_format_game_number": _format_game_number,
+           "PlayerDoc": PlayerDoc, "random": random, "re": re,
            "time": SimpleNamespace(time=lambda: NOW), "CMD_ADDICT": "#沉迷秘境",
            "addict": addict}
     exec(compile(ast.fix_missing_locations(module), "main.py:manual-dungeon", "exec"), env)
@@ -114,6 +118,9 @@ class ManualDungeonSettlementTests(unittest.IsolatedAsyncioTestCase):
         async def push(*_args):
             return None
 
+        async def deliver_addiction_notices(_uid, *, player_lock_held=False):
+            return True
+
         async def settle(doc, now, _rng, *, event=None):
             # Execute the real domain settlement, then persist exactly as the shared
             # service does. Reusing the entry's original PlayerDoc would undo this.
@@ -139,6 +146,7 @@ class ManualDungeonSettlementTests(unittest.IsolatedAsyncioTestCase):
         host._innate_dungeon_mult = preview_innate
         host._commit_innate_dungeon_mult = lambda *_args: None
         host._settle_player_dungeon_action = settle
+        host._deliver_addiction_round_notifications = deliver_addiction_notices
         host._smart = smart
         host._push_to_subscribers = push
         for name, method in self.handlers.items():
@@ -187,6 +195,9 @@ class ManualDungeonSettlementTests(unittest.IsolatedAsyncioTestCase):
         self.assert_settled(host)
         self.assertIn("胜利", text)
         before = copy.deepcopy((host.db.player, host.db.inventory))
+        async def no_duplicate_settlement(_uid, _now, **_kwargs):
+            return False, ""
+        host._settle_ordinary_addiction = no_duplicate_settlement
         await self.invoke(host, "handle_addict_claim", "#沉迷收获")
         self.assertEqual((host.db.player, host.db.inventory), before)
 

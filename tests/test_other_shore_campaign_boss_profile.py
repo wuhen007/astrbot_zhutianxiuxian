@@ -11,6 +11,7 @@ from core.combat import run_1v1
 from core.combat.engine import Fighter
 from core.combat.loadout import build_fighter
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
@@ -37,6 +38,7 @@ def _load_boss_helper(capture):
         return Fighter(**kwargs)
 
     namespace = {
+        "_format_game_number": _format_game_number,
         "build_fighter": build_fighter,
         "run_1v1": run_1v1,
         "Fighter": _capture_fighter,
@@ -106,11 +108,11 @@ class CampaignBossProfileTests(unittest.TestCase):
             "boss": {"hp": 321_000_000_000_000, "hp_max": 600_000_000_000_000,
                      "defeated": False, "contributions": {}}}}}}
         text = ex_mod.panel(doc, world)
-        self.assertIn("血量 321,000,000,000,000/600,000,000,000,000", text)
+        self.assertIn("血量 321兆/600兆", text)
         full = ex_mod.panel(SimpleNamespace(uid="p1", name="观察者", ext={
             ex_mod.EXT_KEY: {"runs": {"1,-1": {"status": "waiting_boss",
                                                "stage_index": 4}}}}), {})
-        self.assertIn("血量 600,000,000,000,000/600,000,000,000,000", full)
+        self.assertIn("血量 600兆/600兆", full)
 
 
 if __name__ == "__main__":

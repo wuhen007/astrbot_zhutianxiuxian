@@ -6,6 +6,10 @@ and source-derived gates remain separate from ordinary Emperor proving.
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 import time
@@ -139,7 +143,7 @@ def damage(doc: Any, stats: Any, raw_damage: float, rng: random.Random) -> tuple
     reduction = _damage_reduction(doc)
     value = original * (1 - reduction)
     effects = ext.get("tribulation_effects") if isinstance(ext.get("tribulation_effects"), dict) else {}
-    log = [f"基础承压 {int(original):,}，护道减免 {reduction:.0%}。"] if reduction else []
+    log = [f"基础承压 {_format_game_number(int(original))}，护道减免 {reduction:.0%}。"] if reduction else []
     hp = current
     for name in ("者字秘", "真凰宝术", "柳神法", "如月长存", "雷帝宝术", "不灭经", "补天术", "万化圣诀", "涅槃仙功"):
         state = effects.get(name)

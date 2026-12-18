@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from typing import Any, Mapping
 
 from . import other_shore_world
@@ -262,7 +266,7 @@ def view(world: dict[str, Any], player_id: str, position: str, now: float) -> st
         lines.append(f"同源灾厄镇压 {len(event['killers'])}/{event['kill_target']}；抵达事件星后发送 #讨伐彼岸灾厄。")
     elif event["phase"] == "overlord":
         overlord = event["overlord"]
-        lines.append(f"彼岸魔主气血 {overlord['hp']:,}/{overlord['hp_max']:,}；抵达事件星后发送 #讨伐彼岸魔主。")
+        lines.append(f"彼岸魔主气血 {_format_game_number(overlord['hp'])}/{_format_game_number(overlord['hp_max'])}；抵达事件星后发送 #讨伐彼岸魔主。")
         if event.get("decision"):
             lines.append("魔主已伏诛；击杀者可发送 #斩灭彼岸魔主 或 #炼化彼岸魔主。")
     elif event["phase"] == "purge":
@@ -356,10 +360,10 @@ def record_overlord_battle(world: dict[str, Any], player_id: str, player_name: s
     event["updated_at"] = float(now)
     status = ("彼岸魔主被镇压；击杀者可发送 #斩灭彼岸魔主 或 #炼化彼岸魔主。" if defeated else
               "彼岸魔主承受致命一击后逆命复生，气血与攻防提升 25%。" if revived_now else
-              f"彼岸魔主剩余气血 {boss['hp']:,}/{boss['hp_max']:,}。")
+              f"彼岸魔主剩余气血 {_format_game_number(boss['hp'])}/{_format_game_number(boss['hp_max'])}。")
     if not won:
         status = "你在彼岸魔主攻势下败退，" + status
-    return f"【彼岸魔主交锋】有效伤害 {dealt:,}；{status}", defeated, dealt
+    return f"【彼岸魔主交锋】有效伤害 {_format_game_number(dealt)}；{status}", defeated, dealt
 
 
 def choose_fate(world: dict[str, Any], player_id: str, choice: str, now: float) -> str:

@@ -8,6 +8,10 @@ existing saves and regression tests.
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -214,8 +218,8 @@ def settle(doc: PlayerDoc) -> tuple[bool, str]:
     st["history"] = (list(st.get("history") or []) + [{"grade": grade, "points": pts,
                                                        "ts": int(time.time())}])[-10:]
     save(doc, st)
-    return True, (f"≡≡≡ 无尽轮回 · 结算 ≡≡≡\n评价：【{grade}】（{pts:,} 点）\n"
-                  f"本次获得：{earned:,} 点｜可用点数：{st['points']:,}｜历史最高：{st['best']:,} 点\n"
+    return True, (f"≡≡≡ 无尽轮回 · 结算 ≡≡≡\n评价：【{grade}】（{_format_game_number(pts)} 点）\n"
+                  f"本次获得：{_format_game_number(earned)} 点｜可用点数：{_format_game_number(st['points'])}｜历史最高：{_format_game_number(st['best'])} 点\n"
                   "#轮回强化 / #轮回兑换 使用可用点数，"
                   "#开启无尽轮回 再入列车。")
 
@@ -239,11 +243,11 @@ def exchange(doc: PlayerDoc, name: str) -> tuple[bool, str]:
     st = state_of(doc)
     row = next((r for r in EXCHANGES if r[0] == (name or "").strip()), None)
     if row is None:
-        lines = "\n".join(f"· {n}｜{c:,} 点｜{eff}" for n, c, eff in EXCHANGES)
+        lines = "\n".join(f"· {n}｜{_format_game_number(c)} 点｜{eff}" for n, c, eff in EXCHANGES)
         return False, "--- 轮回兑换 ---\n" + lines + "\n用法：#轮回兑换 名称"
     n, cost, eff = row
     if st["points"] < cost:
-        return False, f"点数不足：{n} 需 {cost:,}（现有 {st['points']}）。"
+        return False, f"点数不足：{n} 需 {_format_game_number(cost)}（现有 {st['points']}）。"
     st["points"] -= cost
     if n.startswith("基因稳定剂"):
         st["extra_cap"] = int(st.get("extra_cap", 0) or 0) + 20
@@ -256,7 +260,7 @@ def exchange(doc: PlayerDoc, name: str) -> tuple[bool, str]:
     elif n.startswith("轮回者权限"):
         st["keep_ratio"] = 0.2
     save(doc, st)
-    return True, f"【轮回兑换 · {n}】{eff}（消耗 {cost:,} 点）。"
+    return True, f"【轮回兑换 · {n}】{eff}（消耗 {_format_game_number(cost)} 点）。"
 
 
 def panel(doc: Any) -> str:
@@ -266,9 +270,9 @@ def panel(doc: Any) -> str:
         "--- 无尽轮回 · 档案 ---",
         f"状态：{'进行中' if st['active'] else '未在轮回'}｜身份：{st.get('job') or '—'}"
         f"｜当前幕：{sname}",
-        f"可用点数 {st['points']:,}｜本局点数 {st['run_points']:,}｜压力 {st['stress']}/{STRESS_CAP + st.get('extra_cap', 0)}"
+        f"可用点数 {_format_game_number(st['points'])}｜本局点数 {_format_game_number(st['run_points'])}｜压力 {st['stress']}/{STRESS_CAP + st.get('extra_cap', 0)}"
         f"｜属性 {st['attrs']}",
-        f"最高评价：{grade_of(st['best'])}（{st['best']:,} 点）｜最近：{st['grade'] or '—'}",
+        f"最高评价：{grade_of(st['best'])}（{_format_game_number(st['best'])} 点）｜最近：{st['grade'] or '—'}",
         "指令：#开启无尽轮回 职业 / #轮回选择 1~3 / #退出无尽轮回 / "
         "#轮回强化 / #轮回兑换 / #轮回任务 / #轮回小队 / #轮回怪物 / #轮回属性",
     ])

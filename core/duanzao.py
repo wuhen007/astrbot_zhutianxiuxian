@@ -37,6 +37,10 @@ shortcut（与原版差异，写清楚便于以后升级）：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -282,7 +286,7 @@ def show_gongfa(doc: Any) -> str:
     lines.append("—— 五部功法 ——")
     for g in GONGFA:
         lines.append(f"· {g['name']}（{g['品级']}）系数 +{g['xishu']:.2f}"
-                     f"｜完美窗口 +{g['windowBonus']} 分｜提速 {g['timeCut'] * 100:.0f}%｜{g['cost']:,} 灵石")
+                     f"｜完美窗口 +{g['windowBonus']} 分｜提速 {g['timeCut'] * 100:.0f}%｜{_format_game_number(g['cost'])} 灵石")
     lines.append("每次开炉熟练度 +2（满 100）；换功法重置为 0。")
     return "\n".join(lines)
 
@@ -303,7 +307,7 @@ def learn_gongfa(doc: Any, arg: str, inv: Mapping[str, int]
     elif int(doc.stones or 0) >= cost:
         doc.stones = int(doc.stones or 0) - cost   # 灵石在玩家档，不走物品 delta
     else:
-        return _no(f"修炼【{name}】需功法本体或 {cost:,} 灵石。")
+        return _no(f"修炼【{name}】需功法本体或 {_format_game_number(cost)} 灵石。")
     st["gongfa"] = name
     st["proficiency"] = 0
     return _ok(f"已修炼【{name}】，熟练度重置为 0。", delta)
@@ -601,11 +605,11 @@ def open_forge(doc: Any, mode: str, inv: Mapping[str, int], now: float, *,
     bonus_note = f"真器丹容量加成 {bonus_used} 已消耗。\n" if bonus_used else ""
     return _ok(
         f"【开炉·{'完美' if mode == 'perfect' else '一键' if mode == 'oneclick' else '常规'}】\n"
-        f"获得 {new_name}（{slot}｜{rarity} 阶｜灵韵 {score:,}）\n"
+        f"获得 {new_name}（{slot}｜{rarity} 阶｜灵韵 {_format_game_number(score)}）\n"
         f"三维 攻 {atk:.3f} / 防 {defense:.3f} / 血 {hp:.3f}｜暴 {bao:.3f}\n"
         f"词缀【{affix_name}】｜总系数 ×{xishu:.2f}｜{window_note}\n"
         f"{bonus_note}{furnace_note}"
-        f"熟练度 +2（现 {st['proficiency']}/100）｜炼器经验 +{gain:,}\n"
+        f"熟练度 +2（现 {st['proficiency']}/100）｜炼器经验 +{_format_game_number(gain)}\n"
         f"发 #赋名 {new_name}*新名 可登记神兵榜；#我的锻炉 看全部产出。", delta)
 
 
@@ -657,7 +661,7 @@ def name_it(doc: Any, inv: Mapping[str, int], arg: str, world: dict[str, Any],
         {"uid": doc.uid, "name": new, "old": old, "Time": float(now), "event": "赋名"})
     world["rumors"] = world["rumors"][-30:]
     world["board_cd"] = 0.0                 # 赋名后强制下次重建
-    return _ok(f"【{new}】已刻入诸天神兵谱（灵韵 {int(a.get('score') or 0):,}）。\n"
+    return _ok(f"【{new}】已刻入诸天神兵谱（灵韵 {_format_game_number(int(a.get('score') or 0))}）。\n"
                "发 #神兵榜 看全服排行。", {old: -1, new: 1})
 
 
@@ -704,7 +708,7 @@ def board(world: dict[str, Any], players: Sequence[Mapping[str, Any]], now: floa
         return "【神兵榜】此刻诸天尚无留名神兵。\n先 #开炉 铸器，再 #赋名 刻谱。"
     lines = [f"【神兵榜 · Top{len(rows)}】", "No. 兵器名｜类别｜缔造者｜持兵者｜灵韵值"]
     for i, r in enumerate(rows, 1):
-        lines.append(f"{i:>2}. {r['name']}｜{r['type']}｜{r['author']}｜{r['owner']}｜{r['score']:,}")
+        lines.append(f"{i:>2}. {r['name']}｜{r['type']}｜{r['author']}｜{r['owner']}｜{_format_game_number(r['score'])}")
     lines.append("（纯展示、无奖励；榜单 30 分钟自动重建）")
     return "\n".join(lines)
 

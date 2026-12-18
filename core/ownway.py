@@ -31,6 +31,10 @@ createEmperorSutra L1865）、`apps/User/zhengdaotixi.js jidao`（L1200/规则 L
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Mapping, MutableMapping
@@ -419,7 +423,7 @@ def create(doc: PlayerDoc, typ: str, name: str, now: float | None = None,
         doc.ext["gongfa"] = learned
     return True, (f"≡≡≡ 大道初开 ≡≡≡\n"
                   f"你以【{typ}】为基，开创自身之道——「{name}」！\n"
-                  f"段位 0（道基虚道）｜消耗潜力 200、修为血气各 {CREATE_COST:,}。\n"
+                  f"段位 0（道基虚道）｜消耗潜力 200、修为血气各 {_format_game_number(CREATE_COST)}。\n"
                   f"#修炼自身之道*次数 累积段位，段满 #突破自身之道 入下一境。")
 
 
@@ -518,7 +522,7 @@ def breakthrough(doc: PlayerDoc, now: float | None = None) -> tuple[bool, str]:
                       "祭道·祭尽诸我！可 #祭道。")
     return True, (f"【突破自身之道】第 {seg} → {nxt_seg} 段，"
                   f"踏入「{nxt_name}」（乘数 ×{nxt_mult}）｜"
-                  f"消耗潜力 {50 * nxt_mult}、修为血气各 {cost:,}。")
+                  f"消耗潜力 {50 * nxt_mult}、修为血气各 {_format_game_number(cost)}。")
 
 
 # ---------------------------------------------------------------- 创造帝经
@@ -538,7 +542,7 @@ def emperor_sutra(doc: PlayerDoc, name: str, now: float | None = None,
     if name in set((getattr(doc, "ext", {}) or {}).get("gongfa") or []):
         return False, f"你已掌握【{name}】，无需再创。", {}
     if _pay_exp_xq(doc, SUTRA_COST):
-        return False, f"著经需修为 {SUTRA_COST:,}（原 10 亿 ÷1000）。", {}
+        return False, f"著经需修为 {_format_game_number(SUTRA_COST)}（原 10 亿 ÷1000）。", {}
     st["sutra"] = name
     st["sutra_created_at"] = int(now * 1000)
     save(doc, st)
@@ -549,7 +553,7 @@ def emperor_sutra(doc: PlayerDoc, name: str, now: float | None = None,
         if isinstance(ext, dict):
             ext["gongfa"] = learned
     return True, (f"【创造帝经】以己道为骨、万古为墨——《{name}》成！\n"
-                  f"已录入你的功法谱（帝经 · 修炼加成 5）｜消耗修为 {SUTRA_COST:,}。"), {}
+                  f"已录入你的功法谱（帝经 · 修炼加成 5）｜消耗修为 {_format_game_number(SUTRA_COST)}。"), {}
 
 
 def emperor_sutra_definition(doc: PlayerDoc, now: float | None = None) -> dict[str, Any] | None:

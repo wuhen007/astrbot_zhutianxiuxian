@@ -10,12 +10,15 @@ from __future__ import annotations
 import base64
 import time
 import uuid
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from astrbot.api import logger
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from .number_format import format_large_number
 
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
 ASSET_DIR = Path(__file__).parent.parent / "assets"
@@ -27,6 +30,16 @@ _pw = None
 _browser = None
 
 
+def _format_large_template_value(value: Any) -> Any:
+    """Keep large numeric values compact in every rendered player panel."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return value
+    try:
+        return format_large_number(value) if abs(value) >= 10**8 else value
+    except (ArithmeticError, TypeError, ValueError):
+        return value
+
+
 def _jinja() -> Environment:
     global _env
     if _env is None:
@@ -35,6 +48,7 @@ def _jinja() -> Environment:
             autoescape=select_autoescape(["html"]),
             trim_blocks=True,
             lstrip_blocks=True,
+            finalize=_format_large_template_value,
         )
     return _env
 

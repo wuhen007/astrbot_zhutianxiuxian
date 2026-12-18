@@ -238,6 +238,65 @@ def _revival_drop(rng: Any) -> dict[str, Any]:
             "tier_jyh_consumed": False}
 
 
+def settle_suiyun_gift(doc: Any, token: str, won: bool, rng: Any,
+                       item_lookup=None) -> tuple[dict[str, int], str]:
+    """结算「岁月的馈赠」已激活的十次隐藏奇遇，按探索收据防止重复发放。"""
+    ext = getattr(doc, "ext", {})
+    if not isinstance(ext, dict):
+        return {}, ""
+    receipts = ext.get("岁月馈赠记录")
+    receipts = receipts if isinstance(receipts, list) else []
+    token = str(token or "")
+    if token and any(isinstance(row, Mapping) and str(row.get("token") or "") == token
+                     for row in receipts):
+        return {}, ""
+    legacy = ext.get("legacy_source")
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    try:
+        remaining = max(0, int(ext.get("岁月馈赠次数", ext.get(
+            "suiyun_gift_charges", legacy.get("岁月馈赠次数", 0))) or 0))
+    except (TypeError, ValueError, OverflowError):
+        remaining = 0
+    if remaining <= 0:
+        return {}, ""
+
+    item_name = ""
+    quantity = 0
+    gift_definition = (item_lookup("岁月的馈赠") if item_lookup else None) or {}
+    try:
+        hidden_chance = min(1.0, max(0.0, float(
+            (gift_definition or {}).get("hiddenChance", 0.5) or 0)))
+    except (TypeError, ValueError, OverflowError):
+        hidden_chance = 0.5
+    if won and rng.random() < hidden_chance:
+        pool = ("旧神印章", "仙王残魂", "轮回印", "如梦道痕",
+                "长相奇怪的小石头", "超越宝盒")
+        from . import memory, shengxu, suiyun
+        item_name = str(rng.choice(pool))
+        definition = (item_lookup(item_name) if item_lookup else None) or {"name": item_name}
+        quantity = max(1, int(suiyun.loot_mult(doc))) * max(
+            1, int(memory.effects(doc).get("item_mult", 1) or 1))
+        if shengxu._permanently_nontradeable(definition):
+            quantity = 1
+        else:
+            quantity += max(0, int(memory.effects(doc).get("loot_bonus", 0) or 0))
+    receipts.append({"token": token, "reward": ({"name": item_name, "amount": quantity}
+                                                if item_name else None),
+                     "remaining": remaining - 1})
+    ext["岁月馈赠记录"] = receipts[-512:]
+    ext["岁月馈赠次数"] = remaining - 1
+    if "suiyun_gift_charges" in ext:
+        ext["suiyun_gift_charges"] = remaining - 1
+    if isinstance(legacy, Mapping) and "岁月馈赠次数" in legacy:
+        legacy_copy = dict(legacy)
+        legacy_copy["岁月馈赠次数"] = remaining - 1
+        ext["legacy_source"] = legacy_copy
+    if not item_name:
+        return {}, ""
+    return {item_name: quantity}, (f"【岁月的馈赠·隐藏机缘】获得{item_name}×{quantity}，"
+                                   f"隐藏药效剩余 {remaining - 1} 次。")
+
+
 def _consume_dungeon_jyh(doc: Any) -> bool:
     ext = getattr(doc, "ext", {}) if doc is not None else None
     if not isinstance(ext, dict):
@@ -664,6 +723,9 @@ def explore(
     loot_rates: tuple[float, float, float] | None = None,
     loot_bonus: int = 0,
     item_multiplier: Callable[[str], int] | None = None,
+    owner_doc: Any = None,
+    item_lookup=None,
+    gift_token: str = "",
 ) -> tuple[Session, Unit, str, bool]:
     """寻宝一次。返回 (更新后的会话, 战斗后的我, 文本, 是否被打出局)。
 
@@ -695,6 +757,15 @@ def explore(
         mult, rar = LOOT_GRADES[g]
         return g, mult, rar + int(loot_bonus or 0)
 
+    def settle_gift(won: bool) -> str:
+        if owner_doc is None:
+            return ""
+        token = gift_token or f"secret:{getattr(owner_doc, 'uid', '')}:{session.place}:{session.floor}"
+        rewards, note = settle_suiyun_gift(owner_doc, token, won, rng, item_lookup)
+        for reward_name, amount in rewards.items():
+            session.items[reward_name] = session.items.get(reward_name, 0) + int(amount or 0)
+        return note
+
     if boss_floor:
         monster = make_monster(
             session.place, session.floor - 1, base, rng,
@@ -718,18 +789,22 @@ def explore(
                     multiplier = add_item(str(drop["name"]))
                     drops.append(f"{drop['name']}×{multiplier}" if multiplier > 1 else drop["name"])
             got = f"，掉落「{'」「'.join(drops)}」" if drops else ""
-            session.log.append(f"第{session.floor}层：击败守关Boss·{monster.name}{tail}，得 {stones} 灵石{got}")
-            return session, me, tail, False
+            gift_note = settle_gift(True)
+            session.log.append(f"第{session.floor}层：击败守关Boss·{monster.name}{tail}，得 {stones} 灵石{got}"
+                               + (f"；{gift_note}" if gift_note else ""))
+            return session, me, "\n".join(part for part in (tail, gift_note) if part), False
         saved = protect(session.place, session.floor, monster.name) if protect else None
         if saved:
             name, msg = saved
             me.hp = base[2]
             session.log.append(f"第{session.floor}层：不敌守关Boss·{monster.name}，护道人「{name}」出手相护")
-            return session, me, msg, False
+            gift_note = settle_gift(False)
+            return session, me, "\n".join(part for part in (msg, gift_note) if part), False
         lost = session.stones // 3
         session.stones -= lost
         session.log.append(f"第{session.floor}层：守关Boss·{monster.name}太强{tail}，败退，散失 {lost} 灵石")
-        return session, me, tail, True
+        gift_note = settle_gift(False)
+        return session, me, "\n".join(part for part in (tail, gift_note) if part), True
 
     if kind in ("monster", "elite"):
         monster = make_monster(
@@ -753,26 +828,31 @@ def explore(
             if drop:
                 multiplier = add_item(str(drop["name"]))
                 got = f"，掉落「{drop['name']}" + (f"×{multiplier}" if multiplier > 1 else "") + "」"
-            session.log.append(f"第{session.floor}层：击败{monster.name}{tail}，得 {stones} 灵石{got}")
-            return session, me, tail, False
+            gift_note = settle_gift(True)
+            session.log.append(f"第{session.floor}层：击败{monster.name}{tail}，得 {stones} 灵石{got}"
+                               + (f"；{gift_note}" if gift_note else ""))
+            return session, me, "\n".join(part for part in (tail, gift_note) if part), False
         saved = protect(session.place, session.floor, monster.name) if protect else None
         if saved:
             name, msg = saved
             me.hp = base[2]
             session.log.append(f"第{session.floor}层：不敌{monster.name}，护道人「{name}」出手相护")
-            return session, me, msg, False
+            gift_note = settle_gift(False)
+            return session, me, "\n".join(part for part in (msg, gift_note) if part), False
         # 战败：损失全部带入收益的一半灵石（物品保留），被传送出秘境
         lost = session.stones // 2
         session.stones -= lost
         session.log.append(f"第{session.floor}层：不敌{monster.name}{tail}，血战脱身，散失 {lost} 灵石")
-        return session, me, tail, True
+        gift_note = settle_gift(False)
+        return session, me, "\n".join(part for part in (tail, gift_note) if part), True
 
     if kind == "chest":
         g, gmult, _rar = grade()
         stones = int((500 + 300 * session.floor) * depth * pf * stone_scale * gmult)
         session.stones += max(1, int(stones * (1.0 + float(treasure_bonus or 0))))
         session.log.append(f"第{session.floor}层：发现古旧宝箱，开出 {stones} 灵石")
-        return session, me, "古旧宝箱中灵光一闪。", False
+        gift_note = settle_gift(False)
+        return session, me, "\n".join(part for part in ("古旧宝箱中灵光一闪。", gift_note) if part), False
 
     if kind == "herb":
         g, _gmult, rar = grade()
@@ -782,7 +862,9 @@ def explore(
             multiplier = add_item(str(drop["name"]))
             session.log.append(f"第{session.floor}层：采得灵物「{drop['name']}" +
                                (f"×{multiplier}" if multiplier > 1 else "") + "」")
-            return session, me, "灵气扑面，有所收获。", False
+            gift_note = settle_gift(False)
+            return session, me, "\n".join(part for part in ("灵气扑面，有所收获。", gift_note) if part), False
 
     session.log.append(f"第{session.floor}层：静观云海，心神澄明（无事发生）")
-    return session, me, "此地灵气平和，并无异动。", False
+    gift_note = settle_gift(False)
+    return session, me, "\n".join(part for part in ("此地灵气平和，并无异动。", gift_note) if part), False

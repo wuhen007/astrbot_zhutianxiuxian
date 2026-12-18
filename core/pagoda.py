@@ -14,6 +14,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from typing import Any
 
 from .adventure import TOWER_MAX, tower_boss, tower_reward
@@ -65,6 +69,6 @@ def status_text(kind: str, stage: int) -> str:
     hp, atk, defense = boss_spec(kind, stage)
     return (
         f"【{title}】第 {stage} {unit}\n"
-        f"下一战·{foe}：气血 {hp:,} 攻击 {atk:,} 防御 {defense:,}\n"
-        f"通关可得 {reward_of(kind, stage):,} {currency}，失败扣除 {penalty_of(kind, stage):,} {currency}"
+        f"下一战·{foe}：气血 {_format_game_number(hp)} 攻击 {_format_game_number(atk)} 防御 {_format_game_number(defense)}\n"
+        f"通关可得 {_format_game_number(reward_of(kind, stage))} {currency}，失败扣除 {_format_game_number(penalty_of(kind, stage))} {currency}"
     )

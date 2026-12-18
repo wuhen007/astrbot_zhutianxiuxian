@@ -11,6 +11,10 @@ doc.ext["sword"]，用惰性 tick 替代原版 30s cron，db 仍 v17。
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from typing import Any
 
@@ -205,7 +209,7 @@ def status_text(doc: Any, s: dict, ts: float) -> str:
     act = f"{a['title']}（余 {max(0, int((a['end_at'] - ts) // 60))} 分）" if a else "空闲"
     return "\n".join([
         f"---- 剑与魔法 · {s['profession'] or '未就职'} Lv{s['level']} ----",
-        f"位置 {s['place']}｜铜币 {int(s['coins']):,}｜HP {int(s['hp'])}/{_hp_cap(s)}｜MP {int(s['mp'])}/{_mp_cap(s)}"
+        f"位置 {s['place']}｜铜币 {_format_game_number(int(s['coins']))}｜HP {int(s['hp'])}/{_hp_cap(s)}｜MP {int(s['mp'])}/{_mp_cap(s)}"
         + ("｜重伤" if s["wounded"] else ""),
         f"经验 {int(s['exp'])}/{s['level'] * 35}｜熟练度 " +
         " ".join(f"{k}{v}" for k, v in s["skills"].items()),
@@ -434,7 +438,7 @@ def abandon(doc: Any, s: dict, confirmed: bool) -> tuple[str, bool, list]:
     snap = s.get("snapshot") or {}
     _restore(doc, s)
     return (f"【剑与魔法·放弃】已放弃剑与魔法，主线恢复至第 {int(snap.get('realm_index', 0)) + 1} 境 / "
-            f"灵石 {int(snap.get('stones', 0)):,}。本篇记录已清除。"), True, []
+            f"灵石 {_format_game_number(int(snap.get('stones', 0)))}。本篇记录已清除。"), True, []
 
 
 def ascend(doc: Any, s: dict, ts: float, confirmed: bool,
@@ -474,7 +478,7 @@ def ascend(doc: Any, s: dict, ts: float, confirmed: bool,
     _note(s, "飞升封存", ts)
     return (f"飞升成功：主线第 {int(doc.realm_index) + 1} 境"
             + ("（不降级，保留原有境界）" if before >= ASCEND_REALM else "（真界境后期，修为清零）")
-            + f"、灵石 +{int(s['coins']) * COIN_RATE:,}、附加命格 +{added}、命格槽 {doc.ext['mingge_slots']}、"
+            + f"、灵石 +{_format_game_number(int(s['coins']) * COIN_RATE)}、附加命格 +{added}、命格槽 {doc.ext['mingge_slots']}、"
               f"信物「{gift}」入纳戒。本篇封存只读。"), True, [("items", {gift: 1})] if gift else []
 
 
@@ -562,12 +566,12 @@ def dispatch(doc: Any, rest: str, ts: float, rng: random.Random,
             qty = max(1, min(99, qty))
             cost = price * qty
             if s["coins"] < cost:
-                return prefix + f"铜币不足：需 {cost:,}。", True, []
+                return prefix + f"铜币不足：需 {_format_game_number(cost)}。", True, []
             if load(s) + qty > BAG_CAP:
                 return prefix + f"背包不足（{load(s)}/{BAG_CAP}），先执行子命令「存入」腾位。", True, []
             s["coins"] -= cost
             _add(s["bag"], target, qty)
-            return prefix + f"购买「{target}」×{qty}，花费 {cost:,} 铜币。", True, []
+            return prefix + f"购买「{target}」×{qty}，花费 {_format_game_number(cost)} 铜币。", True, []
         src, dst = (s["bag"], s["storage"]) if verb == "存入" else (s["storage"], s["bag"])
         if verb != "存入" and verb == "取出" and load(s) + qty > BAG_CAP:
             return prefix + f"背包不足（{load(s)}/{BAG_CAP}）。", True, []

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
+
+format_large_number = _format_game_number
 import math
 import random
 import time
@@ -128,7 +134,7 @@ def end_cultivate_with_treasures(
         extra = max(0, int(base_gain * 0.15))
         result.exp += extra
         delta["魔界秘宝"] = -1
-        msg += f"\n消耗【魔界秘宝】，额外修为 +{extra:,}。"
+        msg += f"\n消耗【魔界秘宝】，额外修为 +{_format_game_number(extra)}。"
     linggen = doc.ext.get("linggen") if isinstance(doc.ext.get("linggen"), dict) else {}
     if (int(inv.get("神界秘宝", 0) or 0) > 0 and modao < 1
             and (str(linggen.get("type") or "") == "转生"
@@ -136,7 +142,7 @@ def end_cultivate_with_treasures(
         extra = max(0, int(base_gain * 0.10))
         result.ext["xueqi"] = int(result.ext.get("xueqi", 0) or 0) + extra
         delta["神界秘宝"] = -1
-        msg += f"\n消耗【神界秘宝】，额外血气 +{extra:,}。"
+        msg += f"\n消耗【神界秘宝】，额外血气 +{_format_game_number(extra)}。"
     return ok, msg, result, delta
 
 
@@ -194,13 +200,13 @@ def _end_cultivate(
     if transformed:
         awarded = int(gained * max(0.0, float(lian.get("ratio", 1.0))))
         d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + awarded
-        buff_notes.append(f"炼神之力发动，本次修炼化为血气 +{awarded:,}")
+        buff_notes.append(f"炼神之力发动，本次修炼化为血气 +{_format_game_number(awarded)}")
     else:
         d.exp += gained
     imperial_blood = int(gained * 0.35) if decree_active else 0
     if imperial_blood:
         d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + imperial_blood
-        buff_notes.append(f"人皇敕令额外淬炼血气 +{imperial_blood:,}")
+        buff_notes.append(f"人皇敕令额外淬炼血气 +{_format_game_number(imperial_blood)}")
     if int(float(big.get("times", 0) or 0)) > 0:
         left = int(float(big["times"])) - 1
         if left > 0:
@@ -325,8 +331,8 @@ def end_work(
     d.stones += gained
     tail = "（已到计划时长，按计划结算）" if planned and credited >= int(planned) else ""
     return True, (
-        f"降妖归来（{int(elapsed)} 分钟，计 {floored} 分钟）：灵石 +{gained:,}{tail}。\n"
-        f"当前家底：{d.stones:,} 灵石"
+        f"降妖归来（{int(elapsed)} 分钟，计 {floored} 分钟）：灵石 +{_format_game_number(gained)}{tail}。\n"
+        f"当前家底：{_format_game_number(d.stones)} 灵石"
     ), d
 
 
@@ -519,7 +525,7 @@ def body_breakthrough(
         return False, f"仙道潜力不足：本次破体需 {potential_cost} 点（当前 {potential}）。", 0
     cost = int(round(float(row.get("exp", 0) or 0) * talent_cost) * cost_scale * factor + 0.999)
     if xueqi < cost:
-        return False, f"突破【{nxt['level']}】需血气 {cost:,}（当前 {int(xueqi):,}）。", 0
+        return False, f"突破【{nxt['level']}】需血气 {_format_game_number(cost)}（当前 {_format_game_number(int(xueqi))}）。", 0
     prob = max(0.01, 1 - (idx + 1) / 60) + max(-0.9, float(success_bonus or 0)) + talent_rate + float(rate_bonus)
     if luck:
         prob += (1 - prob) * 0.5
@@ -528,14 +534,14 @@ def body_breakthrough(
         doc.physique_index = idx + 1
         doc.ext["potential"] = max(0, potential - potential_cost)
         return True, (f"炼体突破成功，肉身升华！\n"
-                      f"【{row['level']}】→【{nxt['level']}】｜血气 -{cost:,}｜潜力 -{potential_cost}"), cost
+                      f"【{row['level']}】→【{nxt['level']}】｜血气 -{_format_game_number(cost)}｜潜力 -{potential_cost}"), cost
     roll = rng.random()
     if one_key:
         loss_rate = (0.4, 0.2, 0.1, 0.05, 0.0)[min(4, int(roll * 5))]
     else:
         loss_rate = 0.4 if roll > 0.9 else 0.2 if roll > 0.8 else 0.1 if roll > 0.7 else 0.0
     lost = int(cost * loss_rate)
-    return False, ("炼体突破失败！" + (f"气血逆冲，损失 {lost:,} 血气。" if lost else "")), lost
+    return False, ("炼体突破失败！" + (f"气血逆冲，损失 {_format_game_number(lost)} 血气。" if lost else "")), lost
 
 
 def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
@@ -547,11 +553,11 @@ def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
     lines = [
         "--- 炼体 ---",
         f"境界：{row['level']}（第 {int(doc.physique_index) + 1} 重）",
-        f"肉身：攻 {int(row.get('基础攻击', 0)):,}｜防 {int(row.get('基础防御', 0)):,}"
-        f"｜血 {int(row.get('基础血量', 0)):,}｜暴 {float(row.get('基础暴击', 0)):.0%}",
+        f"肉身：攻 {_format_game_number(int(row.get('基础攻击', 0)))}｜防 {_format_game_number(int(row.get('基础防御', 0)))}"
+        f"｜血 {_format_game_number(int(row.get('基础血量', 0)))}｜暴 {float(row.get('基础暴击', 0)):.0%}",
     ]
     if nxt:
-        lines.append(f"下境：{nxt['level']}｜突破耗血气 {cost:,}"
+        lines.append(f"下境：{nxt['level']}｜突破耗血气 {_format_game_number(cost)}"
                      f"｜潜力 {player_breakthrough_potential_cost(doc, int(doc.physique_index) + 1)}"
                      f"｜成功率 ≥{max(1, int((1 - (int(doc.physique_index) + 1) / 60
                                                    + physique_breakthrough_bonus(doc)[1]) * 100))}%")
@@ -565,6 +571,15 @@ def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
 
 ONE_KEY_MAX_ROUNDS = 64       # 防呆轮数；原版无硬上限，本移植以境界表长度为界
 TRIB_GATE_REALM = 40          # 无妄真劫境：一键到此为止，后续走 #渡劫 / #登仙
+BREAKTHROUGH_PILL_BONUS = 0.10  # 破境丹：每次实际突破尝试增加 10 个百分点
+
+
+def _level_name(table: list[dict], index: int) -> str:
+    if not table:
+        return "未知境界"
+    index = max(0, min(len(table) - 1, int(index)))
+    row = table[index]
+    return str(row.get("level") or "未知境界") if isinstance(row, dict) else "未知境界"
 
 
 def one_key_break(
@@ -580,6 +595,8 @@ def one_key_break(
     era_note: str = "",
     potential_bonus: float = 0.0,
     plane_level: int = 10,
+    breakthrough_pills: int = 0,
+    breakthrough_pills_used: list[int] | None = None,
 ) -> tuple[str, PlayerDoc, int]:
     """一键突破（原版 OneKeyLevelUp 直译）。
 
@@ -591,16 +608,23 @@ def one_key_break(
     d = doc.model_copy(deep=True)
     start = int(d.realm_index)
     win = fail = used = 0
+    local_pills_used = 0
     reason = "已达单次轮数上限"
     for _ in range(ONE_KEY_MAX_ROUNDS):
-        if int(d.realm_index) >= TRIB_GATE_REALM:
+        # 无妄真劫境需要先渡劫、登仙；登仙后的境界可继续使用一键突破。
+        if int(d.realm_index) == TRIB_GATE_REALM:
             reason = "已至无妄真劫境，须先 #渡劫"
             break
         if luck and used >= grass:
             reason = "幸运草用尽"
             break
+        pills_used = (int(breakthrough_pills_used[0]) if breakthrough_pills_used
+                      else local_pills_used)
+        pill_bonus = (BREAKTHROUGH_PILL_BONUS
+                      if pills_used < max(0, int(breakthrough_pills)) else 0.0)
         allowed, msg, nd = breakthrough(d, level_table, success_rate, fail_penalty, rng,
-                                        cost_factor=cost_factor, rate_bonus=rate_bonus,
+                                        cost_factor=cost_factor,
+                                        rate_bonus=rate_bonus + pill_bonus,
                                         luck=luck, potential_bonus=potential_bonus,
                                         plane_level=plane_level)
         if not allowed:
@@ -610,13 +634,20 @@ def one_key_break(
             win += 1
         else:
             fail += 1
+        if pill_bonus:
+            if breakthrough_pills_used is not None:
+                if not breakthrough_pills_used:
+                    breakthrough_pills_used.append(0)
+                breakthrough_pills_used[0] += 1
+            else:
+                local_pills_used += 1
         d = nd
         if luck:
             used += 1
     lines = ["--- 一键突破 ---"]
     if era_note:
         lines.append(era_note)
-    lines += [f"境界：第 {start + 1} 境 → 第 {int(d.realm_index) + 1} 境",
+    lines += [f"境界：【{_level_name(level_table, start)}】→【{_level_name(level_table, d.realm_index)}】",
               f"成功 {win} 次｜失败 {fail} 次"]
     if luck:
         lines.append(f"幸运草消耗 {used} 株")
@@ -636,6 +667,8 @@ def one_key_body(
     success_bonus: float = 0.0,
     era_note: str = "",
     plane_level: int = 10,
+    breakthrough_pills: int = 0,
+    breakthrough_pills_used: list[int] | None = None,
 ) -> tuple[str, PlayerDoc, int]:
     """一键破体（原版 OneKeyMaxUp 直译）。返回 (文案, 新档案, 幸运草消耗)。
 
@@ -644,6 +677,7 @@ def one_key_body(
     d = doc.model_copy(deep=True)
     start = int(d.physique_index)
     win = fail = used = 0
+    local_pills_used = 0
     reason = "已达单次轮数上限"
     factor = max(0.05, float(cost_factor))
     for _ in range(ONE_KEY_MAX_ROUNDS):
@@ -672,10 +706,21 @@ def one_key_body(
         if xueqi < need:
             reason = "血气不足"
             break
+        pills_used = (int(breakthrough_pills_used[0]) if breakthrough_pills_used
+                      else local_pills_used)
+        pill_bonus = (BREAKTHROUGH_PILL_BONUS
+                      if pills_used < max(0, int(breakthrough_pills)) else 0.0)
         good, _msg, cost = body_breakthrough(
             d, table, xueqi, rng, luck=luck, cost_scale=cost_scale,
             cost_factor=cost_factor, rate_bonus=rate_bonus,
-            success_bonus=success_bonus, one_key=True, plane_level=plane_level)
+            success_bonus=success_bonus + pill_bonus, one_key=True, plane_level=plane_level)
+        if pill_bonus and (good or _msg.startswith("炼体突破失败！")):
+            if breakthrough_pills_used is not None:
+                if not breakthrough_pills_used:
+                    breakthrough_pills_used.append(0)
+                breakthrough_pills_used[0] += 1
+            else:
+                local_pills_used += 1
         if cost:
             d.ext["xueqi"] = max(0.0, xueqi - cost)
         if int(d.physique_index) > idx:
@@ -687,7 +732,7 @@ def one_key_body(
     lines = ["--- 一键破体 ---"]
     if era_note:
         lines.append(era_note)
-    lines += [f"炼体：第 {start + 1} 重 → 第 {int(d.physique_index) + 1} 重",
+    lines += [f"炼体：【{_level_name(table, start)}】→【{_level_name(table, d.physique_index)}】",
               f"成功 {win} 次｜失败 {fail} 次"]
     if luck:
         lines.append(f"幸运草消耗 {used} 株")

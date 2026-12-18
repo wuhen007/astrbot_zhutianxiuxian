@@ -10,6 +10,10 @@
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -154,8 +158,8 @@ def _success_messages(*, cost: int, era_rate: float, era_name: str,
              if 0 < target <= min(len(flower.LEVELS), MAX_TRACK_LEVEL) else f"第 {target} 境")
     lines = [
         "证道成功！当前时代：" + era_name,
-        f"基础消耗：{MIJING17_BASE_COST:,}",
-        f"实际消耗：{cost:,} {modifier}".rstrip(),
+        f"基础消耗：{_format_game_number(MIJING17_BASE_COST)}",
+        f"实际消耗：{_format_game_number(cost)} {modifier}".rstrip(),
     ]
     if era_info:
         lines.append(era_info)
@@ -178,10 +182,10 @@ def attempt_mijing17(doc: Any, *, now: float, era_rate: float, era_name: str,
         lines = [
             "证道失败！资源不足",
             era_line,
-            f"基础需求: {MIJING17_BASE_COST:,}",
-            f"实际需求: {cost:,} {modifier}".rstrip(),
-            f"修为差: {missing_exp:,}",
-            f"血气差: {missing_blood:,}",
+            f"基础需求: {_format_game_number(MIJING17_BASE_COST)}",
+            f"实际需求: {_format_game_number(cost)} {modifier}".rstrip(),
+            f"修为差: {_format_game_number(missing_exp)}",
+            f"血气差: {_format_game_number(missing_blood)}",
         ]
         return {"kind": "insufficient", "messages": ["\n".join(lines)],
                 "cost": cost, "advance": False}

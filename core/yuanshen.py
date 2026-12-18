@@ -25,6 +25,10 @@ shortcut（与原版的差异，均已折算而非省略）：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 import time
@@ -340,6 +344,22 @@ def raise_heart_limit(doc: Any, amount: int) -> int:
     return gain
 
 
+def restore_heart(doc: Any, amount: int, now: float | None = None) -> tuple[int, int, int]:
+    """恢复心神，返回 (实际恢复量, 当前值, 上限)。"""
+    stamp = time.time() if now is None else float(now)
+    current, cap = heart_of(doc, stamp)
+    gain = min(max(0, int(amount)), max(0, cap - current))
+    st = ensure(doc)
+    heart = st["heart"]
+    if gain:
+        heart["cur"] = current + gain
+        if heart["cur"] >= cap:
+            heart["last"] = stamp
+        st["heart"] = heart
+        save(doc, st)
+    return gain, current + gain, cap
+
+
 # ---------------------------------------------------------------- 凝练
 
 def consolidate_cost(doc: Any) -> int:
@@ -366,7 +386,7 @@ def consolidate(doc: Any) -> tuple[bool, str]:
             return False, (f"凝练「{LEVEL_NAMES[int(lv) + 1]}」需主修权柄达 {need_tier} 重天"
                            f"（当前 {tier} 重天）。")
     if cur < cost:
-        return False, (f"凝练需元神 {cost:,}（当前 {cur:,}）。\n"
+        return False, (f"凝练需元神 {_format_game_number(cost)}（当前 {_format_game_number(cur)}）。\n"
                        f"元神来源：#服食天药（秘境/精神宇宙的天药）、#内景地修炼、"
                        f"以恢复类法门 #以X修炼元神。")
     st["cur"] = cur - cost
@@ -376,7 +396,7 @@ def consolidate(doc: Any) -> tuple[bool, str]:
     _ = heart_of(doc)      # 等级变化 → 心神上限同步
     return True, (f"紫府洞开，元神凝形！\n"
                   f"元神境界：「{LEVEL_NAMES[int(st['level'])]}」\n"
-                  f"消耗元神 {cost:,}，余 {st['cur']:,}/{st['max']:,}。\n"
+                  f"消耗元神 {_format_game_number(cost)}，余 {_format_game_number(st['cur'])}/{_format_game_number(st['max'])}。\n"
                   f"心神上限同步为 {heart_max(doc)}。")
 
 
@@ -433,7 +453,7 @@ def take_pills(doc: Any, inv: Mapping[str, int], item_index: Mapping[str, Mappin
             pass
     detail = "、".join(f"{k}×{v}" for k, v in used.items())
     return True, (f"服食天药：{detail}\n"
-                  f"元神 +{gain:,}，上限 +{gain:,}（现 {st['cur']:,}/{st['max']:,}）{wnote}。"), used
+                  f"元神 +{_format_game_number(gain)}，上限 +{_format_game_number(gain)}（现 {_format_game_number(st['cur'])}/{_format_game_number(st['max'])}）{wnote}。"), used
 
 
 # ---------------------------------------------------------------- 法门四类
@@ -489,7 +509,7 @@ def cultivate(doc: Any, skill: str, now: float | None = None) -> tuple[bool, str
     _mark_cd(doc, st, str(skill).strip(), now)
     real = int(st["cur"]) - before
     return True, (f"你运转「{skill}」，紫府中元神之光渐盛。\n"
-                  f"元神恢复 {real:,}（当前 {st['cur']:,}/{cap:,}）。")
+                  f"元神恢复 {_format_game_number(real)}（当前 {_format_game_number(st['cur'])}/{_format_game_number(cap)}）。")
 
 
 def refine(doc: Any, skill: str, now: float | None = None) -> tuple[bool, str]:
@@ -504,13 +524,13 @@ def refine(doc: Any, skill: str, now: float | None = None) -> tuple[bool, str]:
         return False, "元神上限为 0，请先 #凝练元神。"
     cost = int(math.ceil(cap * float(cfg["ratio"])))
     if int(st.get("cur", 0) or 0) < cost:
-        return False, f"【元神淬炼·元神不足】淬炼需消耗 {cost:,} 元神（当前 {int(st.get('cur', 0)):,}）。"
+        return False, f"【元神淬炼·元神不足】淬炼需消耗 {_format_game_number(cost)} 元神（当前 {_format_game_number(int(st.get('cur', 0)))}）。"
     boost = int(math.ceil(cap * float(cfg.get("boost") or 0)))
     st["cur"] = int(st["cur"]) - cost
     st["max"] = cap + boost
     _mark_cd(doc, st, str(skill).strip(), now)
     return True, (f"你以「{skill}」淬炼元神，元神之火在紫府中熊熊燃烧——\n"
-                  f"消耗元神：{cost:,}\n元神上限：+{boost:,}（现 {st['max']:,}）")
+                  f"消耗元神：{_format_game_number(cost)}\n元神上限：+{_format_game_number(boost)}（现 {_format_game_number(st['max'])}）")
 
 
 def burst(doc: Any, skill: str, now: float | None = None) -> tuple[bool, str]:
@@ -525,13 +545,13 @@ def burst(doc: Any, skill: str, now: float | None = None) -> tuple[bool, str]:
         return False, "元神上限为 0，请先 #凝练元神。"
     cost = int(math.ceil(cap * float(cfg.get("cost") or 0)))
     if int(st.get("cur", 0) or 0) < cost:
-        return False, f"爆发需消耗 {cost:,} 元神（当前 {int(st.get('cur', 0)):,}）。"
+        return False, f"爆发需消耗 {_format_game_number(cost)} 元神（当前 {_format_game_number(int(st.get('cur', 0)))}）。"
     st["cur"] = int(st["cur"]) - cost
     st["buff"] = {"skill": str(skill).strip(), "mult": float(cfg.get("dmg_boost") or 0),
                   "end": now + BURST_SECONDS}
     _mark_cd(doc, st, str(skill).strip(), now)
     return True, (f"【{skill}·元神爆发！】你燃烧元神，精神之火冲天而起——\n"
-                  f"消耗元神：{cost:,}｜伤害加成：+{float(cfg['dmg_boost']):.0%}｜持续 5 分钟\n"
+                  f"消耗元神：{_format_game_number(cost)}｜伤害加成：+{float(cfg['dmg_boost']):.0%}｜持续 5 分钟\n"
                   f"「一念花开，君临天下！」")
 
 
@@ -547,13 +567,13 @@ def guard(doc: Any, skill: str, now: float | None = None) -> tuple[bool, str]:
         return False, "元神上限为 0，请先 #凝练元神。"
     cost = int(math.ceil(cap * float(cfg.get("cost") or 0)))
     if int(st.get("cur", 0) or 0) < cost:
-        return False, f"护体需消耗 {cost:,} 元神（当前 {int(st.get('cur', 0)):,}）。"
+        return False, f"护体需消耗 {_format_game_number(cost)} 元神（当前 {_format_game_number(int(st.get('cur', 0)))}）。"
     st["cur"] = int(st["cur"]) - cost
     st["shield"] = {"skill": str(skill).strip(), "rate": float(cfg.get("block") or 0),
                     "end": now + SHIELD_SECONDS}
     _mark_cd(doc, st, str(skill).strip(), now)
     return True, (f"【{skill}·元神护体！】无形的精神护罩笼罩周身——\n"
-                  f"消耗元神：{cost:,}｜战斗减伤：-{float(cfg['block']) * 0.5:.0%}｜持续 30 分钟\n"
+                  f"消耗元神：{_format_game_number(cost)}｜战斗减伤：-{float(cfg['block']) * 0.5:.0%}｜持续 30 分钟\n"
                   f"「万法不侵，诸邪避退！」")
 
 
@@ -649,26 +669,29 @@ def _choice(number: int, layer: Mapping) -> dict | None:
 # ---------------------------------------------------------------- 神游：面板
 
 def panel(doc: Any, now: float | None = None) -> str:
-    """#精神宇宙：位面列表。"""
+    """#精神宇宙：以入场资源、境界门槛和代表收获展示位面目录。"""
     now = time.time() if now is None else float(now)
     cur, cap = heart_of(doc, now)
     lv = level_of(doc)
-    lines = ["═══ 精神宇宙·神识云游 ═══",
-             f"元神：「{level_name(doc)}」｜{cur_of(doc):,}/{max_of(doc):,}",
-             f"心神：{cur}/{cap}｜每次神游消耗 {heart_cost(doc, HEART_ENTRY)} 点（每 {HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点）",
-             "每层完成有限观想后，需以元神战胜守关残魂；主动 #归位 保留全部收获。",
-             "─────────────────────"]
+    lines = ["【🌌精神宇宙｜神识云游】",
+             f"元神　{level_name(doc)}｜{_format_game_number(cur_of(doc))} / {_format_game_number(max_of(doc))}",
+             f"心神　{cur} / {cap}｜入场消耗 {heart_cost(doc, HEART_ENTRY)} 点",
+             f"心神每 {HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点；主动 #归位 可保全全部收获。",
+             "",
+             "【可探索位面】"]
     for place in PLACES:
         req = int(place.get("require") or 0)
         ok = lv is not None and int(lv) >= req
         best = "、".join(place.get("best") or []) or "未知"
-        lines.append(f"{'✅' if ok else '🔒'}「{place['name']}」（{int(place.get('depth') or 0)} 层）")
-        lines.append(f"   要求：{LEVEL_NAMES[min(req, len(LEVEL_NAMES) - 1)]}"
-                     f"｜入场：{heart_cost(doc, HEART_ENTRY)} 心神 + {int(place.get('entry') or 0):,} 元神")
-        lines.append(f"   珍品：{best}")
-        lines.append(f"   {'#神游 ' + place['name'] if ok else '元神等级不足'}")
-        lines.append("─────────────────────")
-    return "\n".join(lines)
+        gate = LEVEL_NAMES[min(req, len(LEVEL_NAMES) - 1)]
+        entry = int(place.get("entry") or 0)
+        state = "可进入" if ok else "尚未解锁"
+        lines.append(f"{'🟢' if ok else '🔒'} {place['name']}｜{int(place.get('depth') or 0)} 层｜{state}")
+        lines.append(f"   门槛 {gate}｜入场 {heart_cost(doc, HEART_ENTRY)} 心神 + {_format_game_number(entry)} 元神")
+        lines.append(f"   代表收获：{best}")
+        lines.append(f"   {'可发送 #神游 ' + place['name'] if ok else '凝练元神后解锁'}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def status_text(doc: Any, now: float | None = None) -> str:
@@ -688,7 +711,7 @@ def status_text(doc: Any, now: float | None = None) -> str:
         f"本层精神节点：{int(state.get('actions') or 0)}/{limit}",
         f"本层悟痕：{int(state.get('insight') or 0)}",
         f"完成抉择：{int(state.get('guanxiang') or 0)} 次",
-        f"累计消耗元神：{int(state.get('consumed') or 0):,}",
+        f"累计消耗元神：{_format_game_number(int(state.get('consumed') or 0))}",
         f"临时收获：{len(state.get('findings') or [])} 件",
         f"强制归位保留率：{_retention(layer_no) * 100:.0f}%",
     ]
@@ -724,7 +747,7 @@ def enter(doc: Any, name: str, now: float | None = None) -> tuple[bool, str]:
         return False, "你的神识正在别处云游，先 #归位 再入其他位面。"
     entry = int(place.get("entry") or 0)
     if cur_of(doc) < entry:
-        return False, f"神识云游需要 {entry:,} 元神（当前 {cur_of(doc):,}）。"
+        return False, f"神识云游需要 {_format_game_number(entry)} 元神（当前 {_format_game_number(cur_of(doc))}）。"
     entry_cost = heart_cost(doc, HEART_ENTRY)
     ok, left, cap = consume_heart(doc, entry_cost, now)
     if not ok:
@@ -742,7 +765,7 @@ def enter(doc: Any, name: str, now: float | None = None) -> tuple[bool, str]:
     return True, (f"{doc.name or doc.uid}盘膝入定，一缕神识越过精神宇宙的边界。\n"
                   f"进入「{place['name']}」·第 1 层「{first.get('name', '')}」\n"
                   f"{place.get('desc') or ''}\n"
-                  f"入场消耗：{entry_cost} 心神、{entry:,} 元神（余 {cur_of(doc):,}）\n"
+                  f"入场消耗：{entry_cost} 心神、{_format_game_number(entry)} 元神（余 {_format_game_number(cur_of(doc))}）\n"
                   f"发送 #观想 寻找当前层的机缘")
 
 
@@ -765,7 +788,7 @@ def observe(doc: Any, now: float | None = None, rng: random.Random | None = None
         return False, f"本层 {limit} 处精神节点均已探明，守关意识已经显化。\n使用 #深入 发起元神战，或 #归位 保全收获。"
     choices = [_choice(n, layer) for n in (1, 2, 3)]
     if cur_of(doc) < int(choices[0]["cost"]):
-        return False, f"你至少需要 {int(choices[0]['cost']):,} 元神才能继续观想（当前 {cur_of(doc):,}）。\n可 #归位 结算已得收益。"
+        return False, f"你至少需要 {_format_game_number(int(choices[0]['cost']))} 元神才能继续观想（当前 {_format_game_number(cur_of(doc))}）。\n可 #归位 结算已得收益。"
     events = layer.get("events") or ["精神潮汐"]
     etype = str(rng.choice(list(events)))
     state["pending"] = {"type": etype, "layer": int(state.get("layer") or 1)}
@@ -775,9 +798,9 @@ def observe(doc: Any, now: float | None = None, rng: random.Random | None = None
     lines = [f"【{place['name']}·{state.get('layer_name')}】",
              EVENT_INTROS.get(etype, "前方精神潮汐翻涌，一场未知机缘正在成形。"), "",
              f"精神节点：{int(state.get('actions') or 0) + 1}/{limit}",
-             f"1. 镇守心神｜{int(choices[0]['cost']):,} 元神｜稳获道痕",
-             f"2. 搜寻机缘｜{int(choices[1]['cost']):,} 元神｜寻宝率 {chance:.0%}",
-             f"3. 参悟道痕｜{int(choices[2]['cost']):,} 元神｜可能触发特殊传承",
+             f"1. 镇守心神｜{_format_game_number(int(choices[0]['cost']))} 元神｜稳获道痕",
+             f"2. 搜寻机缘｜{_format_game_number(int(choices[1]['cost']))} 元神｜寻宝率 {chance:.0%}",
+             f"3. 参悟道痕｜{_format_game_number(int(choices[2]['cost']))} 元神｜可能触发特殊传承",
              "",
              "使用 #抉择 1 / #抉择 2 / #抉择 3"]
     return True, "\n".join(lines)
@@ -807,7 +830,7 @@ def choose(doc: Any, number: int, now: float | None = None,
     if not action:
         return False, "无效抉择（只有 1/2/3）。", {}
     if cur_of(doc) < int(action["cost"]):
-        return False, (f"此抉择需要 {int(action['cost']):,} 元神（当前 {cur_of(doc):,}）。\n"
+        return False, (f"此抉择需要 {_format_game_number(int(action['cost']))} 元神（当前 {_format_game_number(cur_of(doc))}）。\n"
                        f"可改选其他抉择，或 #归位。"), {}
     etype = str(pending.get("type") or "精神潮汐")
     base = max(1, int(layer.get("cost") or 100000))
@@ -898,14 +921,14 @@ def choose(doc: Any, number: int, now: float | None = None,
              "treasure_empty": "你搜寻许久，只捕捉到几缕迅速消散的精神微光。",
              "treasure_hazard": "你触动了隐藏禁制，机缘化为泡影，神识也被撕裂一角。",
              "insight_recover": "你看破表象，从精神潮汐中炼出纯净念力，道痕接连浮现。",
-             "insight_expand": f"你触及元神蜕变之秘，归位后可令元神上限提升 {(finding or {}).get('amount', 0):,}。",
+             "insight_expand": f"你触及元神蜕变之秘，归位后可令元神上限提升 {_format_game_number((finding or {}).get('amount', 0))}。",
              "insight_trace": "完整传承虽未显现，你仍从残痕中连续悟出两道道痕。",
              "insight_backlash": "你强行追索大道源头，却被混乱意志反噬，神识剧烈震荡。",
              "insight_legacy": f"一道强者残魂从道痕中苏醒，你胜之，承接「{(finding or {}).get('name')}」。"}
     lines = [f"【{etype}·{action['label']}】", label.get(outcome, "这一缕精神异象缓缓消散。"),
-             f"消耗元神：{int(action['cost']):,}"]
+             f"消耗元神：{_format_game_number(int(action['cost']))}"]
     if delta:
-        lines.append(f"额外元神变化：{'+' if delta > 0 else ''}{delta:,}")
+        lines.append(f"额外元神变化：{'+' if delta > 0 else ''}{_format_game_number(delta)}")
     if legacy_log:
         lines += ["", "【特殊传承】"] + legacy_log
     limit = node_limit(doc)
@@ -1000,9 +1023,9 @@ def deep(doc: Any, now: float | None = None,
     res = guardian_battle(doc, place, layer, rng=rng)
     lines = [f"【{place['name']}·守关元神战】",
              f"{res['name']}挡住了通往下一层的精神通道。"] + res["log"] + \
-            [f"元神损耗：{res['lost']:,}"]
+            [f"元神损耗：{_format_game_number(res['lost'])}"]
     if not res["won"]:
-        lines.append(f"{res['name']}仍余 {res['guardian_hp']:,} 点魂力，你的投影被震出精神宇宙。")
+        lines.append(f"{res['name']}仍余 {_format_game_number(res['guardian_hp'])} 点魂力，你的投影被震出精神宇宙。")
         _ok, tail, items = settle(doc, forced=True, now=now, rng=rng)
         return True, "\n".join(lines + ["", tail]), items
     lines.append(f"{res['name']}消散，精神壁垒随之洞开。")
@@ -1060,7 +1083,7 @@ def _merge_findings(doc: Any, findings: Sequence[Mapping]) -> tuple[list[str], d
         elif kind == "max":
             amount = max(0, int(f.get("amount") or 0))
             gained_max += amount
-            lines.append(f"元神上限 +{amount:,}")
+            lines.append(f"元神上限 +{_format_game_number(amount)}")
         else:
             items[name] = items.get(name, 0) + 1
             lines.append(f"{name} ×1")
@@ -1095,7 +1118,7 @@ def settle(doc: Any, forced: bool = False, now: float | None = None,
              f"【{state.get('place_name')}·神游结算】",
              f"最深到达：第 {int(state.get('max_layer') or 1)} 层",
              f"完成抉择：{int(state.get('guanxiang') or 0)} 次",
-             f"累计消耗：{int(state.get('consumed') or 0):,} 元神",
+             f"累计消耗：{_format_game_number(int(state.get('consumed') or 0))} 元神",
              f"战利品保留：{rate * 100:.0f}%"]
     if reward_lines:
         lines.append("归位所得：")
@@ -1160,7 +1183,7 @@ def inner_cultivate(doc: Any, times: int = 1, now: float | None = None,
     notes: list[str] = []
     for i in range(times):
         if cur_of(doc) < cost:
-            notes.append(f"【中止】第 {i + 1} 次：元神不足（需 {cost:,}，仅剩 {cur_of(doc):,}）")
+            notes.append(f"【中止】第 {i + 1} 次：元神不足（需 {_format_game_number(cost)}，仅剩 {_format_game_number(cur_of(doc))}）")
             break
         add_cur(doc, -cost)
         spend += cost
@@ -1171,22 +1194,24 @@ def inner_cultivate(doc: Any, times: int = 1, now: float | None = None,
             add_cur(doc, gain)
             got += gain
             if len(notes) < 6:
-                notes.append(f"第 {i + 1} 次：开启成功，修为/血气/元神 +{gain:,}")
+                notes.append(f"第 {i + 1} 次：开启成功，修为/血气/元神 +{_format_game_number(gain)}")
         else:
             fail += 1
             if len(notes) < 6:
-                notes.append(f"第 {i + 1} 次：玄关紧闭，损失元神 {cost:,}")
+                notes.append(f"第 {i + 1} 次：玄关紧闭，损失元神 {_format_game_number(cost)}")
     lines = [f"--- 内景地修炼 ×{win + fail} ---"]
     lines += notes
-    lines.append(f"成功 {win} 次｜失败 {fail} 次｜投入元神 {spend:,}｜"
-                 f"修为/血气/元神各 +{got:,}")
+    lines.append(f"成功 {win} 次｜失败 {fail} 次｜投入元神 {_format_game_number(spend)}｜"
+                 f"修为/血气/元神各 +{_format_game_number(got)}")
     if win:
         try:
             from . import zhengdao as _dz
             heal = round(0.1 * win, 3)
-            left = _dz.heal(doc, heal, "内景地修炼")
-            lines.append(f"【内景地洗道】道伤 -{heal:g}（现 {left:.1f}）")
+            before = float(_dz.state_of(doc, now).get("wounds", 0.0) or 0.0)
+            left = _dz.heal(doc, heal, "内景地修炼", now)
+            actual = round(max(0.0, before - left), 3)
+            lines.append(f"【内景地洗道】道伤 -{actual:g}（现 {left:.1f}）")
         except Exception:
             pass
-    lines.append(f"（单次消耗 {cost:,}｜成功率 {chance:.0%}｜#内景地修炼 可继续）")
+    lines.append(f"（单次消耗 {_format_game_number(cost)}｜成功率 {chance:.0%}｜#内景地修炼 可继续）")
     return True, "\n".join(lines)

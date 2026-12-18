@@ -31,6 +31,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import json
 import random
 import re
@@ -283,9 +287,9 @@ def create_boss(w: dict[str, Any], uid: str, name: str, avg_atk: int,
     }
     w["bosses"][str(bid)] = team
     w["enabled"] = True
-    note(w, f"{name or uid[:8]} 唤醒 {bid} 号若陀龙王（血条 {hp:,}）", ts)
+    note(w, f"{name or uid[:8]} 唤醒 {bid} 号若陀龙王（血条 {_format_game_number(hp)}）", ts)
     tail = "" if not existing else "（你已在别的团本，本团暂空，待他人加入）"
-    return True, (f"【团本·开团】若陀龙王 {bid} 号苏醒，共享血条 {hp:,}，已定下 5 件掉落{tail}。\n"
+    return True, (f"【团本·开团】若陀龙王 {bid} 号苏醒，共享血条 {_format_game_number(hp)}，已定下 5 件掉落{tail}。\n"
                   f"发 #加入讨伐若陀龙王{bid} 入团，#讨伐若陀龙王 出手，"
                   f"击杀后 #若陀龙王奖励 竞价分配。")
 
@@ -306,7 +310,7 @@ def create_four_rune_boss(w: dict[str, Any], uid: str, name: str, avg_atk: float
     w["bosses"][str(bid)] = team
     w["enabled"] = True
     note(w, f"{name or uid[:8]} 以龙腾虎跃四符唤醒 {bid} 号若陀龙王", ts)
-    return True, f"千年封印破开，若陀龙王 {bid} 号再现！共享血条 {hp:,}，开战即定五件掉落。"
+    return True, f"千年封印破开，若陀龙王 {bid} 号再现！共享血条 {_format_game_number(hp)}，开战即定五件掉落。"
 
 
 def close_all(w: dict[str, Any], ts: float) -> str:
@@ -440,14 +444,14 @@ def fight(w: dict[str, Any], doc: Any, stats: Any, cur_hp: int, hp_max: int,
     if win and ev < HEAL_CHANCE:
         heal = int(int(team["hp_max"]) * HEAL_RATIO)
         hp = min(int(team["hp_max"]), hp + heal)
-        extras.append(f"【元素风暴】龙王炼化地脉，回复 {heal:,}（不超过血条上限）。")
+        extras.append(f"【元素风暴】龙王炼化地脉，回复 {_format_game_number(heal)}（不超过血条上限）。")
     hp -= total
     if (not win) and ev > 1 - EXTRA_CHANCE:
         extra = int(max(0, hp) * EXTRA_RATIO)
         hp -= extra
         total += extra
         full_heal = True
-        extras.append(f"【小梦庇护】额外造成 {extra:,} 伤害，气血回满。")
+        extras.append(f"【小梦庇护】额外造成 {_format_game_number(extra)} 伤害，气血回满。")
     hp = max(0, hp)
     team["hp"] = hp
 
@@ -468,8 +472,8 @@ def fight(w: dict[str, Any], doc: Any, stats: Any, cur_hp: int, hp_max: int,
     lines = [
         f"---- {bid} 号{BOSS_NAME} · 讨伐 ----",
         f"幻影之战：{'胜' if win else '负'}（{res.winner if res.winner is not None else '平'}）",
-        f"折算伤害 {total:,}（固定 {fixed:,} + 浮动 {total - fixed:,}）",
-        f"共享血条 {hp:,} / {int(team['hp_max']):,}",
+        f"折算伤害 {_format_game_number(total)}（固定 {_format_game_number(fixed)} + 浮动 {_format_game_number(total - fixed)}）",
+        f"共享血条 {_format_game_number(hp)} / {_format_game_number(int(team['hp_max']))}",
     ]
     lines += extras
     if hp <= 0:
@@ -482,7 +486,7 @@ def fight(w: dict[str, Any], doc: Any, stats: Any, cur_hp: int, hp_max: int,
         lines.append("掉落已解锁：#若陀龙王奖励 查看，#若陀龙王出价编号*价格 竞价，团长 #若陀龙王分配编号。")
         note(w, f"{bid} 号龙王被 {_name_of(team, str(doc.uid))} 终结", ts)
     else:
-        lines.append(f"你本场累计 {int(row[1]):,} 伤害（#龙王榜 查看占比）。")
+        lines.append(f"你本场累计 {_format_game_number(int(row[1]))} 伤害（#龙王榜 查看占比）。")
     return "\n".join(lines), ops
 
 
@@ -494,14 +498,14 @@ def loot_text(w: Mapping, doc: Any) -> str:
         return "你不在任何若陀龙王团本（含已归档）中。"
     bid, team = pair
     if team.get("alive"):
-        return (f"{bid} 号龙王尚有 {int(team.get('hp', 0)):,} 血，击杀后方可竞拍掉落。\n"
+        return (f"{bid} 号龙王尚有 {_format_game_number(int(team.get('hp', 0)))} 血，击杀后方可竞拍掉落。\n"
                 f"掉落已在开团时定下 5 件，#讨伐若陀龙王 继续出手。")
     lines = [f"---- {bid} 号若陀龙王 · 掉落竞拍（团长 {_name_of(team, (team.get('members') or [''])[0])}）----"]
     for lot in (team.get("loot") or []):
         if not isinstance(lot, dict):
             continue
-        state = f"【{lot.get('bidder_name') or '无人'} 出价 {int(lot.get('price', 0)):,}】" \
-            if lot.get("bidder") else f"起拍 {int(lot.get('price', 0)):,}（最低加价至 {min_bid(int(lot.get('price', 0))):,}）"
+        state = f"【{lot.get('bidder_name') or '无人'} 出价 {_format_game_number(int(lot.get('price', 0)))}】" \
+            if lot.get("bidder") else f"起拍 {_format_game_number(int(lot.get('price', 0)))}（最低加价至 {_format_game_number(min_bid(int(lot.get('price', 0))))}）"
         flag = "已分配" if int(lot.get("amount", 0) or 0) <= 0 else "待分配"
         lines.append(f"{lot.get('no')}. [{lot.get('cls')}] {lot.get('name')} ×1｜{state}｜{flag}"
                      f"｜出价 {int(lot.get('bids', 0) or 0)} 次")
@@ -539,18 +543,18 @@ def bid(w: dict[str, Any], doc: Any, arg: Any, ts: float) -> tuple[str, list[tup
     floor_price = min_bid(int(lot.get("price", 1) or 1))
     price = raw_price if raw_price > 1 else floor_price
     if price < floor_price:
-        return (f"出价 {price:,} 低于下限：当前 {int(lot.get('price', 0)):,}，"
-                f"每次加价不少于 30%（最低 {floor_price:,}）。"), []
+        return (f"出价 {_format_game_number(price)} 低于下限：当前 {_format_game_number(int(lot.get('price', 0)))}，"
+                f"每次加价不少于 30%（最低 {_format_game_number(floor_price)}）。"), []
     if int(getattr(doc, "stones", 0) or 0) < price:
-        return f"灵石不足：需 {price:,}，现有 {int(getattr(doc, 'stones', 0) or 0):,}。", []
+        return f"灵石不足：需 {_format_game_number(price)}，现有 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}。", []
     lot["price"] = int(price)
     lot["bidder"] = str(doc.uid)
     lot["bidder_name"] = str(getattr(doc, "name", "") or str(doc.uid)[:8])
     lot["bids"] = int(lot.get("bids", 0) or 0) + 1
-    note(w, f"{lot['bidder_name']} 为 {bid_id} 号第 {lot['no']} 件「{lot['name']}」出价 {price:,}", ts)
-    return (f"出价成功：第 {lot['no']} 件「{lot['name']}」现价 {price:,} 灵石"
+    note(w, f"{lot['bidder_name']} 为 {bid_id} 号第 {lot['no']} 件「{lot['name']}」出价 {_format_game_number(price)}", ts)
+    return (f"出价成功：第 {lot['no']} 件「{lot['name']}」现价 {_format_game_number(price)} 灵石"
             f"（{lot['bidder_name']}，第 {lot['bids']} 次出价）。\n"
-            f"下一位至少需出 {min_bid(price):,}；分配时中标者付款，全队平分。"), []
+            f"下一位至少需出 {_format_game_number(min_bid(price))}；分配时中标者付款，全队平分。"), []
 
 
 def assign(w: dict[str, Any], doc: Any, arg: Any, balances: Mapping[str, int],
@@ -586,7 +590,7 @@ def assign(w: dict[str, Any], doc: Any, arg: Any, balances: Mapping[str, int],
         have = int(getattr(doc, "stones", 0) or 0)
     if have < price:
         return (f"中标者 {lot.get('bidder_name') or _name_of(team, buyer)} 灵石不足"
-                f"（需 {price:,}，现有 {have:,}），本移植补的验资拦截（原版直接扣成负数）。"), []
+                f"（需 {_format_game_number(price)}，现有 {_format_game_number(have)}），本移植补的验资拦截（原版直接扣成负数）。"), []
     share = price // max(1, len(members))
     ops: list[tuple] = [
         ("stones", buyer, -price),
@@ -597,11 +601,11 @@ def assign(w: dict[str, Any], doc: Any, arg: Any, balances: Mapping[str, int],
             ops.append(("stones", uid, share))
     lot["amount"] = 0
     done = _finish_if_done(team)
-    note(w, f"{bid_id} 号第 {lot['no']} 件「{lot['name']}」以 {price:,} 归 "
-            f"{lot.get('bidder_name')}，{len(members)} 人各分 {share:,}", ts)
+    note(w, f"{bid_id} 号第 {lot['no']} 件「{lot['name']}」以 {_format_game_number(price)} 归 "
+            f"{lot.get('bidder_name')}，{len(members)} 人各分 {_format_game_number(share)}", ts)
     return (f"分配完成：第 {lot['no']} 件「{lot['name']}」归 {lot.get('bidder_name')}，"
-            f"付款 {price:,} 灵石。\n全队 {len(members)} 人各得 {share:,} 灵石"
-            f"（floor({price:,}/{len(members)})，余数不发）。\n"
+            f"付款 {_format_game_number(price)} 灵石。\n全队 {len(members)} 人各得 {_format_game_number(share)} 灵石"
+            f"（floor({_format_game_number(price)}/{len(members)})，余数不发）。\n"
             + ("5 件已分完，本团本归档；#龙王榜 仍可回看伤害占比。" if done
                else f"尚有 {unassigned(team)} 件待分配。")), ops
 
@@ -625,7 +629,7 @@ def rank_text(w: Mapping, doc: Any, limit: int = RANK_LIMIT) -> str:
     mine = next((x for x in rows if x[0] == str(doc.uid)), None)
     lines = [f"---- 若陀龙王 {bid} 号 · 龙王榜（前 {min(limit, len(rows))}）----"]
     for i, (_uid, name, dmg) in enumerate(rows[:limit], 1):
-        lines.append(f"第 {i} 名｜{name}｜总伤害 {dmg:,}｜占比 {dmg * 100 // total}%")
+        lines.append(f"第 {i} 名｜{name}｜总伤害 {_format_game_number(dmg)}｜占比 {dmg * 100 // total}%")
     if mine:
         pos = rows.index(mine) + 1
         lines.append(f"你排第 {pos} 名，伤害占比 {mine[2] * 100 // total}%。")
@@ -647,7 +651,7 @@ def list_text(w: Mapping) -> str:
         members = [str(x) for x in (team.get("members") or [])]
         hp = int(team.get("hp", 0) or 0)
         lines.append(
-            f"{key} 号｜{'存活' if team.get('alive') else '已斩'}｜血条 {hp:,}/{int(team.get('hp_max', 0)):,}"
+            f"{key} 号｜{'存活' if team.get('alive') else '已斩'}｜血条 {_format_game_number(hp)}/{_format_game_number(int(team.get('hp_max', 0)))}"
             f"｜{len(members)}/{MAX_MEMBERS} 人｜未分配 {unassigned(team)} 件")
         lines.append("　成员：" + ("、".join(
             _name_of(team, x) + ("（团长）" if i == 0 else "") for i, x in enumerate(members)) or "空"))
@@ -670,10 +674,10 @@ def status_text(w: Mapping, doc: Any, ts: float) -> str:
         f"---- 若陀龙王 {bid} 号状态 ----",
         "攻击：????????????",
         "防御：????????????",        # 原版面板攻防各 12 个 ? 打码
-        f"血量：{int(team.get('hp', 0)):,} / {int(team.get('hp_max', 0)):,}",
+        f"血量：{_format_game_number(int(team.get('hp', 0)))} / {_format_game_number(int(team.get('hp_max', 0)))}",
         f"成员：{len(members)}/{MAX_MEMBERS}（团长 {_name_of(team, members[0]) if members else '无'}）",
         f"掉落：{unassigned(team)} 件待分配｜{'存活' if team.get('alive') else '已斩'}",
-        f"战斗调息：{int(cd_left(doc, ts))} 秒｜你在本团累计 {mine:,} 伤害",
+        f"战斗调息：{int(cd_left(doc, ts))} 秒｜你在本团累计 {_format_game_number(mine)} 伤害",
         f"个人：出手 {s['battles']} 次 / 终结 {s['kills']} 次｜退团机会已用于 "
         f"{len(s.get('exit_ids') or [])} 支团本",
     ]

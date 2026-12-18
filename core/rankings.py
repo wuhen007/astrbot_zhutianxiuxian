@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Callable, Mapping, Sequence
 
 from . import xiangu
@@ -35,7 +39,7 @@ def _score(board: str, doc: PlayerDoc, level_table: list[dict],
             score = int(sum(float(legacy.get(key, 0) or 0) for key in fields))
         except (TypeError, ValueError):
             return None
-        return score, f"强化值 {score:,}"
+        return score, f"强化值 {_format_game_number(score)}"
     if board == "洗根榜":
         if "洗根次数" not in legacy:
             return None
@@ -58,15 +62,15 @@ def _score(board: str, doc: PlayerDoc, level_table: list[dict],
         prior = sum(int(row.get("exp", 0) or 0) for row in level_table
                     if int(row.get("level_id", 0) or 0) < level_id)
         score = prior + max(0, int(doc.exp))
-        return score, f"总修为 {score:,}"
+        return score, f"总修为 {_format_game_number(score)}"
     if board == "灵榜":
-        return int(doc.stones), f"灵石 {int(doc.stones):,}"
+        return int(doc.stones), f"灵石 {_format_game_number(int(doc.stones))}"
     if board == "魔道榜":
         score = int(float(motou_state(doc).get("modao", 0) or 0))
-        return score, f"魔道值 {score:,}"
+        return score, f"魔道值 {_format_game_number(score)}"
     if board == "神魄榜":
         score = int(float(ext.get("shenpo", legacy.get("神魄段数", 0)) or 0))
-        return score, f"神魄段数 {score:,}"
+        return score, f"神魄段数 {_format_game_number(score)}"
     if board == "完美世界榜":
         level = xiangu.xg_level_of(doc)
         if level < 2:
@@ -75,7 +79,7 @@ def _score(board: str, doc: PlayerDoc, level_table: list[dict],
             return None
         score = int((player_stats.atk + player_stats.defense + player_stats.hp)
                     * (player_stats.bao + 1))
-        return score, f"战力 {score:,}"
+        return score, f"战力 {_format_game_number(score)}"
 
     level_id = _level_id(doc)
     if board == "至尊榜" and level_id >= 42:
@@ -90,14 +94,14 @@ def _score(board: str, doc: PlayerDoc, level_table: list[dict],
             return None
         score = int((player_stats.atk + player_stats.defense + player_stats.hp)
                     * (player_stats.bao + 1))
-        return score, f"战力 {score:,}"
+        return score, f"战力 {_format_game_number(score)}"
     if player_stats is None:
         return None
     power = ((player_stats.atk + player_stats.defense * 0.8 + player_stats.hp * 0.6)
              if board == "至尊榜" else
              (player_stats.atk + player_stats.defense + player_stats.hp))
     score = int(power * (player_stats.bao + 1))
-    return score, f"战力 {score:,}"
+    return score, f"战力 {_format_game_number(score)}"
 
 
 def board_text(board: str, players: Sequence[PlayerDoc | Mapping], uid: str,

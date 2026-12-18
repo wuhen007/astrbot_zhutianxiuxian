@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -110,7 +114,7 @@ def wuxi_activate(doc: PlayerDoc, st: dict[str, Any], now: float,
         return False, "五色祭坛早已激活——遮天坐标在册（#穿梭 遮天位面）。"
     err = pay_exp_xq(doc, WUXI_COST)
     if err:
-        return False, f"【位面中继·条件不足】激活需修为与血气各 {WUXI_COST:,}。{err}"
+        return False, f"【位面中继·条件不足】激活需修为与血气各 {_format_game_number(WUXI_COST)}。{err}"
     known = st.setdefault("known", [])
     if WUXI_PLANE not in known:
         known.append(WUXI_PLANE)

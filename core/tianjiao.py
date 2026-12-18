@@ -21,6 +21,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -1074,7 +1078,7 @@ def maybe_offer(doc: Any, name: str, boss: dict[str, Any], now: float,
     bounty = 1 + int(rng.random() * 20)
     doc.ext["tianjiao_offer"] = {"name": name, "bounty": bounty,
                                  "until": now + OFFER_HOURS * 3600}
-    return True, (f"「{name}」重伤跪地，道音哀鸣：愿以 {bounty * OFFER_STONES:,} 灵石赎命！\n"
+    return True, (f"「{name}」重伤跪地，道音哀鸣：愿以 {_format_game_number(bounty * OFFER_STONES)} 灵石赎命！\n"
                   f"{OFFER_HOURS} 小时内：#接受求饶 收下赔礼 / "
                   f"#拒绝求饶（邪修可开执行窗口）")
 
@@ -1253,7 +1257,7 @@ def accept_offer_with_rewards(doc: PlayerDoc, name: str, now: float
     reward_text = "、".join(f"{item}×{qty}" for item, qty in items.items())
     parts = []
     if stones:
-        parts.append(f"灵石 {stones:,}")
+        parts.append(f"灵石 {_format_game_number(stones)}")
     if reward_text:
         parts.append(reward_text)
     detail = "、".join(parts) or "赔礼"
@@ -1370,7 +1374,7 @@ def refine_tianjiao(doc: PlayerDoc, evil: dict[str, Any], name: str,
     doc.ext.pop("tianjiao_exec", None)
     if details["self_destructed"]:
         return True, (f"【神魂自爆·天魔炼化反噬】{name}宁愿自毁真灵，也不肯让你得到其道果。"
-                      f"肉身受创 {details['body_damage']:,}，元神受创 {details['soul_damage']:,}，"
+                      f"肉身受创 {_format_game_number(details['body_damage'])}，元神受创 {_format_game_number(details['soul_damage'])}，"
                       f"道伤 +{details['dao_injury']}。"), details
 
     modao = float(evil.get("modao", doc.ext.get("modao", 0)) or 0)
@@ -1384,7 +1388,7 @@ def refine_tianjiao(doc: PlayerDoc, evil: dict[str, Any], name: str,
     details.update({"cultivation": cultivation, "vitality": vitality,
                     "modao": evil["modao"], "tuntian": absorb_msg if absorbed else "",
                     "evolved": evolved})
-    message = (f"【天魔炼化】炼得修为 +{cultivation:,}、血气 +{vitality:,}、"
+    message = (f"【天魔炼化】炼得修为 +{_format_game_number(cultivation)}、血气 +{_format_game_number(vitality)}、"
                f"魔道值 +80。")
     if absorbed:
         message += f"\n【吞天本源】{absorb_msg}{'，体质蜕变为【混沌体】！' if evolved else ''}"
@@ -1404,7 +1408,7 @@ def soul_search(doc: PlayerDoc, name: str, target: Mapping[str, Any], now: float
     doc.ext.pop("tianjiao_exec", None)
     if backlash["self_destructed"]:
         return True, (f"【搜魂反噬·神魂自爆】{name}宁死也不肯吐露秘密。"
-                      f"肉身受创 {backlash['body_damage']:,}，元神受创 {backlash['soul_damage']:,}，"
+                      f"肉身受创 {_format_game_number(backlash['body_damage'])}，元神受创 {_format_game_number(backlash['soul_damage'])}，"
                       f"道伤 +{backlash['dao_injury']}。"), {}, backlash
 
     techniques = target.get("学习的功法") or target.get("gongfa") or target.get("skills") or ()
@@ -1419,7 +1423,7 @@ def soul_search(doc: PlayerDoc, name: str, target: Mapping[str, Any], now: float
                                or doc.ext.get("yuanshen", 0) or 100)))
     spirit_gain = max(1, int(spirit_max * 0.05))
     doc.ext["yuanshen"] = max(0, int(float(doc.ext.get("yuanshen", 0) or 0))) + spirit_gain
-    return True, f"【搜魂天骄】其功法皆已掌握，转而炼得元神 +{spirit_gain:,}。", {}, backlash
+    return True, f"【搜魂天骄】其功法皆已掌握，转而炼得元神 +{_format_game_number(spirit_gain)}。", {}, backlash
 
 def slay_tianjiao(doc: PlayerDoc, evil: dict[str, Any], name: str,
                   target: Mapping[str, Any], now: float, rng: random.Random,
@@ -1432,7 +1436,7 @@ def slay_tianjiao(doc: PlayerDoc, evil: dict[str, Any], name: str,
     doc.ext.pop("tianjiao_exec", None)
     if backlash["self_destructed"]:
         return True, (f"【灭杀反噬·神魂自爆】{name}临死反扑，与你两败俱伤。"
-                      f"肉身受创 {backlash['body_damage']:,}，元神受创 {backlash['soul_damage']:,}，"
+                      f"肉身受创 {_format_game_number(backlash['body_damage'])}，元神受创 {_format_game_number(backlash['soul_damage'])}，"
                       f"道伤 +{backlash['dao_injury']}。"), {}, backlash
     modao = float(evil.get("modao", doc.ext.get("modao", 0)) or 0) + 20
     evil["modao"] = modao

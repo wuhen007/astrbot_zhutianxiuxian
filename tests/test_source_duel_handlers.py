@@ -13,6 +13,7 @@ from types import MethodType, SimpleNamespace
 from core import source_duel, yuanshi
 from core.player import PlayerDoc
 from infra.db import DataBase
+from infra.number_format import format_large_number as _format_game_number
 
 
 def duel_handlers():
@@ -28,6 +29,7 @@ def duel_handlers():
         *methods,
     ], type_ignores=[])
     env = {
+        "_format_game_number": _format_game_number,
         "PlayerDoc": PlayerDoc,
         "source_duel_mod": source_duel,
         "yuanshi": yuanshi,

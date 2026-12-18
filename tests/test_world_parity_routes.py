@@ -1,5 +1,6 @@
 import random
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from core import dungeon, fashan, plane, river_team
@@ -361,6 +362,10 @@ class WorldParityRouteTests(unittest.TestCase):
         _message, changed = realm_event.maybe_spawn(
             state, years, 0, 100, FirstChoice(), plane_data,
             force=True, preferred="merchantVisit", preferred_plane="仙界",
+            merchant_gongfa=[{
+                "name": "罕见功法", "class": "功法", "稀有度": 7,
+                "出售价": 1000, "修炼加成": 12,
+            }],
         )
 
         self.assertTrue(changed)
@@ -368,6 +373,37 @@ class WorldParityRouteTests(unittest.TestCase):
         self.assertEqual(event["type"], "merchantVisit")
         self.assertEqual(event["plane"], "仙界")
         self.assertEqual((event["x"], event["y"]), (5, 7))
+        self.assertEqual(event["merchant"]["name"], "矮胖道人")
+        self.assertEqual(event["stock"][0]["name"], "罕见功法")
+        self.assertIn("#前往 5,7", _message)
+        self.assertIn("#矮胖道人", _message)
+        self.assertEqual(state["pending_broadcasts"], [])
+
+    def test_realm_event_queries_do_not_create_unannounced_events(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(
+            encoding="utf-8")
+        start = source.index("    async def _rev_open(")
+        end = source.index("    @filter.command(CMD_REV_BOARD", start)
+        query_handler = source[start:end]
+        self.assertNotIn("rev_mod.maybe_spawn(", query_handler)
+        self.assertIn("await self._realm_event_era_tick(", source)
+
+    def test_story_rewards_require_met_npc_except_original_open_characters(self):
+        from core import npc_story_ext, story_npc
+
+        doc = PlayerDoc(uid="npc-gate")
+        self.assertFalse(npc_story_ext.unlocked(doc, npc_story_ext.ZHANG))
+        ok, _message, items, _favor, rewards = npc_story_ext.talk(
+            doc, npc_story_ext.ZHANG, "请教", "源石辨识", 100)
+        self.assertFalse(ok)
+        self.assertEqual(items, {})
+        self.assertEqual(rewards, {})
+        claimed, _message, amount, _resource = npc_story_ext.claim_level_rewards(
+            doc, npc_story_ext.ZHANG)
+        self.assertFalse(claimed)
+        self.assertEqual(amount, 0)
+        self.assertTrue(story_npc.is_unlocked(doc, "苏灵"))
+        self.assertTrue(story_npc.is_unlocked(doc, "狠人大帝"))
 
     def test_authority_repair_accounting_has_a_pure_atomic_basis(self):
         cost = plane.world_repair_cost(300_000_000_000, 400_000_000_000)

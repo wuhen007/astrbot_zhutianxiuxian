@@ -10,8 +10,12 @@ shortcut: 原版靠剧情解锁（搬血极境 / 石村、源术事件），本�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 DAILY_LIMIT = 3
@@ -93,7 +97,9 @@ def _date_key(ts: float) -> str:
 
 
 def unlocked(doc: Any, who: str) -> bool:
-    return int(getattr(doc, "realm_index", 0) or 0) >= GATES.get(who, 0)
+    from . import story_npc
+
+    return story_npc.is_unlocked(doc, NAMES.get(who, who))
 
 
 def _triple_scale(doc: Any) -> int:
@@ -114,15 +120,25 @@ def _tier(level: int, table: Mapping[int, tuple]) -> tuple:
     return table[keys[0] if keys else min(table)]
 
 
+def _realm_name(level_id: int, realm_names: Sequence[str] | None) -> str:
+    if realm_names:
+        index = max(0, min(len(realm_names) - 1, int(level_id) - 1))
+        name = str(realm_names[index] or "").strip()
+        if name:
+            return name
+    return f"第 {int(level_id)} 境"
+
+
 def talk(doc: Any, who: str, action: str, question: str, now: float,
-         rng: random.Random | None = None
+         rng: random.Random | None = None, realm_names: Sequence[str] | None = None
          ) -> tuple[bool, str, dict[str, int], int, dict[str, int]]:
     """→ (ok, msg, 物品收益, 好感增量, 资源收益 {exp/xueqi/yuanshi})。"""
     rng = rng or random
     st = state_of(doc)
     name = NAMES.get(who, who)
     if not unlocked(doc, who):
-        return False, f"你尚未获得{name}赏识（需境界 {GATES.get(who, 0)} 以上）。", {}, 0, {}
+        gate = max(1, int(GATES.get(who, 1) or 1))
+        return False, f"你尚未获得{name}赏识（需【{_realm_name(gate, realm_names)}】以上）。", {}, 0, {}
     table = LIUSHEN_ACTS if who == LIUSHEN else ZHANG_ACTS
     if action not in table:
         return False, f"{name}这里没有「{action}」这种说法。可发：{' / '.join(table)}。", {}, 0, {}
@@ -149,13 +165,14 @@ def talk(doc: Any, who: str, action: str, question: str, now: float,
     amount = int(base) * _triple_scale(doc)
     if who == LIUSHEN:
         res = {"exp": amount, "xueqi": amount}
-        tail = f"修为 +{amount:,}，血气 +{amount:,}，好感 +{favor_gain}（{row['favor']}）"
+        tail = f"修为 +{_format_game_number(amount)}，血气 +{_format_game_number(amount)}，好感 +{favor_gain}（{row['favor']}）"
     else:
         res = {"yuanshi": amount}
-        tail = f"源石 +{amount:,}，好感 +{favor_gain}（{row['favor']}）"
+        tail = f"源石 +{_format_game_number(amount)}，好感 +{favor_gain}（{row['favor']}）"
     if gain:
         tail += "；另得 " + "、".join(f"{k}×{v}" for k, v in gain.items())
     msg = f"{line}\n{tail}"
+    save(doc, st)
     return True, msg, gain, favor_gain, res
 
 
@@ -168,11 +185,11 @@ def progress(doc: Any, who: str) -> tuple[int, str, int, int]:
             int(row["count"]), DAILY_LIMIT)
 
 
-def panel(doc: Any, now: float) -> str:
+def panel(doc: Any, now: float, realm_names: Sequence[str] | None = None) -> str:
     lines = ["【剧情人物·柳神与张五爷】"]
     for who in (LIUSHEN, ZHANG):
         favor, rel, used, limit = progress(doc, who)
-        gate = "已结识" if unlocked(doc, who) else f"未结识（需境界 {GATES[who]}）"
+        gate = "已结识" if unlocked(doc, who) else f"未结识（需【{_realm_name(GATES[who], realm_names)}】）"
         lines.append(f"{NAMES[who]}：{rel}（好感 {favor}）｜今日 {used}/{limit}｜{gate}")
     lines.append("柳神：#柳神论道 / #柳神交流 / #柳神请教 问题")
     lines.append("张五爷：#张五爷交流 / #张五爷请教 问题 / #张五爷论源")
@@ -193,7 +210,9 @@ def claim_level_rewards(doc: Any, who: str) -> tuple[bool, str, int, str]:
     scale = _triple_scale(doc)
     if who == LIUSHEN:
         amount = 10000 * scale * (level - claimed)
+        save(doc, st)
         return True, (f"【柳神奖励补发】关系提升至 {level} 级，"
-                      f"补发修为与血气各 {amount:,}。"), amount, "exp_xueqi"
+                      f"补发修为与血气各 {_format_game_number(amount)}。"), amount, "exp_xueqi"
     amount = 200000 * scale * (level - claimed)
-    return True, f"【张五爷奖励补发】关系提升至 {level} 级，补发源石 {amount:,}。", amount, "yuanshi"
+    save(doc, st)
+    return True, f"【张五爷奖励补发】关系提升至 {level} 级，补发源石 {_format_game_number(amount)}。", amount, "yuanshi"

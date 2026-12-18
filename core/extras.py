@@ -6,6 +6,10 @@ W7-0: 图鉴改为真实分页+已获得收集态；境界/助手改读真实存
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import re
 import time
@@ -68,14 +72,6 @@ COLLECTED_KEYS: dict[str, tuple[str, ...]] = {
     "#兑换码图鉴": ("redeemed_codes",),
     "#成就图鉴": ("achievements",),
 }
-
-CHANGELOG = [
-    "W6-1：幸运/一键突破、天道赐福、每日抽奖、灵市社交、独立法身",
-    "W6-2：道法仙术订阅、灵市双榜、法身时间长河/界海/圣墟/镇守",
-    "W6-3：补齐帮助页、图鉴、境界查询、天骄与副本查询",
-    "W7-0：寿命丹生效、功法三乘区接通、技能链路打通、图鉴/助手读真实档",
-]
-
 
 def _rows(content: Callable[[str], Any], path: str) -> list[dict]:
     data = content(path) or []
@@ -172,13 +168,13 @@ def realm_list(doc: PlayerDoc, content: Callable[[str], Any], body: bool = False
             cost = int(float(cur.get("exp", 0) or 0) * cultivate.BODY_COST_SCALE + 0.999)
             rate = max(0.01, 1 - (idx + 1) / 60)
             have = int(doc.ext.get("xueqi", 0) or 0)
-            lines.append(f"下境【{nxt.get('level')}】：需血气 {cost:,}（当前 {have:,}，"
-                         f"差 {max(0, cost - have):,}）｜基础成功率 {rate * 100:.1f}%")
+            lines.append(f"下境【{nxt.get('level')}】：需血气 {_format_game_number(cost)}（当前 {_format_game_number(have)}，"
+                         f"差 {_format_game_number(max(0, cost - have))}）｜基础成功率 {rate * 100:.1f}%")
             lines.append("规则：成功率 = max(1%, 1−(境界+1)/60)；幸运草使失败部分减半")
         else:
             req = int(cur.get("exp", 0) or 0)
-            lines.append(f"下境【{nxt.get('level')}】：需累计修为 {req:,}"
-                         f"（当前 {int(doc.exp):,}，差 {max(0, req - int(doc.exp)):,}）")
+            lines.append(f"下境【{nxt.get('level')}】：需累计修为 {_format_game_number(req)}"
+                         f"（当前 {_format_game_number(int(doc.exp))}，差 {_format_game_number(max(0, req - int(doc.exp)))}）")
             lines.append("规则：成功不扣修为；失败按面板比例损耗，成功率=面板配置+命格加成")
     else:
         lines.append("已臻此界最高境界。")
@@ -195,14 +191,14 @@ def my_realm(doc: PlayerDoc, content: Callable[[str], Any], stats: Any = None) -
     nxt = rows[int(doc.realm_index) + 1] if int(doc.realm_index) + 1 < len(rows) else None
     lines = ["--- 我的练气 ---",
              f"境界：{cur.get('level', '?')}（第 {int(doc.realm_index) + 1} 境）",
-             f"修为：{int(doc.exp):,}" + (f" / 下境需 {int(cur.get('exp', 0) or 0):,}" if nxt else ""),
-             f"境界基础三维：攻 {cur.get('基础攻击', 0):,}｜防 {cur.get('基础防御', 0):,}"
-             f"｜血 {cur.get('基础血量', 0):,}"]
+             f"修为：{_format_game_number(int(doc.exp))}" + (f" / 下境需 {_format_game_number(int(cur.get('exp', 0) or 0))}" if nxt else ""),
+             f"境界基础三维：攻 {_format_game_number(cur.get('基础攻击', 0))}｜防 {_format_game_number(cur.get('基础防御', 0))}"
+             f"｜血 {_format_game_number(cur.get('基础血量', 0))}"]
     if stats is not None:
-        lines.append(f"实际三维（装备/命格/加成后）：攻 {int(stats.atk):,}｜"
-                     f"防 {int(stats.defense):,}｜血 {int(stats.hp):,}｜"
+        lines.append(f"实际三维（装备/命格/加成后）：攻 {_format_game_number(int(stats.atk))}｜"
+                     f"防 {_format_game_number(int(stats.defense))}｜血 {_format_game_number(int(stats.hp))}｜"
                      f"暴击 {float(stats.bao) * 100:.1f}%")
-        lines.append(f"当前气血：{int(doc.ext.get('hp', stats.hp) or 0):,} / {int(stats.hp):,}")
+        lines.append(f"当前气血：{_format_game_number(int(doc.ext.get('hp', stats.hp) or 0))} / {_format_game_number(int(stats.hp))}")
         mg = doc.ext.get("mingge")
         if isinstance(mg, dict) and mg.get("name"):
             lines.append(f"命格：{mg['name']}")
@@ -225,9 +221,9 @@ def assistant(doc: PlayerDoc, now: float | None = None, daily: Any = None,
     cur_sy = doc.ext.get("shouyuan")
     sy = int(cur_sy) if cur_sy is not None else (int(doc.realm_index) + 1) * lifespan.BASE_PER_REALM
     lines = ["--- 修仙助手 ---",
-             f"双轨境界 {r}（第 {r + 1} 境）｜灵石 {int(doc.stones):,}｜修为 {int(doc.exp):,}",
-             f"寿元 {sy:,} 年（每日流逝 {lifespan.decay_amount(doc)}）｜"
-             f"血气 {int(doc.ext.get('xueqi', 0) or 0):,}",
+             f"双轨境界 {r}（第 {r + 1} 境）｜灵石 {_format_game_number(int(doc.stones))}｜修为 {_format_game_number(int(doc.exp))}",
+             f"寿元 {_format_game_number(sy)} 年（每日流逝 {lifespan.decay_amount(doc)}）｜"
+             f"血气 {_format_game_number(int(doc.ext.get('xueqi', 0) or 0))}",
              f"今日增寿丹 {int(doc.ext.get('pill_taken', 0) or 0)}/{lifespan.PILL_DAILY_CAP} 枚"]
     if era_note:
         lines.append(era_note)
@@ -250,7 +246,7 @@ def assistant(doc: PlayerDoc, now: float | None = None, daily: Any = None,
         lines.append(f"渡劫冷却：剩约 {left} 分")
         urgent.append("#打散雷劫 花 5000 灵石清冷却，立刻再渡劫")
     if sy <= 100:
-        urgent.append("寿元将尽：优先服【寿命丹】或 #渡劫 延寿")
+        urgent.append("寿元将尽：优先 #使用 寿命丹，或 #渡劫 延寿")
     if r < 5:
         plan = ["#修仙签到 领修为与秘境之匙", "#突破 / #炼体突破 推境界"]
     elif r < 16:
@@ -276,10 +272,10 @@ def break_trib_cd(doc: PlayerDoc, now: float) -> tuple[str, bool]:
         return "当前没有需要打散的雷劫（渡劫失败后 30 分钟内可用）。", False
     cost = 5_000
     if int(doc.stones) < cost:
-        return f"打散雷劫需 {cost:,} 灵石，当前 {int(doc.stones):,}。", False
+        return f"打散雷劫需 {_format_game_number(cost)} 灵石，当前 {_format_game_number(int(doc.stones))}。", False
     doc.stones -= cost
     doc.ext.pop("spirit_fail_ts", None)
-    return f"雷劫已打散，渡劫冷却清除（花费 {cost:,} 灵石）。可立即再发 #渡劫。", True
+    return f"雷劫已打散，渡劫冷却清除（花费 {_format_game_number(cost)} 灵石）。可立即再发 #渡劫。", True
 
 
 def _tianjiao_rows(content: Callable[[str], Any] | None) -> list[dict]:
@@ -293,7 +289,7 @@ def tianjiao_list(doc: PlayerDoc, content: Callable[[str], Any] | None = None) -
     lines = ["--- 位面天骄 ---", f"已讨伐 {len(done & {t['name'] for t in rows})}/{len(rows)}"]
     for i, t in enumerate(rows, 1):
         lines.append(f"{i}. {t['name']}（第 {int(t['realm']) + 1} 境）"
-                     f"{' ✅已讨伐' if t['name'] in done else ''}｜赏 {int(t['reward']):,}")
+                     f"{' ✅已讨伐' if t['name'] in done else ''}｜赏 {_format_game_number(int(t['reward']))}")
     lines.append("指令：#天骄状态 姓名｜#讨伐天骄 姓名")
     return "\n".join(lines)
 
@@ -308,10 +304,10 @@ def tianjiao_status(doc: PlayerDoc, name: str,
     reward = int(t["reward"])
     return (f"--- {t['name']} ---\n"
             f"{t.get('desc', '')}\n"
-            f"境界：第 {int(t['realm']) + 1} 境｜攻 {int(t['atk']):,}｜"
-            f"防 {int(t['defense']):,}｜血 {int(t['hp']):,}\n"
+            f"境界：第 {int(t['realm']) + 1} 境｜攻 {_format_game_number(int(t['atk']))}｜"
+            f"防 {_format_game_number(int(t['defense']))}｜血 {_format_game_number(int(t['hp']))}\n"
             f"状态：{'✅已讨伐' if t['name'] in done else '未讨伐'}｜"
-            f"掉落预览：灵石 ×{reward:,}、修为 ×{reward * 10:,}"
+            f"掉落预览：灵石 ×{_format_game_number(reward)}、修为 ×{_format_game_number(reward * 10)}"
             f"（{'已领取' if t['name'] in done else '讨伐成功后发放'}）\n"
             f"个人冷却：暂无（定位/仇恨/贡献榜与 90 分 CD 属 W7-3 范围）")
 
@@ -335,7 +331,7 @@ def tianjiao_fight(doc: PlayerDoc, name: str, stats: Any, rng: random.Random) ->
         doc.exp += t["reward"] * 10
         done.add(t["name"])
         doc.ext["tianjiao_defeated"] = sorted(done)
-        return (f"讨伐【{t['name']}】成功！灵石 +{t['reward']:,}、修为 +{t['reward'] * 10:,}。\n"
+        return (f"讨伐【{t['name']}】成功！灵石 +{_format_game_number(t['reward'])}、修为 +{_format_game_number(t['reward'] * 10)}。\n"
                 + "\n".join(str(x) for x in log[:4])), True, {}
     return (f"讨伐【{t['name']}】失利，无战损，可再战。\n"
             + "\n".join(str(x) for x in log[:4])), False, {}
@@ -345,7 +341,7 @@ def dungeon_list(kind: str, content: Callable[[str], Any]) -> str:
     rows = _rows(content, DUNGEON_TABLES[kind])
     lines = [f"--- {kind}（{len(rows)} 处）---"]
     for r in rows:
-        lines.append(f"· {r.get('name', '?')}｜价 {int(r.get('Price', 0) or 0):,}"
+        lines.append(f"· {r.get('name', '?')}｜价 {_format_game_number(int(r.get('Price', 0) or 0))}"
                      f"｜极品 {','.join(r.get('Best') or []) or '—'}")
     lines.append("掉落查询：#副本掉落 地点名；进入：#降临秘境 地点名（表内地点均可进，另有 4 处程序化秘境）")
     return "\n".join(lines)
@@ -376,14 +372,14 @@ def guard_xianjing(doc: PlayerDoc, now: float) -> tuple[str, bool]:
         return "开始镇守仙境，每满 1 小时结算一次修为/血气（再次发送本指令即可领取）。", True
     hours = int((now - float(g.get("last", now))) // 3600)
     if hours < 1:
-        return (f"镇守中（累计 {int(g.get('total', 0)):,} 修为）。"
+        return (f"镇守中（累计 {_format_game_number(int(g.get('total', 0)))} 修为）。"
                 f"距下次结算 {60 - int((now - float(g['last'])) // 60 % 60)} 分钟。"), False
     g["last"] = float(g["last"]) + hours * 3600
     gain = hours * 200_000 * (max(int(doc.realm_index), 1) + 1)
     g["total"] = int(g.get("total", 0)) + gain
     doc.exp += gain
     doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + gain
-    return f"镇守结算：{hours} 小时，修为 +{gain:,}、血气 +{gain:,}（累计 {g['total']:,}）。", True
+    return f"镇守结算：{hours} 小时，修为 +{_format_game_number(gain)}、血气 +{_format_game_number(gain)}（累计 {_format_game_number(g['total'])}）。", True
 
 
 def sacrifice(doc: PlayerDoc) -> tuple[str, bool]:
@@ -393,7 +389,7 @@ def sacrifice(doc: PlayerDoc) -> tuple[str, bool]:
         return "灵石不足，无法献祭。", False
     doc.stones -= cost
     doc.ext["hp"] = int(doc.ext.get("hp_max") or doc.ext.get("base_hp") or 100_000)
-    return f"献祭魂与血：灵石 -{cost:,}，气血回满。", True
+    return f"献祭魂与血：灵石 -{_format_game_number(cost)}，气血回满。", True
 
 
 def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
@@ -441,10 +437,10 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
         text, changed = guard_xianjing(doc, now)
     elif cmd == "#献祭魂与血":
         text, changed = sacrifice(doc)
-    elif cmd == "#更新公告" or cmd == "#公告网页" or cmd == "#更新内容":
-        text = "--- 更新公告 ---\n" + "\n".join(f"· {x}" for x in CHANGELOG)
+    elif cmd == "#更新公告":
+        text = "更新公告暂时无法读取，请稍后再试。"
     elif cmd == "#查看日志":
-        text = "--- 更新日志 ---\n" + "\n".join(f"· {x}" for x in CHANGELOG)
+        text = "提交记录暂时无法读取；可发送「#更新内容」查看近期更新摘要。"
     elif cmd in ("#修仙游玩说明", "#修仙引导", "#开始修仙", "#怎么玩修仙"):
         # 原版 Guide.js 两步宿主设置；AstrBot 宿主形态不同，按本地方式引导（宿主差异）。
         text = ("--- 踏入仙途 · 新手引导 ---\n"
@@ -455,7 +451,7 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
     elif cmd == "#传音状态":
         note = str(doc.ext.get("author_msg") or "")
         text = ("--- 传音状态 ---\n"
-                + (f"最近一次传音：{note}\n（记录于你的存档，作者查看档案可见）" if note
+                + (f"最近一次传音：{note}\n（本地存档保留记录；是否送达以发送回执为准）" if note
                    else "尚无传音记录；#传音给作者 内容 可留言。"))
     elif cmd == "#传音给作者":
         msg = (arg or "").strip()
@@ -463,7 +459,7 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
             text = "格式：#传音给作者 内容"
         else:
             doc.ext["author_msg"] = msg[-200:]
-            text = "留言已记录（存于你的存档 ext.author_msg），作者查看档案可见。"
+            text = "传音内容已记入本地存档，正在通过机器人私聊作者。"
             changed = True
     else:
         text = f"「{cmd}」本移植暂未提供（详见 #帮助）。"

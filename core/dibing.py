@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -64,7 +68,7 @@ def forge(gold: str, name: str) -> tuple[bool, str, dict]:
     }
     return True, (
         f"神纹交织，炉火冲霄——本命帝兵「{name}」出世！\n"
-        f"品阶：雏形｜三维 {rar * 800:,}｜全属性 +{d['all']}｜暴击 +3%｜潜力 {d['potential']}/40\n"
+        f"品阶：雏形｜三维 {_format_game_number(rar * 800)}｜全属性 +{d['all']}｜暴击 +3%｜潜力 {d['potential']}/40\n"
         f"九金融合可提升潜力，齐备后 #雷劫洗礼帝兵 终极一跃。"
     ), d
 
@@ -113,7 +117,7 @@ def tribulation(
         return False, (f"「{w['name']}」需融合全部九种仙金才能承受雷劫洗礼。\n"
                        f"缺少：{'、'.join(need9[:9])}"), w
     if exp < need or xueqi < need:
-        return False, f"雷劫洗礼需修为/血气各 {need:,}（当前 {exp:,}/{int(xueqi):,}）。", w
+        return False, f"雷劫洗礼需修为/血气各 {_format_game_number(need)}（当前 {_format_game_number(exp)}/{_format_game_number(int(xueqi))}）。", w
     sacrifice = stage + REFINE_BASE - 1          # 第 1 跳 1 枚，逐阶 +1
     if gold_stock is not None and int(gold_stock) < sacrifice:
         return False, (f"进阶【{STAGES[stage + 1]}】需 {sacrifice} 枚仙金祭炼"
@@ -167,7 +171,7 @@ def nurture(d: Mapping, times: int, exp: int, xueqi: float) -> tuple[bool, str, 
     times = max(1, min(int(times or 1), cap - done))
     cost = NURTURE_COST * times
     if exp < cost or xueqi < cost:
-        return False, f"蕴养需修为/血气各 {cost:,}（当前 {exp:,}/{int(xueqi):,}）。", w, {}
+        return False, f"蕴养需修为/血气各 {_format_game_number(cost)}（当前 {_format_game_number(exp)}/{_format_game_number(int(xueqi))}）。", w, {}
     w["nurture"] = done + times
     boost = NURTURE_BOOST * times
     w["atk"] = int(w.get("atk", 0)) + boost
@@ -175,7 +179,7 @@ def nurture(d: Mapping, times: int, exp: int, xueqi: float) -> tuple[bool, str, 
     w["hp"] = int(w.get("hp", 0)) + boost
     w["all"] = round(float(w.get("all", 0)) + times, 2)
     return True, (
-        f"【帝兵·温养】温养 {times} 次，「{w['name']}」器灵渐醒：三维 +{boost:,}，全属性 +{times}"
+        f"【帝兵·温养】温养 {times} 次，「{w['name']}」器灵渐醒：三维 +{_format_game_number(boost)}，全属性 +{times}"
         f"（蕴养 {w['nurture']}/{cap}）"
     ), w, {"exp": cost, "xueqi": cost}
 
@@ -213,7 +217,7 @@ def summary(d: Mapping) -> str:
     return (
         f"--- 本命帝兵 · {d.get('name')} ---\n"
         f"品阶：{STAGES[stage]}（{stage + 1}/{len(STAGES)}）\n"
-        f"三维：{int(d.get('atk', 0)):,}｜全属性 +{d.get('all', 0)}｜暴击 +{float(d.get('bao', 0)):.0%}\n"
+        f"三维：{_format_game_number(int(d.get('atk', 0)))}｜全属性 +{d.get('all', 0)}｜暴击 +{float(d.get('bao', 0)):.0%}\n"
         f"潜力：{d.get('potential', 0)}/{MAX_POTENTIAL}｜主材：{d.get('gold')}\n"
         f"已融仙金 {total}/9：{'、'.join(fused) or '（仅主材）'}\n"
         f"铭文：{'、'.join(d.get('inscriptions') or []) or '（未刻）'}\n"

@@ -20,6 +20,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import time
@@ -1609,7 +1613,7 @@ def advance(doc: Any, now: float, rng: Any, battle_cb: Any = None,
     if run["stage_index"] == len(stages) - 1:
         run["status"] = "waiting_boss"
         lines.append(f"下一阶段为决战：#推进彼岸战役 挑战区域首领【{campaign['boss']['name']}】"
-                     f"（血量 {campaign['boss']['hp']:,}）。")
+                     f"（血量 {_format_game_number(campaign['boss']['hp'])}）。")
     message = "\n".join(lines)
     receipts[op] = {"ok": True, "message": message, "at": float(now)}
     if len(receipts) > 200:
@@ -1841,8 +1845,8 @@ def apply_shared_boss_hit(world: dict[str, Any], doc: Any, now: float,
     if not won:
         _, downed_message = mark_downed(
             world, doc, now, f"{campaign['boss']['name']}重创道躯", f"{operation}:downed")
-        message = (f"【共享首领交锋】交锋失利，有效伤害 {dealt:,}，"
-                   f"{campaign['boss']['name']}气血 {boss['hp']:,}/{boss['hp_max']:,}。"
+        message = (f"【共享首领交锋】交锋失利，有效伤害 {_format_game_number(dealt)}，"
+                   f"{campaign['boss']['name']}气血 {_format_game_number(boss['hp'])}/{_format_game_number(boss['hp_max'])}。"
                    f"\n{downed_message}")
         record_operation(world, operation, str(doc.uid), "boss_battle", message, now,
                          star_id=star, damage=dealt, defeated=False, completed_ids=[])
@@ -1866,8 +1870,8 @@ def apply_shared_boss_hit(world: dict[str, Any], doc: Any, now: float,
             world["states"] = cleared["states"]
     if not defeated:
         _save_shared_run(world, doc, star, run, now)
-        message = (f"【共享首领交锋】{'战斗获胜' if won else '交锋失利'}，有效伤害 {dealt:,}，"
-                   f"{campaign['boss']['name']}气血 {boss['hp']:,}/{boss['hp_max']:,}。")
+        message = (f"【共享首领交锋】{'战斗获胜' if won else '交锋失利'}，有效伤害 {_format_game_number(dealt)}，"
+                   f"{campaign['boss']['name']}气血 {_format_game_number(boss['hp'])}/{_format_game_number(boss['hp_max'])}。")
         record_operation(world, operation, str(doc.uid), "boss_battle", message, now,
                          star_id=star, damage=dealt, defeated=False, completed_ids=[])
         return True, message, dealt, False, []
@@ -1894,7 +1898,7 @@ def apply_shared_boss_hit(world: dict[str, Any], doc: Any, now: float,
         if _complete_shared_run(world, recipient, star, recipient_run, now):
             completed_ids.append(str(uid))
     message = (f"【区域首领伏诛】{campaign['boss']['name']}被全服修士镇压，"
-               f"有效伤害 {dealt:,}，{len(completed_ids)} 名等待远征的修士已完成战役；"
+               f"有效伤害 {_format_game_number(dealt)}，{len(completed_ids)} 名等待远征的修士已完成战役；"
                f"各自战果待领取，#彼岸撤离 返航。")
     record_operation(world, operation, str(doc.uid), "boss_battle", message, now,
                      star_id=star, damage=dealt, defeated=True,
@@ -2532,7 +2536,7 @@ def panel(doc: Any, world: Mapping[str, Any] | None = None) -> str:
         current_hp = int(shared_boss.get("hp", boss["hp"]) or 0)
         max_hp = int(shared_boss.get("hp_max", boss["hp"]) or boss["hp"])
         lines.append(f"阶段：决战待发——区域首领【{boss['name']}】"
-                     f"（血量 {current_hp:,}/{max_hp:,}）")
+                     f"（血量 {_format_game_number(current_hp)}/{_format_game_number(max_hp)}）")
     elif idx >= len(stages) or run.get("status") in {"evac_ready", "evacuated"}:
         lines.append("阶段：战役已完成，等待撤离。" if run.get("status") == "evac_ready"
                      else "阶段：已撤离，等待领取战果。")

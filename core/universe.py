@@ -9,6 +9,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -127,7 +131,7 @@ def refine_law(doc: Mapping, u: dict) -> tuple[bool, str, dict, dict]:
     u["law_refined"] = int(u.get("law_refined", 0)) + 1
     u["aura"] = int(u.get("aura", 0)) - stage["aura"]
     msg = (f"法则完善！宇宙升至【{stage['name']}】，承载上限提升至 {stage['capacity']}。"
-           f"（消耗修为/血气各 {stage['cultivation']:,}、仙道潜力 {stage['potential']}、灵韵 {stage['aura']}）")
+           f"（消耗修为/血气各 {_format_game_number(stage['cultivation'])}、仙道潜力 {stage['potential']}、灵韵 {stage['aura']}）")
     return True, msg, u, consume
 
 
@@ -222,5 +226,5 @@ def derive_dungeon(u: dict, name: str, rng: random.Random) -> tuple[bool, str, d
     intro = f"万物轮回演绎而生的秘境，藏有宇宙本源的馈赠。"
     dungeons.append({"name": name, "intro": intro, "enemy": enemy, "cleared": 0})
     return True, (f"万物轮回，演绎成真！秘境【{name}】自虚空中浮现。\n"
-                  f"守关者：{enemy}（消耗修为/血气各 {DERIVE_COST['exp']:,}、灵韵 {DERIVE_COST['aura']}）"), u, {
+                  f"守关者：{enemy}（消耗修为/血气各 {_format_game_number(DERIVE_COST['exp'])}、灵韵 {DERIVE_COST['aura']}）"), u, {
         "exp": DERIVE_COST["exp"], "xueqi": DERIVE_COST["xueqi"]}

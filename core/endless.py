@@ -16,6 +16,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import copy
@@ -697,7 +701,7 @@ def start_run(st: Mapping, doc: Any, base: Mapping, content: Mapping,
     return True, (
         f"【无尽劫境·{pick['name']}】{pick.get('rule', '')}\n"
         f"难度 {TIERS[tier - 1]['code']}·{TIERS[tier - 1]['name']}｜共 {MAX_LAYERS} 层\n"
-        f"本局气血 {st2['hp_max']:,}（独立投影之身，不影响本尊气血）\n"
+        f"本局气血 {_format_game_number(st2['hp_max'])}（独立投影之身，不影响本尊气血）\n"
         f"先看「#劫途星图」定途，再「#无尽下一关」。"
     ), st2
 
@@ -1333,7 +1337,7 @@ def resolve_node(st: Mapping, base: Mapping, content: Mapping, now: float,
                 st2["revived"] = True
                 st2["hp"] = max(1, int(stats["hp"] * float(stats["revive"])))
                 result["msg"] = (f"你不敌{foe.name}，气血溃散——\n"
-                                 f"✦ 能力「涅槃」发动，你在劫火中重塑残躯（{st2['hp']:,} 气血）。\n"
+                                 f"✦ 能力「涅槃」发动，你在劫火中重塑残躯（{_format_game_number(st2['hp'])} 气血）。\n"
                                  f"本层未过，可重新定途再战。")
                 st2 = complete_star_node(st2, layer, False)
                 st2["starmap"] = make_starmap(st2, content, rng)
@@ -1347,7 +1351,7 @@ def resolve_node(st: Mapping, base: Mapping, content: Mapping, now: float,
             st2 = _end_run(st2, victory=False)
             result["win"] = False
             result["msg"] = (f"你被{foe.name}击溃，劫境投影消散。\n"
-                             f"带出劫境道痕 {banked:,}（战败仅保留一半）。")
+                             f"带出劫境道痕 {_format_game_number(banked)}（战败仅保留一半）。")
             result["banked"] = banked
             return st2, result
         st2["kills"] = int(st2.get("kills", 0)) + 1
@@ -1373,7 +1377,7 @@ def resolve_node(st: Mapping, base: Mapping, content: Mapping, now: float,
         heal = int(stats["hp"] * 0.4)
         before = int(st2["hp"])
         st2["hp"] = min(int(stats["hp"]), before + heal)
-        result["msg"] = f"你在涅槃温泉中调息，气血 {before:,} → {st2['hp']:,}。"
+        result["msg"] = f"你在涅槃温泉中调息，气血 {_format_game_number(before)} → {_format_game_number(st2['hp'])}。"
     elif kind == "boon":
         pool = [b for b in (content.get("checkpointBoons") or []) if b.get("id") not in (st2.get("boons") or [])]
         if pool:
@@ -1387,7 +1391,7 @@ def resolve_node(st: Mapping, base: Mapping, content: Mapping, now: float,
         extra = int(marks * 1.5)
         st2["marks"] = int(st2["marks"]) + extra
         result["marks"] = marks + extra
-        result["msg"] = f"道痕矿脉喷涌，额外采得 {extra:,} 道痕。"
+        result["msg"] = f"道痕矿脉喷涌，额外采得 {_format_game_number(extra)} 道痕。"
     else:
         result["msg"] = f"你击败{result.get('enemy') or node.get('name')}，继续深入。"
 
@@ -1421,7 +1425,7 @@ def resolve_node(st: Mapping, base: Mapping, content: Mapping, now: float,
         result["clear"] = True
         result["banked"] = banked
         result["msg"] = (f"第 {MAX_LAYERS} 层界主伏诛，本档劫境通关！\n"
-                         f"带出劫境道痕 {banked:,}（含通关奖励 {CLEAR_BONUS}）。\n"
+                         f"带出劫境道痕 {_format_game_number(banked)}（含通关奖励 {CLEAR_BONUS}）。\n"
                          f"已解锁 {TIERS[min(len(TIERS) - 1, int(st2.get('tier', 1)))]['code']} 难度。")
         return st2, result
 
@@ -1678,7 +1682,7 @@ def withdraw(st: Mapping, now: float) -> tuple[str, dict]:
     layer = int(st2.get("layer", 0) or 0)
     st2 = _end_run(st2, victory=False)
     return (f"你自劫境中抽身而退（第 {layer} 层）。\n"
-            f"带出劫境道痕 {banked:,}，累计 {st2['marks_total']:,}。"), st2
+            f"带出劫境道痕 {_format_game_number(banked)}，累计 {_format_game_number(st2['marks_total'])}。"), st2
 
 
 def status_text(st: Mapping, base: Mapping, content: Mapping, now: float) -> str:
@@ -1689,7 +1693,7 @@ def status_text(st: Mapping, base: Mapping, content: Mapping, now: float) -> str
         best_layer = overall % MAX_LAYERS or MAX_LAYERS if overall else 0
         return (f"--- 无尽劫境 ---\n"
                 f"当前难度：{tier['code']}·{tier['name']}｜最高：{f'A{best_tier} 第 {best_layer} 层' if overall else '暂无'}\n"
-                f"劫境道痕：{int(st.get('marks_total', 0)):,}｜称号：{title_of(st).get('name') or '无'}\n"
+                f"劫境道痕：{_format_game_number(int(st.get('marks_total', 0)))}｜称号：{title_of(st).get('name') or '无'}\n"
                 f"未开启：#开启无尽劫境 [世界名]｜难度：#无尽难度 A2｜天象：#今日天象")
     stats = run_stats(st, base, content, celestial_of(now))
     sync_hp(st, stats)
@@ -1701,9 +1705,9 @@ def status_text(st: Mapping, base: Mapping, content: Mapping, now: float) -> str
     lines = [
         f"--- 无尽劫境 · {world.get('name')} ---",
         f"难度：{tier['code']}·{tier['name']}｜已过 {layer}/{MAX_LAYERS} 层｜{phase}",
-        f"气血：{int(st.get('hp', 0)):,} / {int(stats['hp']):,}",
-        f"攻 {stats['atk']:,}｜防 {stats['def']:,}｜暴击 {stats['bao']:.0%}",
-        f"道痕：{int(st.get('marks', 0)):,}（未带出）｜钱包 {int(st.get('marks_total', 0)):,}"
+        f"气血：{_format_game_number(int(st.get('hp', 0)))} / {_format_game_number(int(stats['hp']))}",
+        f"攻 {_format_game_number(stats['atk'])}｜防 {_format_game_number(stats['def'])}｜暴击 {stats['bao']:.0%}",
+        f"道痕：{_format_game_number(int(st.get('marks', 0)))}（未带出）｜钱包 {_format_game_number(int(st.get('marks_total', 0)))}"
         f"｜称号：{title_of(st).get('name') or '无'}",
         f"道法：{len(st.get('abilities') or {})} 门｜神器：{len(st.get('boons') or [])} 件",
     ]
@@ -1721,8 +1725,8 @@ def build_text(st: Mapping, base: Mapping, content: Mapping, now: float) -> str:
     stats = run_stats(st, base, content, celestial_of(now))
     revive_txt = f"{stats['revive']:.0%}" if stats["revive"] else "无"
     lines = ["--- 无尽构筑 ---",
-             f"攻 {stats['atk']:,}（×{stats['atk_mult']}）｜防 {stats['def']:,}（×{stats['def_mult']}）"
-             f"｜血 {stats['hp']:,}（×{stats['hp_mult']}）｜暴击 {stats['bao']:.0%}",
+             f"攻 {_format_game_number(stats['atk'])}（×{stats['atk_mult']}）｜防 {_format_game_number(stats['def'])}（×{stats['def_mult']}）"
+             f"｜血 {_format_game_number(stats['hp'])}（×{stats['hp_mult']}）｜暴击 {stats['bao']:.0%}",
              f"回血 {stats['regen']:.1%}/层｜涅槃 {revive_txt}"
              f"｜称号：{title_of(st).get('name') or '无'}"]
     abs_ = st.get("abilities") or {}
@@ -1937,7 +1941,7 @@ def meta_text(meta: Mapping, st: Mapping) -> str:
     branch_name = next((x["name"] for x in META_NODES
                         if x.get("branch") == meta.get("branch")), "")
     lines = ["--- 万劫道碑 ---",
-             f"道痕钱包：{int(st.get('marks_total', 0) or 0):,}｜最高通过：{layer} 层",
+             f"道痕钱包：{_format_game_number(int(st.get('marks_total', 0) or 0))}｜最高通过：{layer} 层",
              f"流派：{branch_name or '未定（首次参悟分支后锁定）'}",
              f"厉鬼拼图：{len(equipped)}/{slots}"
              + (f"（{'、'.join(equipped_names)}）" if equipped_names else ""),
@@ -1950,7 +1954,7 @@ def meta_text(meta: Mapping, st: Mapping) -> str:
         else:
             gate = _meta_gate(node, rank)
             lock = "" if layer >= gate else f"🔒需最高通过 {gate} 层·"
-            state = f"{lock}下一级 {node['costs'][rank]:,} 道痕"
+            state = f"{lock}下一级 {_format_game_number(node['costs'][rank])} 道痕"
         tag = ""
         if node.get("branch"):
             tag = "【流派】"
@@ -1992,13 +1996,13 @@ def upgrade_meta(meta: Mapping, st: Mapping, query: str) -> tuple[bool, str, dic
     cost = int(node["costs"][rank])
     balance = int(st2.get("marks_total", 0) or 0)
     if balance < cost:
-        return False, (f"参悟{node['name']}需要{cost:,}劫境道痕，当前{balance:,}。"), meta2, st2
+        return False, (f"参悟{node['name']}需要{_format_game_number(cost)}劫境道痕，当前{_format_game_number(balance)}。"), meta2, st2
     st2["marks_total"] = balance - cost
     meta2["nodes"][nid] = rank + 1
     meta2["spent"] = int(meta2.get("spent", 0) or 0) + cost
     if branch:
         meta2["branch"] = branch
-    return True, f"参悟「{node['name']}」Lv.{rank + 1}，耗道痕 {cost:,}。\n{node['desc']}", meta2, st2
+    return True, f"参悟「{node['name']}」Lv.{rank + 1}，耗道痕 {_format_game_number(cost)}。\n{node['desc']}", meta2, st2
 
 
 def toggle_puzzle(meta: Mapping, query: str) -> tuple[bool, str, dict]:
@@ -2059,13 +2063,13 @@ def expand_puzzle_slots(meta: Mapping, st: Mapping) -> tuple[bool, str, dict, di
         return False, "厉鬼拼图槽已经拓展至上限。", meta2, st2
     balance = int(st2.get("marks_total", 0) or 0)
     if balance < GHOST_PUZZLE_SLOT_COST:
-        return False, (f"拓展拼图槽需要{GHOST_PUZZLE_SLOT_COST:,}劫境道痕，"
-                       f"当前{balance:,}。"), meta2, st2
+        return False, (f"拓展拼图槽需要{_format_game_number(GHOST_PUZZLE_SLOT_COST)}劫境道痕，"
+                       f"当前{_format_game_number(balance)}。"), meta2, st2
     meta2["puzzleSlots"] += 1
     meta2["spent"] = int(meta2.get("spent", 0) or 0) + GHOST_PUZZLE_SLOT_COST
     st2["marks_total"] = balance - GHOST_PUZZLE_SLOT_COST
     return True, (f"厉鬼拼图槽已拓展至 {meta2['puzzleSlots']}/{len(GHOST_PUZZLES)}，"
-                  f"耗道痕 {GHOST_PUZZLE_SLOT_COST:,}。"), meta2, st2
+                  f"耗道痕 {_format_game_number(GHOST_PUZZLE_SLOT_COST)}。"), meta2, st2
 
 
 def reset_meta(meta: Mapping, st: Mapping) -> tuple[bool, str, dict, dict]:
@@ -2075,7 +2079,7 @@ def reset_meta(meta: Mapping, st: Mapping) -> tuple[bool, str, dict, dict]:
     st2["marks_total"] = int(st2.get("marks_total", 0) or 0) + refund
     meta2 = {"nodes": {n["id"]: 0 for n in META_NODES}, "branch": "", "spent": 0,
              "puzzleSlots": 1, "equippedPuzzles": []}
-    return True, f"万劫道碑已重置，返还道痕 {refund:,}（90%）。", meta2, st2
+    return True, f"万劫道碑已重置，返还道痕 {_format_game_number(refund)}（90%）。", meta2, st2
 
 
 # ---------------------------------------------------------------- 无尽至宝
@@ -2242,7 +2246,7 @@ def treasury_text(treasury: Mapping, st: Mapping) -> str:
     equipped = treasury.get("equipped") or []
     lines = ["--- 无尽至宝 ---",
              f"槽位：{len(equipped)}/{treasury.get('slots', 1)}｜通关档数：{_clears_count(st)}",
-             f"劫境道痕：{int(st.get('marks_total', 0) or 0):,}"]
+             f"劫境道痕：{_format_game_number(int(st.get('marks_total', 0) or 0))}"]
     if not owned:
         lines.append(f"尚无至宝。单局抵达第 {TREASURE_UNLOCK_LAYER} 层会随机解锁一件；A3 起通关另有秘藏概率。")
     for data in TREASURES:
@@ -2254,7 +2258,7 @@ def treasury_text(treasury: Mapping, st: Mapping) -> str:
         mark = "✅" if tid in equipped else "·"
         cost = 1000 + 750 * (lv - 1)
         lines.append(f"{mark} {data['icon']} {data['name']} Lv.{lv}/{TREASURE_LEVEL_CAP}"
-                     f"｜升级 {cost:,} 道痕")
+                     f"｜升级 {_format_game_number(cost)} 道痕")
         lines.append(f"    基础：{_effect_txt(data.get('base'))}"
                      f"｜觉醒「{data['awaken']['name']}」：{_effect_txt(data['awaken'].get('effect'))}")
     lines.append("指令：#升级无尽至宝 名｜#装备无尽至宝 名｜#卸下无尽至宝 名｜#拓展无尽至宝槽")
@@ -2292,10 +2296,10 @@ def upgrade_treasure(treasury: Mapping, st: Mapping, name: str) -> tuple[bool, s
         return False, f"「{data['name']}」已满级。", t2, st2
     cost = 1000 + 750 * (lv - 1)
     if int(st2.get("marks_total", 0) or 0) < cost:
-        return False, f"道痕不足：升级需 {cost:,}（持有 {int(st2.get('marks_total', 0) or 0):,}）。", t2, st2
+        return False, f"道痕不足：升级需 {_format_game_number(cost)}（持有 {_format_game_number(int(st2.get('marks_total', 0) or 0))}）。", t2, st2
     st2["marks_total"] = int(st2.get("marks_total", 0) or 0) - cost
     t2["owned"][data["id"]] = lv + 1
-    return True, f"「{data['name']}」升至 Lv.{lv + 1}，耗道痕 {cost:,}。", t2, st2
+    return True, f"「{data['name']}」升至 Lv.{lv + 1}，耗道痕 {_format_game_number(cost)}。", t2, st2
 
 
 def equip_treasure(treasury: Mapping, name: str) -> tuple[bool, str, dict]:
@@ -2331,10 +2335,10 @@ def expand_slots(treasury: Mapping, st: Mapping) -> tuple[bool, str, dict, dict]
     if slots >= TREASURE_SLOT_MAX:
         return False, "至宝槽已至上限（3 个）。", t2, st2
     if int(st2.get("marks_total", 0) or 0) < TREASURE_SLOT_COST:
-        return False, f"【无尽劫境·道痕不足】拓展槽位需 {TREASURE_SLOT_COST:,} 道痕（持有 {int(st2.get('marks_total', 0) or 0):,}）。", t2, st2
+        return False, f"【无尽劫境·道痕不足】拓展槽位需 {_format_game_number(TREASURE_SLOT_COST)} 道痕（持有 {_format_game_number(int(st2.get('marks_total', 0) or 0))}）。", t2, st2
     st2["marks_total"] = int(st2.get("marks_total", 0) or 0) - TREASURE_SLOT_COST
     t2["slots"] = slots + 1
-    return True, f"至宝槽拓展至 {slots + 1} 个，耗道痕 {TREASURE_SLOT_COST:,}。", t2, st2
+    return True, f"至宝槽拓展至 {slots + 1} 个，耗道痕 {_format_game_number(TREASURE_SLOT_COST)}。", t2, st2
 
 
 # ---------------------------------------------------------------- 扫荡
@@ -2610,7 +2614,7 @@ def shop_price(product: Mapping, celestial: Mapping) -> int:
 def shop_text(st: Mapping, shop_content: Mapping, celestial: Mapping, now: float) -> str:
     counts = shop_today(st, now)
     lines = ["--- 无尽商店 ---",
-             f"劫境道痕：{int(st.get('marks_total', 0) or 0):,}｜今日：{time_key(now)}",
+             f"劫境道痕：{_format_game_number(int(st.get('marks_total', 0) or 0))}｜今日：{time_key(now)}",
              f"天象：{celestial.get('name')}（价格 ×{float(celestial.get('shop', 1) or 1):.2f}）"]
     for p in shop_products(shop_content):
         pid = str(p.get("id"))
@@ -2625,7 +2629,7 @@ def shop_text(st: Mapping, shop_content: Mapping, celestial: Mapping, now: float
                 else "（暂未开放）")
         qty = int(p.get("quantity", 1) or 1)
         qty_txt = f"×{qty}" if qty > 1 else ""
-        lines.append(f"· [{p.get('id')}] {p.get('name')}{qty_txt}｜{price:,} 道痕｜{limit_txt}{lock}")
+        lines.append(f"· [{p.get('id')}] {p.get('name')}{qty_txt}｜{_format_game_number(price)} 道痕｜{limit_txt}{lock}")
         lines.append(f"    {p.get('description', '')}")
     lines.append("购买：#无尽购买 编号或名称[*数量]")
     return "\n".join(lines)
@@ -2657,14 +2661,14 @@ def buy_shop(st: Mapping, product_id: str, qty: int, now: float,
         return False, f"「{product['name']}」今日限购 {limit} 件（已购 {used}）。", st2, {}
     price = shop_price(product, celestial) * qty
     if int(st2.get("marks_total", 0) or 0) < price:
-        return False, (f"道痕不足：「{product['name']}」需 {price:,}"
-                       f"（持有 {int(st2.get('marks_total', 0) or 0):,}）。"), st2, {}
+        return False, (f"道痕不足：「{product['name']}」需 {_format_game_number(price)}"
+                       f"（持有 {_format_game_number(int(st2.get('marks_total', 0) or 0))}）。"), st2, {}
     st2["marks_total"] = int(st2.get("marks_total", 0) or 0) - price
     counts[pid] = used + qty
     st2["shop_counts"] = counts
     grant = int(product.get("quantity", 1) or 1) * qty
     if action == "clue":
-        return True, f"购入「{product['name']}」，耗道痕 {price:,}（余 {st2['marks_total']:,}）。", st2, {}
+        return True, f"购入「{product['name']}」，耗道痕 {_format_game_number(price)}（余 {_format_game_number(st2['marks_total'])}）。", st2, {}
     if action == "era":
         # 原版 grantEndlessDirectReward（endlessShop.js:105）：era 商品直接入账纪元积累，不入纳戒。
         if era_doc is None:
@@ -2672,11 +2676,11 @@ def buy_shop(st: Mapping, product_id: str, qty: int, now: float,
         from . import fashan as fashan_mod
         gained = fashan_mod.add_era(era_doc, grant)
         extra = "" if gained == grant else f"（超出上限，实得 +{gained}）"
-        return True, (f"购入「{product['name']}」×{grant}，耗道痕 {price:,}"
-                      f"（余 {st2['marks_total']:,}）｜纪元积累 +{gained}{extra}"
+        return True, (f"购入「{product['name']}」×{grant}，耗道痕 {_format_game_number(price)}"
+                      f"（余 {_format_game_number(st2['marks_total'])}）｜纪元积累 +{gained}{extra}"
                       f"（{fashan_mod.era_of(era_doc)}/{fashan_mod.ERA_CAP}）。"), st2, {}
-    return True, (f"购入「{product['name']}」×{grant}，耗道痕 {price:,}"
-                  f"（余 {st2['marks_total']:,}）。"), st2, {str(product["name"]): grant}
+    return True, (f"购入「{product['name']}」×{grant}，耗道痕 {_format_game_number(price)}"
+                  f"（余 {_format_game_number(st2['marks_total'])}）。"), st2, {str(product["name"]): grant}
 
 
 # ---------------------------------------------------------------- 劫境商人
@@ -2713,9 +2717,9 @@ def merchant_text(st: Mapping) -> str:
     if not offers:
         return "劫境行商尚未现身（先「#无尽下一关」推进一层）。"
     lines = ["--- 劫境商人 ---",
-             f"可用道痕：{int(st.get('marks', 0) or 0):,}（未带出）"]
+             f"可用道痕：{_format_game_number(int(st.get('marks', 0) or 0))}（未带出）"]
     for i, o in enumerate(offers, 1):
-        lines.append(f"{i}. {o['name']}×{o.get('qty', 1)}｜{o['price']:,} 道痕"
+        lines.append(f"{i}. {o['name']}×{o.get('qty', 1)}｜{_format_game_number(o['price'])} 道痕"
                      f"（{o['discount'] * 10:.1f} 折）")
         lines.append(f"    {o.get('desc', '')}")
     lines.append("购买：#劫境购买 1-4（本层有效）")
@@ -2731,14 +2735,14 @@ def buy_merchant(st: Mapping, idx: int, celestial: Mapping) -> tuple[bool, str, 
     offer = offers[i - 1]
     price = int(offer.get("price", 0) or 0)
     if int(st2.get("marks", 0) or 0) < price:
-        return False, (f"未带出的道痕不足（{int(st2.get('marks', 0) or 0):,}/{price:,}）。\n"
+        return False, (f"未带出的道痕不足（{_format_game_number(int(st2.get('marks', 0) or 0))}/{_format_game_number(price)}）。\n"
                        f"提示：道痕需在劫境内使用，撤离后才能进商店。"), st2, {}
     st2["marks"] = int(st2.get("marks", 0) or 0) - price
     offers.pop(i - 1)
     st2["merchant"] = offers
     grant = int(offer.get("qty", 1) or 1)
-    return True, (f"购入「{offer['name']}」×{grant}，耗道痕 {price:,}"
-                  f"（余 {st2['marks']:,}）。"), st2, {str(offer["name"]): grant}
+    return True, (f"购入「{offer['name']}」×{grant}，耗道痕 {_format_game_number(price)}"
+                  f"（余 {_format_game_number(st2['marks'])}）。"), st2, {str(offer["name"]): grant}
 
 
 # ---------------------------------------------------------------- 等级 / 排名

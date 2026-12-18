@@ -12,6 +12,7 @@ from core.combat import opening, run_1v1
 from core.combat.engine import Fighter
 from core.combat.loadout import build_fighter as real_build_fighter
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
@@ -42,6 +43,7 @@ def load_dark_fight(captures):
                                   item_lookup, *a, **kw)
 
     namespace = {
+        "_format_game_number": _format_game_number,
         "boss": boss,
         "extra_mod": extra_cultivation,
         "build_fighter": spy_build_fighter,

@@ -21,6 +21,10 @@ rng 约定：无随机（纯兑换）。
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import json
@@ -95,6 +99,24 @@ def list_text() -> str:
     return "\n".join(lines)
 
 
+def ge_catalog_data() -> list[dict[str, str]]:
+    """Grid-card rows for the full token shop catalog."""
+    rows = []
+    for item in ge_list():
+        price = int(item.get("出售价", 0) or 0)
+        tokens = [str(item.get("daibi") or "仙兽玉")]
+        second = str(item.get("daibi2") or "")
+        if second and second not in tokens:
+            tokens.append(second)
+        rows.append({
+            "name": str(item.get("name") or "未知商品"),
+            "cls": str(item.get("class") or "物品"),
+            "typ": str(item.get("type") or ""),
+            "price_label": " / ".join(f"{token} ×{_format_game_number(price)}" for token in tokens),
+        })
+    return rows
+
+
 def fulou_text(world: Mapping) -> str:
     rows = fulou_list()
     if not rows:
@@ -108,9 +130,31 @@ def fulou_text(world: Mapping) -> str:
         price = _price(e)
         tail = f"｜今日余 {max(0, limit - used)}/{limit}" if limit else ""
         lines.append(f"· {e.get('name')}（{e.get('class')}/{e.get('type')}）"
-                     f"｜{daibi} {price:,}{tail}")
+                     f"｜{daibi} {_format_game_number(price)}{tail}")
     lines += ["", "兑换：#天机符楼兑换 物品*数量"]
     return "\n".join(lines)
+
+
+def fulou_catalog_data(world: Mapping) -> list[dict[str, str]]:
+    """Grid-card rows for the invitation-gated talisman shop."""
+    bought = _bought_today(world)
+    rows = []
+    for item in fulou_list():
+        name = str(item.get("name") or "未知商品")
+        limit = int(item.get("每日限购", 0) or 0)
+        used = int(bought.get(name, 0) or 0)
+        daibi = str(item.get("daibi") or "")
+        price = _price(item)
+        label = f"{daibi} ×{_format_game_number(price)}"
+        if limit:
+            label += f"｜今日余 {max(0, limit - used)}/{limit}"
+        rows.append({
+            "name": name,
+            "cls": str(item.get("class") or "物品"),
+            "typ": str(item.get("type") or ""),
+            "price_label": label,
+        })
+    return rows
 
 
 def _today_key(now: float | None = None) -> str:
@@ -182,7 +226,7 @@ def exchange_fulou(doc: Any, inv: Mapping[str, int], stones_have: int,
     stones_cost = 0
     if daibi == "灵石":
         if stones_have < need:
-            return False, f"灵石不足！需要 {need:,}，当前 {stones_have:,}。", {}, 0
+            return False, f"灵石不足！需要 {_format_game_number(need)}，当前 {_format_game_number(stones_have)}。", {}, 0
         stones_cost = need
     else:
         have = int((inv or {}).get(daibi, 0) or 0)
@@ -194,7 +238,7 @@ def exchange_fulou(doc: Any, inv: Mapping[str, int], stones_have: int,
     delta[key] = delta.get(key, 0) + qty
     tail = f"｜全服今日余 {max(0, limit - used - qty)}/{limit}" if limit else ""
     return True, (f"成功兑换【{key}】×{qty}，"
-                  f"消耗{'灵石' if daibi == '灵石' else f'【{daibi}】'} ×{need:,}{tail}"), delta, stones_cost
+                  f"消耗{'灵石' if daibi == '灵石' else f'【{daibi}】'} ×{_format_game_number(need)}{tail}"), delta, stones_cost
 
 
 def craft_wheel(inv: Mapping[str, int], qty: int) -> tuple[bool, str, dict[str, int]]:

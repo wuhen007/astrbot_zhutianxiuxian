@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import math
 import time
@@ -143,7 +147,7 @@ def xinghai_sign(doc: PlayerDoc, now: float | None = None, reward_mult: float = 
     if ticket_count:
         delta["秘境之匙"] = ticket_count
     msg = (f"【星海之缘签到 · 第 {streak} 天】\n"
-           f"修为与血气各 +{gain:,}｜群星秘钥 ×1｜召唤次数 +1（现有 {st['draws']}）")
+           f"修为与血气各 +{_format_game_number(gain)}｜群星秘钥 ×1｜召唤次数 +1（现有 {st['draws']}）")
     save(doc, st)
     return True, msg, delta
 
@@ -155,12 +159,15 @@ def gacha(doc: PlayerDoc, times: int, now: float | None = None,
     now = time.time() if now is None else float(now)
     rng = rng or random.Random()
     st = state_of(doc)
-    count = max(0, int(st.get("draws", 0) or 0)) if exhaustive else max(1, min(10, int(times or 1)))
+    count = max(0, int(st.get("draws", 0) or 0)) if exhaustive else max(0, int(st.get("draws", 0) or 0))
     if not count:
         return False, "你没有爱莉希雅召唤次数。", {}
     if exhaustive:
         times = count
-    times = min(times, count)
+    else:
+        # 普通召唤固定消耗一次；多次抽取只能走明确的一键/疯狂召唤入口。
+        times = 1
+    times = min(max(1, int(times or 1)), count)
     st["draws"] -= times
     summaries: list[str] = []
     delta: dict[str, int] = {}
@@ -216,7 +223,7 @@ def gacha(doc: PlayerDoc, times: int, now: float | None = None,
                       + "\n".join(summaries[:20])
                       + f"\n天资：{aptitude_before or '平庸之资'}→{current_aptitude or aptitude_before or '平庸之资'}"
                       + f"\n奖励：{rewards_text}"
-                      + (f"｜修为+{cultivation_gain:,}｜血气+{xueqi_gain:,}" if xueqi_gain else "")
+                      + (f"｜修为+{_format_game_number(cultivation_gain)}｜血气+{_format_game_number(xueqi_gain)}" if xueqi_gain else "")
                       + f"｜剩余召唤次数 {st['draws']}"), delta
     head = "【疯狂召唤 · 爱莉希雅】" if times > 1 else "【召唤 · 爱莉希雅】"
     return True, f"{head}×{times}\n" + "\n".join(lines) + f"\n剩余召唤次数 {st['draws']}", delta
@@ -524,7 +531,7 @@ def anniversary_sign(doc: PlayerDoc, now: float | None = None,
         ext["xueqi"] = int(float(ext.get("xueqi", 0) or 0)) + blood
     delta = {"秘境之匙": tickets} if tickets else {}
     save(doc, st)
-    return True, (f"【周年签到 · 第 {streak} 天】血气+{blood:,}｜秘境之匙×{tickets}"), delta
+    return True, (f"【周年签到 · 第 {streak} 天】血气+{_format_game_number(blood)}｜秘境之匙×{tickets}"), delta
 
 
 def qianlong(doc: PlayerDoc, kind: str, times: int, inv: Mapping[str, int],

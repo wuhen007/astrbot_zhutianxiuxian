@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from datetime import date
 from typing import Any
@@ -119,6 +123,6 @@ def view_text(state: dict, group_id: str) -> str:
               if state.get("opened") else "发送 #石王助切 参与本群本周群事件")
     return "\n".join([
         f"【本周镇园石王·{king['name']}】", king["omen"],
-        f"群号：{group_id}", f"助切代价：每人 {CONTRIBUTION:,} 源石",
+        f"群号：{group_id}", f"助切代价：每人 {_format_game_number(CONTRIBUTION)} 源石",
         f"开切人数：{len(participants)}/{TARGET}", f"参与者：{names}", status,
     ])

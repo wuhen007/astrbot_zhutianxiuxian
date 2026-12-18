@@ -11,6 +11,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import copy
@@ -205,11 +209,11 @@ def buy_clue(w: dict, stones: int) -> tuple[bool, str, dict]:
     if w.get("clue"):
         return False, "你已有问仙线索（#探索问仙线索）。", w
     if stones < CLUE_COST:
-        return False, f"求取线索需 {CLUE_COST:,} 灵石（当前 {stones:,}）。", w
+        return False, f"求取线索需 {_format_game_number(CLUE_COST)} 灵石（当前 {_format_game_number(stones)}）。", w
     w["clue"] = True
     w["step"] = 0
     return True, (f"你重金求取，一位老者在雨夜留下一卷残图——问仙线索入手！\n"
-                  f"（消耗灵石 {CLUE_COST:,}；#探索问仙线索 循迹 {CLUE_STEPS} 处）"), w
+                  f"（消耗灵石 {_format_game_number(CLUE_COST)}；#探索问仙线索 循迹 {CLUE_STEPS} 处）"), w
 
 
 def explore_clue(w: dict) -> tuple[bool, str, dict]:
@@ -302,8 +306,8 @@ def claim_level(w: dict, level: int) -> tuple[bool, str, dict, dict]:
     r = level_reward(level)
     bonus = BONUS_REWARDS.get(level)
     tail = f"，额外「{bonus['name']}」仙道潜力 +{bonus['potential']}" if bonus else ""
-    return True, (f"【问仙令·领取】领取 {level} 级问仙令奖励：修为 +{r['exp_gain']:,}、血气 +{r['xueqi']:,}、"
-                  f"灵石 +{r['stones']:,}{tail}"), w, r
+    return True, (f"【问仙令·领取】领取 {level} 级问仙令奖励：修为 +{_format_game_number(r['exp_gain'])}、血气 +{_format_game_number(r['xueqi'])}、"
+                  f"灵石 +{_format_game_number(r['stones'])}{tail}"), w, r
 
 
 def claim_daily(w: dict, key: str, now: float) -> tuple[bool, str, dict]:

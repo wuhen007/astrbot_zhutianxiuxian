@@ -12,14 +12,14 @@
   {{ ui.group_head("修为前十", by_exp|length ~ " 人") }}
   <div class="IT">
     {% for p in by_exp %}
-      {{ ui.cell(p.name, p.realm, "{:,}".format(p.exp), loop.index) }}
+      {{ ui.cell(p.name, p.realm, p.exp, loop.index) }}
     {% endfor %}
   </div>
 
   {{ ui.group_head("富甲前十", by_stones|length ~ " 人") }}
   <div class="IT">
     {% for p in by_stones %}
-      {{ ui.cell(p.name, "", "{:,}".format(p.stones) ~ " 灵石", loop.index) }}
+      {{ ui.cell(p.name, "", p.stones ~ " 灵石", loop.index) }}
     {% endfor %}
   </div>
 </div>

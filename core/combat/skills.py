@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+try:
+    from ...infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -89,7 +93,7 @@ def _rejuvenate(atk_u, def_u, ctx) -> None:
         gained = atk_u.hp - before
     log = ctx.get("log")
     if isinstance(log, list):
-        log.append(f"【回春】{atk_u.name} 生机流转，回复 {gained:,} 气血")
+        log.append(f"【回春】{atk_u.name} 生机流转，回复 {_format_game_number(gained)} 气血")
 
 
 BUILTIN_SKILLS = (

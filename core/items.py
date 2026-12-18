@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import math
 import time
+from collections.abc import Mapping
 from typing import Any
 
 # W7-1：原版「道心果按品阶加道心、上限 500、按需服用不浪费」；数据表已有 6 种道心果。
@@ -47,15 +48,30 @@ def rarity_of(item: dict[str, Any]) -> int:
 
 
 def daoxin_qty(doc, item: dict[str, Any], qty: int) -> tuple[int, str]:
-    """道心果按需服用：返回 (实际服用颗数, 提示)。非道心丹药原样返回。
+    """按上限避免浪费道心果与心神恢复丹；返回 (实际服用颗数, 提示)。
 
-    道心近满时只取需要的几颗，剩余留在纳戒；已满则返回 0（调用方不扣物品）。
+    道心或心神近满时只取需要的几颗，剩余留在纳戒；已满则返回 0。
     """
     try:
         per = int(float(item.get("道心") or 0))
     except (TypeError, ValueError):
         per = 0
     if per <= 0 or str(item.get("type") or "") != "道心":
+        if str(item.get("type") or "") == "心神恢复":
+            try:
+                heart = max(0, int(float(item.get("heart") or 0)))
+            except (TypeError, ValueError, OverflowError):
+                heart = 0
+            if heart > 0:
+                from . import yuanshen
+                snapshot = doc.model_copy(deep=True)
+                current, cap = yuanshen.heart_of(snapshot)
+                if current >= cap:
+                    return 0, f"心神已满（{current}/{cap}），不必服用「{item.get('name', '心神丹')}」。"
+                actual = min(max(1, int(qty)), max(1, math.ceil((cap - current) / heart)))
+                note = (f"心神将满，只取 {actual} 颗（余 {int(qty) - actual} 颗留在纳戒）。"
+                        if actual < int(qty) else "")
+                return actual, note
         return max(1, int(qty)), ""
     cur = int(doc.ext.get("daoxin", 0) or 0)
     if cur >= DAOXIN_CAP:
@@ -291,6 +307,7 @@ def use_item(
     - HP/HPp 气血回复（固定值 / 上限比例），需调用方传聚合后 max_hp
     - type=洗髓 / linggen  灵根洗髓：按数量逐瓶抽取（洗根水、神心丹）
     - type=天资洗炼  提升天资等级（天命轮回丹），不改变灵根
+    - type=补天        重塑为天五灵根，每次固定消耗 1 颗并保留已投入的灵根觉醒阶数
     - type=闭关/凝仙/炼神/仙缘/神赐/魔道值/入魔  品质丹 buff（ext["buffs"]，次数消耗制）
     - type=器灵/锻造上限  炼器天赋提升 / 下次开炉扩容（需已评测炼器师）
     - potential/heart/wudao/xingyun/道心  直投累计字段
@@ -303,6 +320,19 @@ def use_item(
     if item.get("class") == "装备":
         return False, f"「{name}」是装备，请使用「#装备 {name}」穿戴。", doc, False
 
+    t = str(item.get("type") or "")
+    if t == "天药" and int(item.get("yuanshen") or 0) > 0:
+        return False, f"「{name}」需通过「#服食天药 {name}」炼化元神，不使用「#使用」。", doc, False
+    if name in {"神火丹", "九转神丹"}:
+        return False, f"「{name}」需通过「#服用{name}点燃神火」使用。", doc, False
+    if t == "性别":
+        return False, (f"「{name}」不通过「#使用」服用。性别设置请使用「#设置性别 男」或「#设置性别 女」；"
+                       "每个存档仅可设置一次。"), doc, False
+    if t == "突破":
+        return False, "「破境丹」会在境界突破时自动生效，成功率 +10 个百分点；请直接发送「#突破」，每次实际突破尝试消耗 1 颗。", doc, False
+    if t == "出金率":
+        return False, f"「{name}」会在秘境探索时由时代出金系统自动消耗，请发送「#秘境寻宝」，不要使用「#使用」。", doc, False
+
     restriction = consumable_use_restriction(doc, item)
     if restriction:
         return False, restriction, doc, False
@@ -312,6 +342,33 @@ def use_item(
     d = doc.model_copy(deep=True)
     parts: list[str] = []
     consume_qty = int(qty)
+
+    if t == "补天":
+        if not linggen_table:
+            return False, "当前缺少灵根数据，无法使用补天丹；本次未消耗。", doc, False
+        from . import linggen as _lg
+
+        target_row = next((row for row in linggen_table
+                           if isinstance(row, Mapping)
+                           and str(row.get("name") or "") == "天五灵根"), None)
+        if target_row is None:
+            return False, "灵根数据中缺少「天五灵根」，无法使用补天丹；本次未消耗。", doc, False
+        target = _lg.snapshot(target_row)
+        old_root = d.ext.get("linggen")
+        if isinstance(old_root, Mapping):
+            target["awaken"] = _lg.awaken_level(old_root)
+        d.ext["linggen"] = target
+        parts.append("灵根重塑为「天五灵根」，获得证道成帝资格")
+        consume_qty = 1
+
+    if t == "探灵" and name == "定灵珠":
+        if qty != 1:
+            return False, "定灵珠每次使用 1 颗；请发送「#使用 定灵珠 1」。", doc, False
+        from . import mentorship as _mentorship
+        ok, message = _mentorship.reveal_linggen(d)
+        if not ok:
+            return False, message, doc, False
+        return True, message, d, 1
 
     # 1) 修为
     if item.get("exp"):
@@ -356,7 +413,6 @@ def use_item(
             parts.append(f"气血回复 {healed} 点（当前 {int(d.ext['hp'])} / {max_hp}）")
 
     # 4) 天资与灵根分开处理：天命轮回丹提升天资等级，洗根水才重抽灵根。
-    t = str(item.get("type") or "")
     if t == "天资洗炼":
         ok, aptitude_msg, d, consume_qty = _use_aptitude_pill(d, qty, rng)
         if not ok:
@@ -447,16 +503,63 @@ def use_item(
     if buffs:
         d.ext["buffs"] = buffs
 
-    # 6) 直投累计字段（原版：潜力/心神/幸运/道心）
+    # 6) 直投累计字段；心神保存在元神子状态中，不写入旧的 ext["heart"]。
     for key, label, store in (
         ("potential", "仙道潜力", "potential"),
-        ("heart", "心神", "heart"),
         ("wudao", "悟道", "wudao"),
     ):
         if float(item.get(key) or 0) > 0:
             add = int(float(item[key])) * qty
             d.ext[store] = int(d.ext.get(store, 0) or 0) + add
             parts.append(f"{label} +{add}（累计 {d.ext[store]}）")
+    try:
+        heart_restore = max(0, int(float(item.get("heart") or 0)))
+    except (TypeError, ValueError, OverflowError):
+        heart_restore = 0
+    if heart_restore > 0 and t == "心神恢复":
+        from . import yuanshen as _yuanshen
+        restored, current, cap = _yuanshen.restore_heart(d, heart_restore * qty, now)
+        if restored:
+            parts.append(f"心神恢复 {restored}（当前 {current}/{cap}）")
+        elif not parts:
+            return False, f"心神已满（{current}/{cap}），未消耗「{name}」。", doc, False
+        else:
+            parts.append(f"心神已满（{current}/{cap}），未额外恢复")
+
+    try:
+        heart_max = max(0, int(float(item.get("heartMax") or 0)))
+    except (TypeError, ValueError, OverflowError):
+        heart_max = 0
+    if heart_max > 0 and t == "心神上限":
+        from . import yuanshen as _yuanshen
+        use_counts = dict(d.ext.get("item_use_counts") or {})
+        used_before = max(0, int(use_counts.get(str(name), 0) or 0))
+        try:
+            use_limit = max(0, int(item.get("useLimit") or 0))
+        except (TypeError, ValueError, OverflowError):
+            use_limit = 0
+        if use_limit and used_before + qty > use_limit:
+            return False, (f"「{name}」最多服用 {use_limit} 颗，已服用 {used_before} 颗；"
+                           "本次未消耗物品。"), doc, False
+        _yuanshen.heart_of(d, now)
+        requested_gain = heart_max * qty
+        gained = _yuanshen.raise_heart_limit(d, requested_gain)
+        if gained != requested_gain:
+            return False, (f"心神上限空间不足：本次需增加 {requested_gain} 点，"
+                           f"实际可增加 {gained} 点；为避免浪费，本次未消耗「{name}」。"), doc, False
+        if use_limit:
+            use_counts[str(name)] = used_before + qty
+            d.ext["item_use_counts"] = use_counts
+        parts.append(f"心神上限永久 +{gained}（当前 {_yuanshen.heart_max(d)}/{_yuanshen.HEART_HARD_CAP}）")
+
+    try:
+        insight = max(0, int(float(item.get("insight") or 0)))
+    except (TypeError, ValueError, OverflowError):
+        insight = 0
+    if insight > 0 and t == "功法感悟":
+        from . import trib as _trib
+        gained = _trib.add_insight(d, insight * qty)
+        parts.append(f"功法感悟 +{insight * qty}（累计 {gained}，可用「#分配功法感悟」分配）")
     if float(item.get("xingyun") or 0) > 0:
         buffs2 = dict(d.ext.get("buffs") or {})
         buffs2["lucky"] = {"times": 10 * qty, "bonus": float(item["xingyun"])}

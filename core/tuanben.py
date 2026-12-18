@@ -28,6 +28,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import json
 import random
 import time
@@ -393,9 +397,9 @@ def rank_text(w: Mapping, code: str, limit: int = 20) -> str:
     if not rows:
         return "--- 团本伤害榜 ---\n尚无战报。发 #迎战帝尊 打一场，或直接看 #团本战报。"
     total = sum(max(0, int(r[1])) for r in rows) or 1
-    lines = [f"--- 团本伤害榜 · 队伍 {code} ---", f"总伤害：{total:,}"]
+    lines = [f"--- 团本伤害榜 · 队伍 {code} ---", f"总伤害：{_format_game_number(total)}"]
     for i, (name, dmg) in enumerate(rows[:max(1, int(limit))], 1):
-        lines.append(f"{i:>2}. {name}｜{int(dmg):,}｜{int(dmg) * 100 / total:.1f}%")
+        lines.append(f"{i:>2}. {name}｜{_format_game_number(int(dmg))}｜{int(dmg) * 100 / total:.1f}%")
     return "\n".join(lines)
 
 
@@ -472,7 +476,7 @@ def mojun_settle(
     used = WEEKLY_LIMIT - weekly_left(w, uid, ts)
     note(w, f"{uid} 结算魔君奖励 ×{real}", ts)
     msg = (f"结算 {real} 轮（请求 {n}｜本周余 {free}｜令牌 {tokens}）："
-           f"灵石 +{MOJUN_STONES * real:,}，物品 {sum(items.values()):,} 件，"
+           f"灵石 +{_format_game_number(MOJUN_STONES * real)}，物品 {_format_game_number(sum(items.values()))} 件，"
            f"消耗【{TOKEN}】×{real}。本周已用 {used}/{WEEKLY_LIMIT}。")
     return True, msg, {
         "stones": MOJUN_STONES * real, "items": items,
@@ -570,7 +574,7 @@ def rules_text() -> str:
         "· 玩家复活：按已学且装备的生机技能顺序逐项尝试；技能未触发会继续尝试后续技能，普通技能成功后本场不再复活。者字秘未圆满可复活 1 次并恢复 100%，圆满后可复活 2 次（100%/55%）。",
         "· 伤害榜：原版 tuanben 不落伤害账本，本移植补 DPS 账本 + 战报（借鉴 TeamBoss 的 GardenRecord）。",
         f"· 普通讨伐 CD 24h（原版奖励文案误写 16h）；{MOJUN} 不吃 24h，改令牌 + 自然周 {WEEKLY_LIMIT} 次。",
-        f"· 魔君批量结算：#结算魔君奖励*N（# 可省，N ≤ {BATCH_LIMIT}），每轮 {MOJUN_STONES:,} 灵石 + 5 组奖励。",
+        f"· 魔君批量结算：#结算魔君奖励*N（# 可省，N ≤ {BATCH_LIMIT}），每轮 {_format_game_number(MOJUN_STONES)} 灵石 + 5 组奖励。",
         "· 不做：跨服三指令（#发布跨服团本 / #跨服团本列表 / #化身跨服加入团本）。",
         "· 本批不做：若陀龙王竞价团（TeamBoss 11 条）→ 已在 W8-D5 的 core/teamboss.py 单独落地；两套状态模型不兼容，勿混用。",
         "· 原版死链不搬：KilledTime / Reward / Boss_time / list_num / now_time / over_time / checkDateUpdate。",

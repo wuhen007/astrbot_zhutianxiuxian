@@ -13,6 +13,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any
 
@@ -184,8 +188,8 @@ def settle(cal: dict, row: dict, name: str, my_attack_power: int,
     atk = _original_grotto_roll(my_attack_power, s["build"], s["array_hp"], True, rng)
     dfn = _original_grotto_roll(holder_defense_power, hs["build"], hs["array_hp"], False, rng)
     if atk <= dfn:
-        return False, (f"「{name}」攻伐「{holder}」驻地 {place}，造成 {atk:,} 攻势，"
-                       f"却被 {dfn:,} 的护宗大阵尽数挡回。")
+        return False, (f"「{name}」攻伐「{holder}」驻地 {place}，造成 {_format_game_number(atk)} 攻势，"
+                       f"却被 {_format_game_number(dfn)} 的护宗大阵尽数挡回。")
     old_build = hs["build"]
     hs["place"] = s["place"]              # 原版：败方接手攻方旧驻地
     hs["build"] = max(0, old_build - 10)
@@ -193,7 +197,7 @@ def settle(cal: dict, row: dict, name: str, my_attack_power: int,
     s["place"], s["build"] = place, old_build
     commit(cal, name, s)
     commit(cal, holder, hs)
-    return True, (f"「{name}」以 {atk:,} 攻势破去「{holder}」{dfn:,} 防御，一举夺下 {place}！"
+    return True, (f"「{name}」以 {_format_game_number(atk)} 攻势破去「{holder}」{_format_game_number(dfn)} 防御，一举夺下 {place}！"
                   f"建设度继承 {old_build}，对方建设度降为 {hs['build']}、大阵尽碎。")
 
 
@@ -230,8 +234,8 @@ def vein(doc, s: dict, rows: list[dict], fund: int, level: int,
     p["vein_day"] = key
     p["contribution"] = int(p["contribution"] or 0) + gain
     commit_personal(doc, p)
-    return True, (f"开采「{s['place']}」灵脉：入袋 {gain:,} 灵石，宗门灵石池 +{pool_add:,}"
-                  f"（池上限 {pool_cap(level):,}）。个人贡献 +{gain:,}。"), gain, pool_add
+    return True, (f"开采「{s['place']}」灵脉：入袋 {_format_game_number(gain)} 灵石，宗门灵石池 +{_format_game_number(pool_add)}"
+                  f"（池上限 {_format_game_number(pool_cap(level))}）。个人贡献 +{_format_game_number(gain)}。"), gain, pool_add
 
 
 def build(s: dict, fund: int, realm_index: int) -> tuple[bool, str, int, int]:
@@ -241,10 +245,10 @@ def build(s: dict, fund: int, realm_index: int) -> tuple[bool, str, int, int]:
         return False, "本宗尚无驻地，无法建设。", 0, 0
     cost = s["build"] * BUILD_COST_PER_LEVEL
     if int(fund) < cost:
-        return False, f"宗门灵石池不足，还需 {cost:,} 灵石。", 0, 0
+        return False, f"宗门灵石池不足，还需 {_format_game_number(cost)} 灵石。", 0, 0
     add = max(0, int(realm_index)) // 7 + 1
     s["build"] += add
-    return True, (f"【宗门·建设】消耗宗门灵石 {cost:,}，建设度 +{add}（当前 {s['build']}）。"
+    return True, (f"【宗门·建设】消耗宗门灵石 {_format_game_number(cost)}，建设度 +{add}（当前 {s['build']}）。"
                   "建设度可提升洞天抢夺攻势。"), cost, add
 
 
@@ -255,11 +259,11 @@ def array_fix(s: dict, fund: int, amount: int) -> tuple[bool, str, int, int]:
     if amount <= 0:
         return False, "格式：「#维护护宗大阵 数量」（灵石数须为正整数）。", 0, 0
     if int(fund) < amount:
-        return False, f"宗门灵石池只有 {int(fund):,} 灵石，数量不足。", 0, 0
+        return False, f"宗门灵石池只有 {_format_game_number(int(fund))} 灵石，数量不足。", 0, 0
     hp_add = amount * ARRAY_HP_PER_STONE
     s["array_hp"] += hp_add
-    return True, (f"维护成功：灵石池 −{amount:,}，护宗大阵 +{hp_add:,} 血量"
-                  f"（当前 {s['array_hp']:,}）。"), amount, hp_add
+    return True, (f"维护成功：灵石池 −{_format_game_number(amount)}，护宗大阵 +{_format_game_number(hp_add)} 血量"
+                  f"（当前 {_format_game_number(s['array_hp'])}）。"), amount, hp_add
 
 
 def upkeep(s: dict, fund: int, level: int, now: float) -> tuple[bool, str, int]:
@@ -270,9 +274,9 @@ def upkeep(s: dict, fund: int, level: int, now: float) -> tuple[bool, str, int]:
         return False, f"当前无需维护，{int(left // 3600)} 小时后可再维护。", 0
     cost = max(1, int(level)) * UPKEEP_PER_LEVEL
     if int(fund) < cost:
-        return False, f"宗门维护需 {cost:,} 灵石，本宗灵石池储量不足。", 0
+        return False, f"宗门维护需 {_format_game_number(cost)} 灵石，本宗灵石池储量不足。", 0
     s["upkeep_at"] = float(now)
-    return True, f"宗门维护成功，扣除 {cost:,} 灵石，七日后需再维护。", cost
+    return True, f"宗门维护成功，扣除 {_format_game_number(cost)} 灵石，七日后需再维护。", cost
 
 
 def set_gate(s: dict, gate: int, max_realm: int) -> tuple[bool, str]:
@@ -341,7 +345,7 @@ def recruit(s: dict, fund: int, level: int, roots: list[dict],
         return False, "宗门弟子名额已满，请先「#升级宗门」扩编。", 0, None
     cost = recruit_cost(level)
     if int(fund) < cost:
-        return False, f"宗门灵石池不足，招募需 {cost:,} 灵石。", 0, None
+        return False, f"宗门灵石池不足，招募需 {_format_game_number(cost)} 灵石。", 0, None
     s["disciple_seq"] += 1
     root = _pick_root(roots, rng)
     spec = _pick(SPECIALTIES, rng)
@@ -360,7 +364,7 @@ def recruit(s: dict, fund: int, level: int, roots: list[dict],
     }
     s["disciples"].append(d)
     return True, (f"招募弟子 #{d['id']} {d['name']}｜{root['name']}｜{d['aptitude']}｜"
-                  f"{spec}｜忠诚 {d['loyalty']}。花费宗门灵石 {cost:,}。"), cost, d
+                  f"{spec}｜忠诚 {d['loyalty']}。花费宗门灵石 {_format_game_number(cost)}。"), cost, d
 
 
 def train(s: dict, fund: int, did: int) -> tuple[bool, str, int]:
@@ -373,10 +377,10 @@ def train(s: dict, fund: int, did: int) -> tuple[bool, str, int]:
         return False, "该弟子已培养至当前上限（5/5）。", 0
     cost = 10_000 * (lv + 1)
     if int(fund) < cost:
-        return False, f"宗门灵石池不足，培养需 {cost:,} 灵石。", 0
+        return False, f"宗门灵石池不足，培养需 {_format_game_number(cost)} 灵石。", 0
     d["train"] = lv + 1
     d["loyalty"] = min(100, int(d.get("loyalty") or 60) + 5)
-    return True, f"弟子 #{did} 培养至 {lv + 1}/5，忠诚 +5（{d['loyalty']}）。花费 {cost:,} 灵石。", cost
+    return True, f"弟子 #{did} 培养至 {lv + 1}/5，忠诚 +5（{d['loyalty']}）。花费 {_format_game_number(cost)} 灵石。", cost
 
 
 def assign(s: dict, did: int, spec: str) -> tuple[bool, str]:
@@ -413,8 +417,8 @@ def operate(s: dict, fund: int, level: int, now: float) -> tuple[bool, str, int]
     s["ops_at"] += days * DAY_SECONDS
     if int(fund) < cost:
         s["ops_streak"] = 0
-        s["ops_log"] = (s["ops_log"] + [f"运营中断：缺 {cost:,} 灵石"])[-10:]
-        return False, f"灵石池不足，无法维持 {days} 日运营（需 {cost:,} 灵石）。", 0
+        s["ops_log"] = (s["ops_log"] + [f"运营中断：缺 {_format_game_number(cost)} 灵石"])[-10:]
+        return False, f"灵石池不足，无法维持 {days} 日运营（需 {_format_game_number(cost)} 灵石）。", 0
     produced = {"药材": 0, "丹药": 0, "法器": 0, "灵石": 0}
     for d in active:
         mult = (SPECIALTY_RATE.get(d.get("specialty"), 1.0)
@@ -438,12 +442,12 @@ def operate(s: dict, fund: int, level: int, now: float) -> tuple[bool, str, int]
     for k in ("药材", "丹药", "法器"):
         s["store"][k] += produced[k]
     s["ops_streak"] = int(s["ops_streak"] or 0) + days
-    note = (f"结算 {days} 日：维护 −{cost:,}｜药材 +{produced['药材']}｜丹药 +{produced['丹药']}"
-            f"｜法器 +{produced['法器']}｜灵石 +{produced['灵石']:,}")
+    note = (f"结算 {days} 日：维护 −{_format_game_number(cost)}｜药材 +{produced['药材']}｜丹药 +{produced['丹药']}"
+            f"｜法器 +{produced['法器']}｜灵石 +{_format_game_number(produced['灵石'])}")
     s["ops_log"] = (s["ops_log"] + [note])[-10:]
     delta = -cost + produced["灵石"]
     return True, (f"【宗门运营】{note}｜连续运营 {s['ops_streak']} 日｜声望 {s['reputation']}。"
-                  f"净变动 {delta:+,} 灵石。"), delta
+                  f"净变动 {_format_game_number(delta, sign=True)} 灵石。"), delta
 
 
 def disciple_lines(s: dict, level: int = 1) -> list[str]:
@@ -469,8 +473,8 @@ def panel_lines(s: dict, fund: int, level: int, member_count: int, now: float) -
     return [
         "--- 宗门驻地 · 护宗大阵 ---",
         f"驻地：{place_txt}｜建设度 {s['build']}",
-        f"宗门等级 {level}｜成员 {member_count}｜灵石池 {int(fund):,}/{pool_cap(level):,}",
-        f"护宗大阵：{s['array_hp']:,} 血量（「#宗门挑战」计入守方战力）",
+        f"宗门等级 {level}｜成员 {member_count}｜灵石池 {_format_game_number(int(fund))}/{_format_game_number(pool_cap(level))}",
+        f"护宗大阵：{_format_game_number(s['array_hp'])} 血量（「#宗门挑战」计入守方战力）",
         f"宗门维护：{upkeep_txt}｜加入门槛：{gate_txt}",
         f"弟子 {len(s['disciples'])} 人（任职 {active}）｜声望 {s['reputation']}｜连续运营 {s['ops_streak']} 日",
         f"仓库：药材 {s['store']['药材']}｜丹药 {s['store']['丹药']}｜法器 {s['store']['法器']}",

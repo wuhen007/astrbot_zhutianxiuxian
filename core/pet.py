@@ -1168,6 +1168,64 @@ def habitat_pet_session(habitat_pet: Mapping, base_pets=()) -> dict:
                             "quality": quality, "type": pet_type, "traits": list(traits or []),
                             "instance_data": instance})
 
+
+def sync_habitat_pet_growth(habitat_pet: Mapping, fed_instance: Mapping) -> dict:
+    """Persist a fed pet's growth in its habitat record without recalling it."""
+    out = deepcopy(dict(habitat_pet))
+    legacy = _legacy_pet_schema(out)
+    snapshot_key = "纳戒数据" if "纳戒数据" in out else "inventory_snapshot"
+    snapshot = deepcopy(dict(out.get(snapshot_key) or {}))
+    fed_snapshot = fed_instance.get("instance_data")
+    if isinstance(fed_snapshot, Mapping):
+        snapshot.update(deepcopy(dict(fed_snapshot)))
+    else:
+        snapshot.update(deepcopy(dict(fed_instance)))
+    out[snapshot_key] = snapshot
+
+    level = max(1, int(_number(_pet_value(fed_instance, "level", "等级", 1), 1)))
+    quality = _pet_value(fed_instance, "quality", "品级", out.get("quality", out.get("品级", "仙胎")))
+    traits = _pet_value(fed_instance, "traits", "特性", out.get("traits", out.get("特性", [])))
+    pet_type = fed_instance.get("type", out.get("type", "战斗"))
+    if legacy:
+        out["等级"] = level
+        out["品级"] = quality
+        out["特性"] = list(traits or []) if isinstance(traits, (list, tuple)) else []
+        out["type"] = pet_type
+    else:
+        out["level"] = level
+        out["quality"] = quality
+        out["traits"] = list(traits or []) if isinstance(traits, (list, tuple)) else []
+        out["type"] = pet_type
+    return out
+
+
+def feed_habitat_pet(
+    resident: Mapping, food_name: str, quantity: int, food_rows, *,
+    habitat: Mapping, base_pets=(),
+) -> tuple[bool, str, dict | None, int]:
+    """Feed a resident directly and preserve its habitat slot and full snapshot."""
+    instance = habitat_pet_session(resident, base_pets)
+    ok, message, fed_instance, updated_habitat, gained = feed_active_pet(
+        instance, food_name, quantity, food_rows, habitat=habitat)
+    if not ok:
+        return False, message, None, 0
+    if not isinstance(updated_habitat, Mapping):
+        return False, "小世界栖息地状态异常，仙宠未喂养。", None, 0
+
+    updated = deepcopy(dict(updated_habitat))
+    residents_key = "pets" if isinstance(updated.get("pets"), list) else "栖息地"
+    residents = updated.get(residents_key)
+    if not isinstance(residents, list):
+        return False, "小世界栖息地名册异常，仙宠未喂养。", None, 0
+    index = next((i for i, entry in enumerate(residents)
+                  if isinstance(entry, Mapping)
+                  and str(entry.get("name") or "") == str(resident.get("name") or "")), None)
+    if index is None:
+        return False, "仙宠已离开小世界栖息地，请重新查看后再喂养。", None, 0
+    residents[index] = sync_habitat_pet_growth(residents[index], fed_instance)
+    updated[residents_key] = residents
+    return True, message, updated, gained
+
 def capture_wild_encounter(world: Mapping, talisman: str, rng: random.Random,
                            now=None, item_lookup=None, now_ms: int = 0) -> tuple[dict, dict]:
     """结算遭遇并清除成功/失败/过期状态；奖励仍由调用方原子写入背包。"""

@@ -12,6 +12,10 @@ shortcut：剑云海宝库按固定原版已有入口与三选机缘接线；原
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Callable, Mapping
 import random
 import secrets
@@ -557,10 +561,10 @@ def contribute(state: dict, uid: str, stones: int) -> tuple[bool, str, int]:
     row["members"] = members
     state["factions"][name] = row
     if row["level"] > level_of(before):
-        return True, (f"【势力·供奉】供奉 {amount:,} 灵石 → 贡献 +{points:,}；「{name}」升为 {row['level']} 级！"
-                      f"基金 {row['fund']:,}。"), points
-    return True, (f"【势力·供奉】供奉 {amount:,} 灵石 → 贡献 +{points:,}（势力共 {row['contribution']:,}）；"
-                  f"基金 {row['fund']:,}。"), points
+        return True, (f"【势力·供奉】供奉 {_format_game_number(amount)} 灵石 → 贡献 +{_format_game_number(points)}；「{name}」升为 {row['level']} 级！"
+                      f"基金 {_format_game_number(row['fund'])}。"), points
+    return True, (f"【势力·供奉】供奉 {_format_game_number(amount)} 灵石 → 贡献 +{_format_game_number(points)}（势力共 {_format_game_number(row['contribution'])}）；"
+                  f"基金 {_format_game_number(row['fund'])}。"), points
 
 
 def salary(state: dict, uid: str) -> tuple[int, str, str]:
@@ -582,11 +586,11 @@ def pay(state: dict, uid: str) -> tuple[bool, str, int]:
         return False, "你尚未加入任何势力，无俸可领。", 0
     row = state["factions"][name]
     if int(row.get("fund", 0) or 0) < amount:
-        return False, (f"「{name}」基金不足发俸（需 {amount:,}，现存 {int(row.get('fund', 0)):,}），"
+        return False, (f"「{name}」基金不足发俸（需 {_format_game_number(amount)}，现存 {_format_game_number(int(row.get('fund', 0)))}），"
                        f"快去 #势力贡献 数量 添些香火。"), 0
     row["fund"] = int(row["fund"]) - amount
     state["factions"][name] = row
-    return True, f"领取「{name}」俸禄 {amount:,} 灵石（{role}·{int(row.get('level', 1))} 级）。", amount
+    return True, f"领取「{name}」俸禄 {_format_game_number(amount)} 灵石（{role}·{int(row.get('level', 1))} 级）。", amount
 
 
 def list_text(state: Mapping, uid: str = "") -> str:
@@ -598,7 +602,7 @@ def list_text(state: Mapping, uid: str = "") -> str:
         members = row.get("members") or {}
         lines.append(
             f"{info['icon']}「{name}」{int(row.get('level', 1))} 级"
-            f"｜成员 {len(members)} 人｜基金 {int(row.get('fund', 0)):,}"
+            f"｜成员 {len(members)} 人｜基金 {_format_game_number(int(row.get('fund', 0)))}"
             f"｜门槛 第 {int(info['requirement']) + 1} 境"
             f"{' ← 你在此' if mine == name else ''}"
         )
@@ -615,12 +619,12 @@ def status_text(state: Mapping, uid: str) -> str:
     m = member_of(state, name, uid) or {}
     amount, _n, role = salary(state, uid)
     nxt = next_level_at(int(row.get("contribution", 0) or 0))
-    progress = (f"距 {level_of(row['contribution']) + 1} 级还需 {nxt - int(row['contribution']):,} 贡献"
+    progress = (f"距 {level_of(row['contribution']) + 1} 级还需 {_format_game_number(nxt - int(row['contribution']))} 贡献"
                 if nxt is not None else "已至 9 级（满）")
     return (f"--- {name} · {role} ---\n"
-            f"势力等级：{int(row.get('level', 1))} 级｜总贡献 {int(row.get('contribution', 0)):,}｜"
-            f"基金 {int(row.get('fund', 0)):,}\n"
-            f"你的贡献：{int(m.get('contrib', 0) or 0):,}｜每日俸禄 {amount:,} 灵石\n"
+            f"势力等级：{int(row.get('level', 1))} 级｜总贡献 {_format_game_number(int(row.get('contribution', 0)))}｜"
+            f"基金 {_format_game_number(int(row.get('fund', 0)))}\n"
+            f"你的贡献：{_format_game_number(int(m.get('contrib', 0) or 0))}｜每日俸禄 {_format_game_number(amount)} 灵石\n"
             f"{progress}")
 
 
@@ -791,8 +795,8 @@ def jyh_choose(doc: Any, choice: int,
         stones = JYH_STONES
         delta[JYH_PILL] = 3
         doc.stones = int(getattr(doc, "stones", 0) or 0) + stones
-        text = ("你选了**修炼资源**——灵石 {stones:,} 与剑云海圣药 ×3 归入纳戒，"
-                .format(stones=stones) + "剑海之水滋养道基。")
+        text = (f"你选了**修炼资源**——灵石 {_format_game_number(stones)} 与剑云海圣药 ×3 归入纳戒，"
+                "剑海之水滋养道基。")
         return True, text, delta, stones
     if choice == 2:
         delta[JYH_SWORD] = 1
@@ -958,7 +962,7 @@ def jian_vault_claim(doc: Any, kind: str, now: float,
         mult, grade = 5, "【鸿运嘉赏】"
     for name in items:
         gain[name] = gain.get(name, 0) + mult
-    msg = (f"【{title}·开启】\n作为剑云海传人，你获 {stones:,} 源石供奉。\n"
+    msg = (f"【{title}·开启】\n作为剑云海传人，你获 {_format_game_number(stones)} 源石供奉。\n"
            f"奖励等级：{grade}（每组 {mult} 份）\n"
            + "、".join(f"{k}×{v}" for k, v in gain.items()))
     return True, msg, gain, stones
@@ -974,7 +978,7 @@ SHOP_RANKS: dict[str, tuple[str, ...]] = {
 
 def shop_list(shop_rows: list, member_position: str, faction_name: str) -> list[str]:
     rows = [r for r in shop_rows if isinstance(r, Mapping)]
-    return [f"· {r.get('name')}｜{r.get('出售价', 0):,} 源石｜要求 {r.get('要求') or '无'}"
+    return [f"· {r.get('name')}｜{_format_game_number(r.get('出售价', 0))} 源石｜要求 {r.get('要求') or '无'}"
             for r in rows]
 
 
@@ -1001,5 +1005,5 @@ def shop_buy(shop_rows: list, member_position: str, faction_name: str,
     count = max(1, int(quantity))
     price = int(row.get("出售价", 0) or 0) * count
     if yuanshi_have < price:
-        return False, f"源石不足：「{row.get('name')}」需 {price:,}，持有 {yuanshi_have:,}。", {}
-    return True, f"兑换「{row.get('name')}」×{count}成功，扣除源石 {price:,}。", {str(row.get("name")): count}
+        return False, f"源石不足：「{row.get('name')}」需 {_format_game_number(price)}，持有 {_format_game_number(yuanshi_have)}。", {}
+    return True, f"兑换「{row.get('name')}」×{count}成功，扣除源石 {_format_game_number(price)}。", {str(row.get("name")): count}

@@ -17,6 +17,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -68,8 +72,8 @@ def war_text(doc: PlayerDoc, calamity: Mapping[str, Any]) -> str:
     mine = _sw(doc)
     return "\n".join([
         "--- 圣地大战 ---",
-        f"轮次：{int(w.get('round', 0) or 0)}｜全服军资：{int(w.get('fund', 0) or 0):,}/{FUND_GOAL:,}",
-        f"你的阵营：{mine.get('side') or '未站队'}｜个人战功：{int(mine.get('merits', 0) or 0):,}",
+        f"轮次：{int(w.get('round', 0) or 0)}｜全服军资：{_format_game_number(int(w.get('fund', 0) or 0))}/{_format_game_number(FUND_GOAL)}",
+        f"你的阵营：{mine.get('side') or '未站队'}｜个人战功：{_format_game_number(int(mine.get('merits', 0) or 0))}",
         "指令：#圣战站队 攻|守|观 → #战场行动 → #投入战资 源石数 → "
         "#查看战场榜 / #战功商店 / #战功兑换 名称",
     ])
@@ -106,7 +110,7 @@ def war_act(doc: PlayerDoc, calamity: dict[str, Any], now: float,
         st["merits"] = int(st.get("merits", 0) or 0) + 12
         _sw_save(doc, st)
         return True, (f"【战场行动 · {st['side']}】阵斩敌将——战功 +12"
-                      f"（现 {st['merits']:,}｜胜率 {chance:.0%}）。")
+                      f"（现 {_format_game_number(st['merits'])}｜胜率 {chance:.0%}）。")
     ext = getattr(doc, "ext", None)
     if isinstance(ext, dict):
         ext["hp"] = 1
@@ -129,7 +133,7 @@ def war_fund(doc: PlayerDoc, calamity: dict[str, Any], qty: int,
     st["merits"] = int(st.get("merits", 0) or 0) + 2 * qty
     _sw_save(doc, st)
     msg = (f"【投入战资】源石 ×{qty} 入账——个人战功 +{2 * qty}"
-           f"（全服军资 {w['fund']:,}/{FUND_GOAL:,}）。")
+           f"（全服军资 {_format_game_number(w['fund'])}/{_format_game_number(FUND_GOAL)}）。")
     if w["fund"] >= FUND_GOAL:
         w["fund"] = 0
         w["round"] = int(w.get("round", 0) or 0) + 1
@@ -155,7 +159,7 @@ def war_shop(doc: Any, content: Mapping[str, Any]) -> str:
     lines = ["--- 战功商店 ---"]
     for r in rows[:12]:
         if isinstance(r, dict):
-            lines.append(f"· {r.get('name', '?')}｜{int(r.get('price', 0) or 0):,} 战功"
+            lines.append(f"· {r.get('name', '?')}｜{_format_game_number(int(r.get('price', 0) or 0))} 战功"
                          f"｜{r.get('description', r.get('desc', ''))}")
     lines.append("兑换：#战功兑换 名称")
     return "\n".join(lines)
@@ -170,26 +174,26 @@ def war_exchange(doc: PlayerDoc, calamity: Mapping[str, Any], name: str,
     cost = int(row.get("price", 0) or 0)
     st = _sw(doc)
     if int(st.get("merits", 0) or 0) < cost:
-        return False, f"战功不足：{row.get('name')} 需 {cost:,}（现有 {st.get('merits', 0):,}）。", {}
+        return False, f"战功不足：{row.get('name')} 需 {_format_game_number(cost)}（现有 {_format_game_number(st.get('merits', 0))}）。", {}
     st["merits"] = int(st["merits"]) - cost
     _sw_save(doc, st)
     return True, (f"【战功兑换】{row.get('name')} ×1 已入纳戒"
-                  f"（消耗战功 {cost:,}｜余 {st['merits']:,}）。"), {str(row.get("name")): 1}
+                  f"（消耗战功 {_format_game_number(cost)}｜余 {_format_game_number(st['merits'])}）。"), {str(row.get("name")): 1}
 
 
 # ---------------------------------------------------------------- 游商
 
 def merchant_text() -> str:
     lines = ["--- 白须仙翁（唯一百分比装备）---"]
-    lines += [f"· #{i + 1} {n}｜{p:,} 源石｜{d}" for i, (n, p, d) in enumerate(IMPERIAL_GOODS)]
+    lines += [f"· #{i + 1} {n}｜{_format_game_number(p)} 源石｜{d}" for i, (n, p, d) in enumerate(IMPERIAL_GOODS)]
     lines.append("购买：#购买仙翁商品 编号（源石计价）")
     lines.append("")
     lines.append("--- 黑衣神秘人（神药与潜力丹）---")
-    lines += [f"· #{i + 1} {n}｜{p:,} 源石｜{d}" for i, (n, p, d) in enumerate(BLACK_GOODS)]
+    lines += [f"· #{i + 1} {n}｜{_format_game_number(p)} 源石｜{d}" for i, (n, p, d) in enumerate(BLACK_GOODS)]
     lines.append("购买：#购买黑市商品 编号")
     lines.append("")
     lines.append("--- 绝美仙子（红尘仙缘签）---")
-    lines.append(f"· #求取 问道签 / #求取 历练签 / #求取 寻缘签（{XIANGZI_COST:,} 灵石，效果持续 24 小时）")
+    lines.append(f"· #求取 问道签 / #求取 历练签 / #求取 寻缘签（{_format_game_number(XIANGZI_COST)} 灵石，效果持续 24 小时）")
     return "\n".join(lines)
 
 
@@ -200,10 +204,10 @@ def buy(doc: PlayerDoc, catalog: tuple[tuple[str, int, str], ...], idx: int,
     name, price, desc = catalog[idx - 1]
     if currency == "源石":
         if int((inv or {}).get("源石", 0) or 0) < price:
-            return False, f"{name} 需源石 {price:,}（现有 {int((inv or {}).get('源石', 0) or 0):,}）。", {}
+            return False, f"{name} 需源石 {_format_game_number(price)}（现有 {_format_game_number(int((inv or {}).get('源石', 0) or 0))}）。", {}
         return True, f"【仙缘一掷】{name} 已入纳戒——{desc}。", {"源石": -price, name: 1}
     if int(getattr(doc, "stones", 0) or 0) < price:
-        return False, f"{name} 需灵石 {price:,}。", {}
+        return False, f"{name} 需灵石 {_format_game_number(price)}。", {}
     doc.stones = int(getattr(doc, "stones", 0) or 0) - price
     return True, f"【仙缘一掷】{name} 已入纳戒——{desc}。", {name: 1}
 
@@ -213,7 +217,7 @@ def ask_sign(doc: PlayerDoc, sign: str, now: float | None = None) -> tuple[bool,
     if sign not in XIANGZI_SIGNS:
         return False, "用法：#求取 问道签 / #求取 历练签 / #求取 寻缘签。"
     if int(getattr(doc, "stones", 0) or 0) < XIANGZI_COST:
-        return False, f"求签需灵石 {XIANGZI_COST:,}（当前 {int(getattr(doc, 'stones', 0) or 0):,}）。"
+        return False, f"求签需灵石 {_format_game_number(XIANGZI_COST)}（当前 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}）。"
     now = time.time() if now is None else float(now)
     key, label = SIGN_EFFECTS[sign]
     raw_active = doc.ext.get("red_dust_signs")
@@ -222,7 +226,7 @@ def ask_sign(doc: PlayerDoc, sign: str, now: float | None = None) -> tuple[bool,
     doc.ext["red_dust_signs"] = active
     doc.stones -= XIANGZI_COST
     return True, (f"【红尘仙缘签·{sign}】一签入手：{label}，持续 24 小时。"
-                  f"已消耗灵石 {XIANGZI_COST:,}，剩余 {doc.stones:,}。")
+                  f"已消耗灵石 {_format_game_number(XIANGZI_COST)}，剩余 {_format_game_number(doc.stones)}。")
 
 
 def sign_bonus(doc: Any, effect: str, now: float | None = None) -> float:

@@ -8,6 +8,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Mapping
@@ -189,13 +193,13 @@ def _close(w: dict, years: int, now: float, defended: bool, rng: random.Random,
         w["phase"] = "dormant"
         w["big_due"] = int(years) + BIG_DELAY
         w["small_due"] = None
-        note += f" 大祭将于世界年 {w['big_due']:,} 降临。"
+        note += f" 大祭将于世界年 {_format_game_number(w['big_due'])} 降临。"
     else:
         w["phase"] = "dormant"
         w["cycle_start"] = int(years)
         w["small_due"] = int(years) + SMALL_INTERVAL
         w["big_due"] = None
-        note += f" 下一轮小祭将于世界年 {w['small_due']:,} 降临。"
+        note += f" 下一轮小祭将于世界年 {_format_game_number(w['small_due'])} 降临。"
     return note, ops
 
 
@@ -232,7 +236,7 @@ def advance(w: dict, years: int, now: float, stats: Any,
             notes.append(n); ops += o
         elif due - years <= WARNING_YEARS and w.get("warned_big_due") != due:
             w["warned_big_due"] = due
-            notes.append(f"【大祭万界·两千年预警】十口古棺同时震动，大祭将在世界年 {due:,} 降临。")
+            notes.append(f"【大祭万界·两千年预警】十口古棺同时震动，大祭将在世界年 {_format_game_number(due)} 降临。")
         return notes, ops
 
     regular_due = int(w["cycle_start"] or 0) + SMALL_INTERVAL
@@ -249,7 +253,7 @@ def advance(w: dict, years: int, now: float, stats: Any,
         notes.append(n); ops += o
     elif due - years <= WARNING_YEARS and w.get("warned_small_due") != due:
         w["warned_small_due"] = due
-        notes.append(f"【小祭万界·两千年预警】厄土高原黑雾翻涌，小祭将在世界年 {due:,} 降临。")
+        notes.append(f"【小祭万界·两千年预警】厄土高原黑雾翻涌，小祭将在世界年 {_format_game_number(due)} 降临。")
     return notes, ops
 
 
@@ -641,7 +645,7 @@ def fight(w: dict, doc: Any, stats: Any, years: int, now: float, rng: random.Ran
         w["damage"][uid] = int(w["damage"].get(uid) or 0) + max(0, damage)
         conclusion = (f"【守界成功】击溃 {len(b_team)} 名敌军，斩杀 {progress['emperor_kills']} 位仙帝级强者；"
                      f"累计仙帝击杀 {progress['total_emperor_kills']}/10。"
-                     f"守界者 {w['defenders']} 人，实战伤害 {damage:,}。")
+                     f"守界者 {w['defenders']} 人，实战伤害 {_format_game_number(damage)}。")
     else:
         defeat = apply_strange_sacrifice_defeat(doc, now, rng, encounter["enemy_type"])
         w["participants"][uid] = {"result": "loss", "killed": killed, "at": now}
@@ -675,7 +679,7 @@ def restore_highland(w: dict, years: int, now: float,
         "heaven_slash_until": 0, "last_outcome": {"reason": "管理员复苏", "at": now},
     })
     return _ok(f"【复苏厄土高原】三重永久标记已同清，祭礼纪年重置。"
-               f"下一轮小祭世界年 {w['small_due']:,}。", ops)
+               f"下一轮小祭世界年 {_format_game_number(w['small_due'])}。", ops)
 
 
 def repair_all(w: dict, is_admin: bool) -> tuple[bool, str, dict, list]:
@@ -707,17 +711,17 @@ def record_yongji(w: dict, players: list[tuple[str, str, str, int]], now: float,
 
 def status_text(w: dict, years: int) -> str:
     act = w["active"]
-    lines = [f"【诡异祭礼状态】世界年 {int(years):,}",
+    lines = [f"【诡异祭礼状态】世界年 {_format_game_number(int(years))}",
              f"阶段：{ {'dormant': '沉寂', 'small': '小祭进行中', 'big': '大祭进行中', 'destroyed': '高原永灭'}.get(w['phase'], w['phase'])}",
              f"累计：小祭 {w['small_count']} 轮 / 大祭 {w['big_count']} 轮 / 因果回溯 {w['rewinds']} 次",
              f"高原：{'彻底覆灭（不可逆，需 #复苏厄土高原）' if w['plateau_destroyed'] else '尚存'}"]
     if isinstance(act, dict):
         lines += [f"本场：{act['id']}　参战 {len(w['participants'])} 人　守界成功 {w['defenders']} 人",
-                  f"世界年 {act['start']:,} → {act['end']:,}（到期自动结算）",
-                  f"累计实战伤害 {sum(int(value or 0) for value in w['damage'].values()):,}"]
+                  f"世界年 {_format_game_number(act['start'])} → {_format_game_number(act['end'])}（到期自动结算）",
+                  f"累计实战伤害 {_format_game_number(sum(int(value or 0) for value in w['damage'].values()))}"]
     else:
         due = w["big_due"] if w["big_due"] is not None else w["small_due"]
-        lines.append(f"下轮：{'大祭' if w['big_due'] is not None else '小祭'} 世界年 {int(due or 0):,}")
+        lines.append(f"下轮：{'大祭' if w['big_due'] is not None else '小祭'} 世界年 {_format_game_number(int(due or 0))}")
     destruction = w.get("destruction_view")
     if isinstance(destruction, Mapping) and destruction.get("active"):
         protected = list((destruction.get("protected_planes") or {}).keys())
@@ -725,10 +729,10 @@ def status_text(w: dict, years: int) -> str:
             lines.append("自动位面毁灭：首轮待触发（10 秒）")
         else:
             next_year = int(destruction.get("next_world_year", 0) or 0)
-            lines.append(f"自动位面毁灭：下轮世界年 {next_year:,}；"
+            lines.append(f"自动位面毁灭：下轮世界年 {_format_game_number(next_year)}；"
                          f"本场救场 {'已用' if destruction.get('rescue_used') else '可用'}；"
                          f"护持 {'、'.join(protected) if protected else '无'}")
-    lines.append(f"天意一刀：{'生效至世界年 ' + format(int(w['heaven_slash_until']), ',') if int(w['heaven_slash_until']) > int(years) else '未生效'}")
+    lines.append(f"天意一刀：{'生效至世界年 ' + _format_game_number(int(w['heaven_slash_until'])) if int(w['heaven_slash_until']) > int(years) else '未生效'}")
     return "\n".join(lines)
 
 
@@ -737,7 +741,7 @@ def ancestor_text(w: dict) -> str:
     if not isinstance(act, dict):
         return "【诡异始祖状态】始祖沉眠，未开启祭礼。" if not w["plateau_destroyed"] else "【诡异始祖状态】厄土高原已彻底覆灭，始祖永不复生。"
     leaders = sorted(w.get("damage", {}).items(), key=lambda row: -int(row[1] or 0))[:3]
-    contribution = "、".join(f"{uid} {int(damage):,}" for uid, damage in leaders) or "暂无"
+    contribution = "、".join(f"{uid} {_format_game_number(int(damage))}" for uid, damage in leaders) or "暂无"
     return (f"【诡异始祖状态】{act['id']}\n"
             f"{ '首轮' if act.get('first') else '后续轮次'}　成功守界 {w['defenders']} 人\n"
             f"实战伤害榜：{contribution}")
@@ -751,7 +755,7 @@ def rank_text(w: dict) -> str:
     out = ["【扫平厄土高原贡献榜】按团队战实际造成伤害统计"]
     for i, (uid, damage) in enumerate(rows, 1):
         share = int(damage) * 100 // total
-        out.append(f"{i:>2}. {uid}　伤害 {int(damage):,}（{share}%）")
+        out.append(f"{i:>2}. {uid}　伤害 {_format_game_number(int(damage))}（{share}%）")
     return "\n".join(out)
 
 
@@ -760,7 +764,7 @@ def slash_text(w: dict, doc: Any, years: int, now: float) -> str:
     left_y = int(w["heaven_slash_until"]) - int(years)
     left_m = max(0, int(float(st.get("deathlock_until") or 0) - now) // 60)
     return (f"【天意一刀状态】\n"
-            f"诸天期限：{'尚余 ' + format(max(0, left_y), ',') + ' 世界年' if left_y > 0 else '已过'}\n"
+            f"诸天期限：{'尚余 ' + _format_game_number(max(0, left_y)) + ' 世界年' if left_y > 0 else '已过'}\n"
             f"你被斩道 {int(st.get('slash_count') or 0)} 次　"
             f"身灭道消：{'余 ' + str(left_m) + ' 分钟' if left_m else '无'}\n"
             f"斩道期间迎战门槛不变，但身灭道消 24h 内不可再战。")
@@ -806,8 +810,8 @@ def help_text() -> str:
 def rules_text() -> str:
     return "\n".join([
         "【诡异大祭 · 规则】",
-        f"1. 世界年周期：小祭每 {SMALL_INTERVAL:,} 年、大祭滞后 {BIG_DELAY:,} 年，"
-        f"每场持续 {ACTIVE_YEARS:,} 世界年；本移植纪年按原版 ÷10。",
+        f"1. 世界年周期：小祭每 {_format_game_number(SMALL_INTERVAL)} 年、大祭滞后 {_format_game_number(BIG_DELAY)} 年，"
+        f"每场持续 {_format_game_number(ACTIVE_YEARS)} 世界年；本移植纪年按原版 ÷10。",
         "2. 小祭：权柄 18/21 起独战 5 位仙帝，敌方攻、防、生命为玩家基值 ×3。",
         "3. 大祭：权柄 17/21 起迎战 10 名敌军；准仙帝战道祖军（×2），仙帝战仙帝军（×3），"
         "祭道战十大始祖（×5）。17 为本移植沿用相邻仙帝门槛，为原版权柄 20 准仙帝留出一档。",

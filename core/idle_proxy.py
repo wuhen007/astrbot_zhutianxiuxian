@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import re
@@ -121,8 +125,8 @@ def condense_spirit(doc: PlayerDoc) -> tuple[bool, str, PlayerDoc]:
         return False, "洞天之中已有灵身盘坐，可代行诸事。", doc
     xueqi = float(doc.ext.get("xueqi", 0) or 0)
     if doc.exp < SPIRIT_COST or xueqi < SPIRIT_COST:
-        return False, (f"凝聚洞天灵身需修为与血气各 {SPIRIT_COST:,}，"
-                       f"当前修为 {doc.exp:,}、血气 {int(xueqi):,}。"), doc
+        return False, (f"凝聚洞天灵身需修为与血气各 {_format_game_number(SPIRIT_COST)}，"
+                       f"当前修为 {_format_game_number(doc.exp)}、血气 {_format_game_number(int(xueqi))}。"), doc
     d = doc.model_copy(deep=True)
     d.exp -= SPIRIT_COST
     d.ext["xueqi"] = xueqi - SPIRIT_COST
@@ -140,8 +144,8 @@ def condense_deity(doc: PlayerDoc) -> tuple[bool, str, PlayerDoc]:
         return False, "你已经具有神祇了。", doc
     xueqi = float(doc.ext.get("xueqi", 0) or 0)
     if doc.exp < SPIRIT_COST or xueqi < SPIRIT_COST:
-        return False, (f"凝聚道宫神祇需修为与血气各 {SPIRIT_COST:,}，"
-                       f"当前修为 {doc.exp:,}、血气 {int(xueqi):,}。"), doc
+        return False, (f"凝聚道宫神祇需修为与血气各 {_format_game_number(SPIRIT_COST)}，"
+                       f"当前修为 {_format_game_number(doc.exp)}、血气 {_format_game_number(int(xueqi))}。"), doc
     d = doc.model_copy(deep=True)
     d.exp -= SPIRIT_COST
     d.ext["xueqi"] = xueqi - SPIRIT_COST

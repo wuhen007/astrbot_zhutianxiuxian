@@ -18,6 +18,10 @@
 
 from __future__ import annotations
 
+try:
+    from ...infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from typing import Any
 
 from .engine import Fighter
@@ -126,7 +130,7 @@ def suiyun_verdict(
             delta = float(old_row.get(col, 0) or 0) - float(new_row.get(col, 0) or 0)
             if delta > 0:
                 setattr(foe, attr, max(1, int(getattr(foe, attr) - delta)))
-                pressed.append(f"{col[2:]} -{int(delta):,}")
+                pressed.append(f"{col[2:]} -{_format_game_number(int(delta))}")
         foe.hp = min(foe.hp, foe.hp_max)
         # 同步降权柄档（原版 capRealmAuthorityForBattle 改境界字段 → 镇杀判定用压后值，
         # 故岁云持有者永远不会被同一场镇杀）

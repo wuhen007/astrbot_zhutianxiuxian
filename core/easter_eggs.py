@@ -11,6 +11,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -82,15 +86,15 @@ def yihongyuan(doc: PlayerDoc, now: float | None = None,
     now = time.time() if now is None else float(now)
     rng = rng or random.Random()
     if int(getattr(doc, "stones", 0) or 0) < YIHONG_COST:
-        return False, f"怡红院消费 {YIHONG_COST:,} 灵石起——身上不够。"
+        return False, f"怡红院消费 {_format_game_number(YIHONG_COST)} 灵石起——身上不够。"
     doc.stones = int(getattr(doc, "stones", 0) or 0) - YIHONG_COST
     yh_list = list(YIHONG_TEXT)
     text = yh_list[int(rng.random() * len(yh_list)) % len(yh_list)]
     if rng.random() < 0.10:
         doc.stones += YIHONG_COST * 2
-        return True, (f"【怡红院】{text}\n头牌亲自相送——灵石 {YIHONG_COST:,} "
-                      f"翻倍奉还（+{YIHONG_COST:,}）！")
-    return True, f"【怡红院】{text}（消费 {YIHONG_COST:,} 灵石）"
+        return True, (f"【怡红院】{text}\n头牌亲自相送——灵石 {_format_game_number(YIHONG_COST)} "
+                      f"翻倍奉还（+{_format_game_number(YIHONG_COST)}）！")
+    return True, f"【怡红院】{text}（消费 {_format_game_number(YIHONG_COST)} 灵石）"
 
 
 def steal(doc: PlayerDoc, target_inv: Mapping[str, int], now: float | None = None,

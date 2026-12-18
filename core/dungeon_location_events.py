@@ -8,6 +8,10 @@ collector have separate owners.
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -605,7 +609,7 @@ def _after_malignant(doc: Any, now: float, rng: Any,
             doc.exp = max(0, int(getattr(doc, "exp", 0) or 0) + amount)
             gained["exp"] = amount
             character["relation"] = 1
-            notes.append(f"石村柳神初次赐福，修为 +{amount:,}，剧情人物关系已建立。")
+            notes.append(f"石村柳神初次赐福，修为 +{_format_game_number(amount)}，剧情人物关系已建立。")
             return gained
     notes.extend(_meet_liushen_again(doc, rng))
     return gained

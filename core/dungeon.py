@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -13,13 +17,16 @@ _date_key = day_key
 WENXIAN_DUNGEON_CLUE_CHANCE = 0.01
 WENXIAN_DUNGEON_CLUE_PITY = 30
 
-# 与 core/extras.DUNGEON_TABLES 同一批表；此处按「可进入顺序」排序
+# 普通降临入口的副本表，覆盖原版秘境及各位面副本；此处按「可进入顺序」排序。
 TABLES: dict[str, str] = {
+    "秘境": "item/副本/地点列表",
     "仙府": "Timelimit/限定仙府",
     "禁地": "item/副本/禁地列表",
     "仙境": "item/副本/仙境列表",
     "下界八域": "item/副本/下界八域列表",
     "九天十地": "item/副本/九天十地",
+    "遮天位面": "item/副本/遮天宇宙列表",
+    "界海": "item/副本/界海列表",
 }
 
 FEE_RATE = 0.02
@@ -194,9 +201,9 @@ def begin_original_expedition(
         if fake_map:
             map_fee = 0 if pass_available or free_entry else 50_000
             if int(getattr(doc, "stones", 0) or 0) < map_fee:
-                return False, f"购买地图需 {map_fee:,} 灵石。", None
+                return False, f"购买地图需 {_format_game_number(map_fee)} 灵石。", None
             doc.stones = int(doc.stones) - map_fee
-            return False, f"仙府地图显示「{map_place}」，实为游乐场，损失 {map_fee:,} 灵石后未能入府。", None
+            return False, f"仙府地图显示「{map_place}」，实为游乐场，损失 {_format_game_number(map_fee)} 灵石后未能入府。", None
         name = map_place
 
     found = original_find(name, content)
@@ -223,9 +230,9 @@ def begin_original_expedition(
         quote["xueqi"] = 0
         quote["shouyuan"] = 0
         if int(getattr(doc, "stones", 0) or 0) < int(quote["price"]):
-            return False, f"仙府入府需 {int(quote['price']):,} 灵石。", None
+            return False, f"仙府入府需 {_format_game_number(int(quote['price']))} 灵石。", None
         if int(getattr(doc, "exp", 0) or 0) < int(quote["experience"]):
-            return False, f"进入仙府需积累 {int(quote['experience']):,} 修为。", None
+            return False, f"进入仙府需积累 {_format_game_number(int(quote['experience']))} 修为。", None
     route = quote.get("route") or {}
     minutes = original_duration_minutes(doc, kind, daofa_active, extra_reduction,
                                          configured_minutes or int(route.get("minutes", 0) or 0))
@@ -278,8 +285,8 @@ def begin_original_expedition(
     doc.state = "秘境中"
     doc.state_start = float(now)
     return True, (f"已开始「{map_place}」历练，预计 {minutes} 分钟后归来；"
-                  f"消耗 {action['price_paid']:,} 灵石、{action['experience_paid']:,} 修为、"
-                  f"{action['xueqi_paid']:,} 血气、{action['shouyuan_paid']:,} 寿元。"), action
+                  f"消耗 {_format_game_number(action['price_paid'])} 灵石、{_format_game_number(action['experience_paid'])} 修为、"
+                  f"{_format_game_number(action['xueqi_paid'])} 血气、{_format_game_number(action['shouyuan_paid'])} 寿元。"), action
 
 
 def plane_addict_rate(doc: Any, row: Mapping) -> float:
@@ -300,12 +307,15 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     境界/位面/灵根等门槛复用 original_entry_quote（free_entry 只免秘境之匙，不免资源，
     与原版 entryKeys = 0 语义一致）。
     """
-    if kind not in PLANE_ADDICT_KINDS and kind not in ("秘境", "禁地", "仙境"):
+    if kind not in PLANE_ADDICT_KINDS and kind not in ("仙府", "界海"):
         return False, "该位面暂未开放沉迷连探。"
-    from . import plane as plane_mod
-    count = max(1, min(ADDICT_MAX_COUNT, int(count or 1)))
-    st = plane_mod.state_of(doc)
-    current = str(st.get("current") or plane_mod.DEFAULT_PLANE)
+    try:
+        count = int(count)
+    except (TypeError, ValueError, OverflowError):
+        return False, f"沉迷组数需在 1-{ADDICT_MAX_COUNT} 之间。"
+    if count < 1 or count > ADDICT_MAX_COUNT:
+        return False, f"沉迷组数需在 1-{ADDICT_MAX_COUNT} 之间。"
+    current = current_plane_name(doc)
     found = original_find(place, content)
     if not found or found[1] != kind:
         return False, f"没有找到「{place}」的{kind}地点。"
@@ -317,18 +327,22 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     ext = getattr(doc, "ext", {}) or {}
     if isinstance(ext.get(PLANE_ADDICT_KEY), Mapping):
         return False, "已有进行中的位面沉迷，先发送原指令结算收获。"
+    if isinstance(ext.get("addiction"), Mapping):
+        return False, "已有普通沉迷秘境正在进行，请先发送 #沉迷收获结算，不能同时开启位面沉迷。"
+    if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
+        return False, f"道友正在「{getattr(doc, 'state', '历练中')}」中，无法开启位面沉迷。"
     mult = ADDICT_ROUNDS_PER_COUNT * count
     price = int(quote.get("price", 0) or 0) * mult
     experience = int(quote.get("experience", 0) or 0) * mult
     xueqi = int(quote.get("xueqi", 0) or 0) * mult
     shouyuan = int(quote.get("shouyuan", 0) or 0) * mult
     if price and int(getattr(doc, "stones", 0) or 0) < price:
-        return False, f"没有灵石寸步难行，攒到 {price:,} 灵石才够哦～"
+        return False, f"没有灵石寸步难行，攒到 {_format_game_number(price)} 灵石才够哦～"
     if experience and int(getattr(doc, "exp", 0) or 0) < experience:
-        return False, f"你需要积累 {experience:,} 修为，才能抵抗{kind}魔气！"
+        return False, f"你需要积累 {_format_game_number(experience)} 修为，才能抵抗{kind}魔气！"
     blood = int(ext.get("xueqi", 0) or 0)
     if xueqi and blood < xueqi:
-        return False, f"血气不足：需 {xueqi:,}。"
+        return False, f"血气不足：需 {_format_game_number(xueqi)}。"
     if shouyuan:
         try:
             from . import lifespan
@@ -370,7 +384,7 @@ def begin_plane_addiction(doc: Any, kind: str, place: str, count: int, now: floa
     doc.ext = ext
     doc.state = "历练中"
     doc.state_start = float(now)
-    cost_parts = [f"{label}×{amount:,}" for label, amount in
+    cost_parts = [f"{label}×{_format_game_number(amount)}" for label, amount in
                   (("灵石", price), ("修为", experience), ("血气", xueqi), ("寿元", shouyuan)) if amount]
     if entry_keys:
         cost_parts.append(f"秘境之匙×{entry_keys}")
@@ -456,8 +470,20 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
         return True, "本场副本已结算，未重复发放；仅回收本轮行动。", {}, {
             "won": True, "action": dict(action), "event_text": "", "duplicate": True}
     place = str(action.get("place") or row.get("name") or "")
+    from . import era as era_mod
+    gift_keys = ("岁月馈赠记录", "岁月馈赠次数", "suiyun_gift_charges")
+    gift_state_before = {key: (key in doc.ext, copy.deepcopy(doc.ext.get(key)))
+                         for key in gift_keys}
+    legacy_before = doc.ext.get("legacy_source")
+    legacy_gift_before = (isinstance(legacy_before, Mapping),
+                          "岁月馈赠次数" in legacy_before if isinstance(legacy_before, Mapping) else False,
+                          copy.deepcopy(legacy_before.get("岁月馈赠次数"))
+                          if isinstance(legacy_before, Mapping) else None)
+    current_rates = loot_rates if loot_rates is not None else secret_mod.DEFAULT_LOOT_RATES
+    effective_rates, pill_debits, hidden_chance, pill_name = era_mod.prepare_exploration_loot(
+        doc, inventory or {}, item_lookup, current_rates)
     loot = secret_mod.original_drop(
-        row, rng, loot_rates if loot_rates is not None else secret_mod.DEFAULT_LOOT_RATES,
+        row, rng, effective_rates,
         doc=doc, item_lookup=item_lookup)
     loot = dict(loot or {})
     has_tier = str(loot.get("tier") or "none") != "none"
@@ -526,6 +552,20 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
     for name, amount in malignant_items.items():
         side_items[str(name)] = side_items.get(str(name), 0) + int(amount or 0)
     notes = [*wish_notes, *location_notes, *malignant_notes, *after_event_notes]
+    if pill_name:
+        definition = item_lookup(pill_name) if item_lookup else {}
+        bonus = float((definition or {}).get("chujin", 50) or 0)
+        notes.append(f"【时代出金】「{pill_name}」效果生效，最高档出金率 +{bonus:g} 个百分点。")
+    for name, amount in pill_debits.items():
+        side_items[name] = side_items.get(name, 0) + int(amount)
+        notes.append(f"【时代出金】本次探索自动消耗「{name}」×{-int(amount)}。")
+    gift_items, gift_note = secret_mod.settle_suiyun_gift(
+        doc, receipt or f"{getattr(doc, 'uid', '')}:{place}:{round_no}",
+        raw_won, rng, item_lookup)
+    for name, amount in gift_items.items():
+        side_items[name] = side_items.get(name, 0) + int(amount)
+    if gift_note:
+        notes.append(gift_note)
     event_text = ""
     if raw_won:
         from . import wenxian
@@ -555,6 +595,20 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
                 loot_multiplier_state=multipliers)
         if isinstance(collected, Mapping):
             if collected.get("applied") is False:
+                for key, (present, value) in gift_state_before.items():
+                    if present:
+                        ext[key] = value
+                    else:
+                        ext.pop(key, None)
+                legacy_is_mapping, legacy_had_gift, legacy_gift_value = legacy_gift_before
+                current_legacy = ext.get("legacy_source")
+                if legacy_is_mapping and isinstance(current_legacy, Mapping):
+                    restored_legacy = dict(current_legacy)
+                    if legacy_had_gift:
+                        restored_legacy["岁月馈赠次数"] = legacy_gift_value
+                    else:
+                        restored_legacy.pop("岁月馈赠次数", None)
+                    ext["legacy_source"] = restored_legacy
                 return True, "本场副本已结算，未重复发放；仅回收本轮行动。", {}, {
                     "won": raw_won, "action": dict(action), "event_text": "",
                     "duplicate": True, "protector": dict(protector)}
@@ -601,8 +655,9 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
               "protector": dict(protector), "event_text": event_text,
               "duplicate": False,
               "resource_extra": 0}
-    text = f"【{place}】{'胜利' if raw_won else '战败'}，修为 +{resources['exp']:,}、血气 +{resources['xueqi']:,}。"
-    return True, "\n".join([text, *[f"{name}×{amount}" for name, amount in gains.items()], *notes]), gains, result
+    text = f"【{place}】{'胜利' if raw_won else '战败'}，修为 +{_format_game_number(resources['exp'])}、血气 +{_format_game_number(resources['xueqi'])}。"
+    item_lines = [f"{name}×{amount}" for name, amount in gains.items() if int(amount or 0) > 0]
+    return True, "\n".join([text, *item_lines, *notes]), gains, result
 
 
 def settle_plane_addiction(doc: Any, now: float, rng: Any, *, battle_runner=None,
@@ -825,9 +880,13 @@ def begin_sect_addiction(doc: Any, place: str, count: int, now: float,
     ext = getattr(doc, "ext", {}) or {}
     if isinstance(ext.get(PLANE_ADDICT_KEY), Mapping):
         return False, "已有进行中的沉迷行动，先发送 #沉迷收获。", 0
+    if isinstance(ext.get("addiction"), Mapping):
+        return False, "已有普通沉迷秘境正在进行，请先发送 #沉迷收获结算。", 0
+    if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
+        return False, f"道友正在「{getattr(doc, 'state', '历练中')}」中，无法开启宗门沉迷。", 0
     price = int(row.get("Price", 0) or 0) * ADDICT_ROUNDS_PER_COUNT * count
     if price and int(getattr(doc, "stones", 0) or 0) < price:
-        return False, f"没有灵石寸步难行，攒到 {price:,} 灵石才够哦～", 0
+        return False, f"没有灵石寸步难行，攒到 {_format_game_number(price)} 灵石才够哦～", 0
     if int(keys or 0) < count:
         return False, f"你没有足够数量的秘境之匙（需 {count} 把）。", 0
     doc.stones = max(0, int(getattr(doc, "stones", 0) or 0) - price)
@@ -857,7 +916,7 @@ def begin_sect_addiction(doc: Any, place: str, count: int, now: float,
     doc.state_start = float(now)
     return True, (f"开始探索「{row.get('name')}」宗门秘境 ×{count} 组：共 {rounds} 轮，"
                   f"总时长 {total_minutes} 分钟，逐轮自动结算。\n"
-                  f"消耗 灵石 {price:,}、秘境之匙×{count}（其中 {int(price * 0.05):,} 灵石注入宗门灵石池）。"
+                  f"消耗 灵石 {_format_game_number(price)}、秘境之匙×{count}（其中 {_format_game_number(int(price * 0.05))} 灵石注入宗门灵石池）。"
                   f"\n再次发送原指令或 #沉迷收获 查看进度并领取已到轮次。"), sect_fund_delta
 
 
@@ -1426,7 +1485,8 @@ def collect_original_dungeon_rewards(doc: Any, place: str, settlement_id: str,
             preferred_plane=daily.get("preferred_plane"),
             unavailable_planes=tuple(daily.get("dead_planes") or ()),
             treasure_names=tuple(daily.get("treasure_names") or ()),
-            tianjiao_list=tuple(daily.get("tianjiao_rows") or ()))
+            tianjiao_list=tuple(daily.get("tianjiao_rows") or ()),
+            merchant_gongfa=tuple(daily.get("merchant_gongfa") or ()))
         if changed:
             events["active"][-1]["source"] = "dungeon"
             events["active"][-1]["discovered_by"] = {
@@ -1608,6 +1668,21 @@ def original_find(name: str, content: Callable[[str], Any]) -> tuple[dict, str] 
     return None
 
 
+def current_plane_name(doc: Any) -> str:
+    """Return the player's canonical plane, including legacy numeric locations."""
+    from . import plane as plane_mod
+
+    ext = getattr(doc, "ext", {})
+    ext = ext if isinstance(ext, Mapping) else {}
+    state = ext.get("plane")
+    current = state.get("current") if isinstance(state, Mapping) else None
+    if current in (None, ""):
+        legacy = ext.get("legacy_source")
+        legacy = legacy if isinstance(legacy, Mapping) else {}
+        current = legacy.get("power_place", plane_mod.DEFAULT_PLANE)
+    return plane_mod.original_name(current) or plane_mod.DEFAULT_PLANE
+
+
 def original_entry_quote(
     doc: Any, row: Mapping, kind: str, plane: str | None = None,
     *, free_entry: bool = False, pass_available: bool = False,
@@ -1691,17 +1766,17 @@ def original_entry_quote(
     # 位面天骄独占专属零费用位面等规则由上层依据完整装备/体系状态判断。
     shortages = []
     if current < price:
-        shortages.append(f"灵石不足：需 {price:,}，当前 {current:,}。")
+        shortages.append(f"灵石不足：需 {_format_game_number(price)}，当前 {_format_game_number(current)}。")
     if max(0, int(getattr(doc, "exp", 0) or 0)) < experience:
-        shortages.append(f"修为不足：需 {experience:,}。")
+        shortages.append(f"修为不足：需 {_format_game_number(experience)}。")
     blood = int((getattr(doc, "ext", {}) or {}).get("xueqi", 0) or 0)
     if blood < xueqi:
-        shortages.append(f"血气不足：需 {xueqi:,}。")
+        shortages.append(f"血气不足：需 {_format_game_number(xueqi)}。")
     ext = getattr(doc, "ext", {}) or {}
     current_lifespan = int(ext.get("shouyuan", (int(getattr(doc, "realm_index", 0) or 0) + 1) * 500)
                             or 0) if isinstance(ext, Mapping) else 0
     if current_lifespan < lifespan:
-        shortages.append(f"寿元不足：需 {lifespan:,}。")
+        shortages.append(f"寿元不足：需 {_format_game_number(lifespan)}。")
     if shortages:
         return {"ok": False, "reason": "\n".join(shortages), "price": price,
                 "experience": experience, "xueqi": xueqi, "shouyuan": lifespan}
@@ -1797,4 +1872,4 @@ def rewards_of(row: Mapping, floor: int) -> tuple[int, int]:
 
 def brief(row: Mapping) -> str:
     return (f"{row.get('name')}（{row.get('Grade') or '副本'}）｜"
-            f"门票 {fee_of(row.get('Price', 0)):,} 灵石｜门槛第 {gate_of(row.get('Price', 0)) + 1} 境")
+            f"门票 {_format_game_number(fee_of(row.get('Price', 0)))} 灵石｜门槛第 {gate_of(row.get('Price', 0)) + 1} 境")

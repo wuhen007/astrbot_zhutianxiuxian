@@ -19,6 +19,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -231,7 +235,7 @@ def consume_light(doc: Any, kind: str, inv: Mapping[str, int],
     if not (st.get("fortune") or st.get("demon")):
         return False, "光阴三品唯【命运神道体】与【极道天魔】可炼。", {}
     if st["light_total"] >= LIGHT_CAP:
-        return False, f"光阴之力已臻上限（+{LIGHT_CAP:,} 三维）。", {}
+        return False, f"光阴之力已臻上限（+{_format_game_number(LIGHT_CAP)} 三维）。", {}
     if int((inv or {}).get(kind, 0) or 0) < 1:
         return False, f"你并没有【{kind}】。", {}
     gain = min(LIGHT_STEP, LIGHT_CAP - st["light_total"])
@@ -243,8 +247,8 @@ def consume_light(doc: Any, kind: str, inv: Mapping[str, int],
         ext["linggen"] = lg
     st["light_total"] = int(st["light_total"]) + gain
     save(doc, st)
-    return True, (f"【{kind}】化作长河倒灌己身——三维 +{gain:,}"
-                  f"（光阴总量 {st['light_total']:,}/{LIGHT_CAP:,}）。"), {kind: -1}
+    return True, (f"【{kind}】化作长河倒灌己身——三维 +{_format_game_number(gain)}"
+                  f"（光阴总量 {_format_game_number(st['light_total'])}/{_format_game_number(LIGHT_CAP)}）。"), {kind: -1}
 
 
 def demon_god(doc: Any, inv: Mapping[str, int]) -> tuple[bool, str, dict[str, int]]:
@@ -275,7 +279,7 @@ def panel(doc: Any) -> str:
              f"太阳体：第 {st['sun']} 阶｜太阴体：第 {st['moon']} 阶｜神王体：第 {st['king']} 阶",
              f"轮回：第 {st['samsara']}/9 转｜轮回点 {st['points']}"
              f"｜命运神道体：{'是' if st['fortune'] else '否'}｜极道天魔：{'是' if st['demon'] else '否'}",
-             f"光阴三维加成：+{st['light_total']:,}/{LIGHT_CAP:,}",
+             f"光阴三维加成：+{_format_game_number(st['light_total'])}/{_format_game_number(LIGHT_CAP)}",
              "指令：#太阳体觉醒 / #太阴体觉醒 / #神王体觉醒 / #轮回 / #供奉奇怪的石头 / "
              "#消耗轮回道果 / #消耗光阴火|光阴石|光阴水 / #消耗邪神道果"]
     return "\n".join(lines)

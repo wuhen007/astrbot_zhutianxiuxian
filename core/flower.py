@@ -27,6 +27,10 @@ shortcut（与原版的差异，均已在数值上折算而非省略）：
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import random
@@ -399,7 +403,7 @@ def evolve(doc: Any, inv: Mapping[str, int], asked: str, now: float,
         return False, f"纳戒里没有「{medium}」。", {}
     cost = evo_cost(level)
     if doc.exp < cost or _xueqi(doc) < cost:
-        return False, f"进化需修为与血气各 {cost:,}（当前 {int(doc.exp):,} / {_xueqi(doc):,}）。", {}
+        return False, f"进化需修为与血气各 {_format_game_number(cost)}（当前 {_format_game_number(int(doc.exp))} / {_format_game_number(_xueqi(doc))}）。", {}
 
     doc.exp = int(doc.exp) - cost
     _set_xueqi(doc, _xueqi(doc) - cost)
@@ -535,7 +539,7 @@ def wudao(doc: Any, inv: Mapping[str, int], now: float, rng: random.Random,
         mult, rate, label = 1, 1.0, "参悟花粉道则"
     cost = max(100_000, int(evo_cost(level) * 0.08 * rate))
     if doc.exp < cost or _xueqi(doc) < cost:
-        return False, f"悟道需修为与血气各 {cost:,}。", {}
+        return False, f"悟道需修为与血气各 {_format_game_number(cost)}。", {}
     doc.exp = int(doc.exp) - cost
     _set_xueqi(doc, _xueqi(doc) - cost)
     gain = int(DAO_RULES[level][2] * rng.uniform(0.9, 1.1) * mult
@@ -544,7 +548,7 @@ def wudao(doc: Any, inv: Mapping[str, int], now: float, rng: random.Random,
     _clamp(st)
     set_state(doc, st)
     tail = "道则圆满！可 #花粉渡劫 / #进化。" if cur + gain >= need else f"道韵 {cur + gain}/{need}"
-    return True, (f"「{label}」悟得道韵 +{gain}（{tail}）｜消耗修为与血气各 {cost:,}"
+    return True, (f"「{label}」悟得道韵 +{gain}（{tail}）｜消耗修为与血气各 {_format_game_number(cost)}"
                   + (f"｜今日 {st['dao_count']}/{WUDAO_DAILY_LIMIT}" if not ancestor
                      else f"｜本轮祖种 {st['seed_wudao']}/{SEED_WUDAO_LIMIT}")), {}
 
@@ -591,7 +595,7 @@ def super_fruit(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
     st["super_used"] = int(st["super_used"] or 0) + 1
     _clamp(st)
     set_state(doc, st)
-    return True, (f"【服用超级异果】修为与血气各 +{gain:,}｜未圆满道则尽数补齐｜"
+    return True, (f"【服用超级异果】修为与血气各 +{_format_game_number(gain)}｜未圆满道则尽数补齐｜"
                   f"根基损伤与始祖污染清零｜已服 {st['super_used']} 枚"), {}
 
 
@@ -611,7 +615,7 @@ def tribulation(doc: Any, now: float, rng: random.Random) -> tuple[bool, str, di
         return False, f"「{DAO_RULES[level][0]}」未圆满（{cur}/{need}），先 #花粉悟道。", {}
     cost = max(100_000, int(evo_cost(level) * rule[3]))
     if doc.exp < cost or _xueqi(doc) < cost:
-        return False, f"渡劫需修为与血气各 {cost:,}。", {}
+        return False, f"渡劫需修为与血气各 {_format_game_number(cost)}。", {}
     doc.exp = int(doc.exp) - cost
     _set_xueqi(doc, _xueqi(doc) - cost)
     fails = int(st["trib_fail"].get(str(level), 0) or 0)
@@ -642,7 +646,7 @@ def tribulation(doc: Any, now: float, rng: random.Random) -> tuple[bool, str, di
             pass
         return True, (f"【{rule[0]}·渡尽】{rule[1]} 阶段 {waves} 道雷劫尽数扛过！\n"
                       f"进化积淀 +{rule[6]}｜隐患 -{rule[7]}｜始祖污染 -{rule[8]}｜"
-                      f"消耗修为与血气各 {cost:,}"), {}
+                      f"消耗修为与血气各 {_format_game_number(cost)}"), {}
     doc.exp = int(int(doc.exp) * 0.85)
     _set_xueqi(doc, int(_xueqi(doc) * 0.85))
     st["risk"] = int(st["risk"]) + rule[4]
@@ -731,6 +735,6 @@ def panel(doc: Any, now: float) -> str:
     if level < 25:
         lines.append(f"下一境：第 {target} 境 · {level_name(target)}｜"
                      f"媒介 {media_of_quality(required_quality(target))}｜"
-                     f"修为与血气各 {evo_cost(level):,}")
+                     f"修为与血气各 {_format_game_number(evo_cost(level))}")
     lines.append("指令：#感应异变 / #进化 / #服用异果 / #净化隐患 / #花粉悟道 / #花粉渡劫 / #极尽蜕变")
     return "\n".join(lines)

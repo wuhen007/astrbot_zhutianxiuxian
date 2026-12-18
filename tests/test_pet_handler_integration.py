@@ -16,6 +16,7 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import patch
 
 from core import pet, sect_deep
+from core.command_args import command_tail, parse_name_quantity
 from core.player import PlayerDoc
 
 
@@ -38,6 +39,8 @@ def _load_handlers():
                 child.module = "core"
     env = {
         "CMD_PET_FEED": "#喂给仙宠",
+        "command_tail": command_tail,
+        "parse_name_quantity": parse_name_quantity,
         "PlayerDoc": PlayerDoc,
         "Mapping": Mapping,
         "pet": pet,
@@ -127,6 +130,7 @@ def _feeding_fixture(inventory):
         return PlayerDoc(**await db.get_player(doc.uid)), None
 
     host._require_player = MethodType(require_player, host)
+    host._msg_of = lambda event: event.message_str
     methods = _load_handlers()
     host._adm_tail = methods["_adm_tail"]
     host._pet_info = MethodType(methods["_pet_info"], host)

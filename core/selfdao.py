@@ -28,6 +28,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -151,14 +155,14 @@ def deduce(doc: PlayerDoc, now: float | None = None,
         return False, why, {}
 
     if _xueqi(doc) < LAYER_COST["exp"] or int(getattr(doc, "exp", 0) or 0) < LAYER_COST["exp"]:
-        return False, (f"推演需修为与血气各 {LAYER_COST['exp']:,}（当前 "
-                       f"{int(getattr(doc, 'exp', 0) or 0):,} / {_xueqi(doc):,}）。"), {}
+        return False, (f"推演需修为与血气各 {_format_game_number(LAYER_COST['exp'])}（当前 "
+                       f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。"), {}
     pot = int(float((getattr(doc, "ext", {}) or {}).get("potential", 0) or 0))
     if pot < LAYER_COST["potential"]:
         return False, f"仙道潜力不足：需 {LAYER_COST['potential']}（现有 {pot}）。", {}
     shouyuan = int(float((getattr(doc, "ext", {}) or {}).get("shouyuan", 0) or 0))
     if shouyuan <= LAYER_COST["shouyuan"]:
-        return False, f"推演需燃烧 {LAYER_COST['shouyuan']:,} 年寿元（现有 {shouyuan:,}）——先延寿。", {}
+        return False, f"推演需燃烧 {_format_game_number(LAYER_COST['shouyuan'])} 年寿元（现有 {_format_game_number(shouyuan)}）——先延寿。", {}
     try:
         from . import fashan as _fs
         if _fs.era_of(doc) < LAYER_COST["era"]:
@@ -299,8 +303,8 @@ def divine(doc: PlayerDoc, now: float | None = None,
     if _authority(doc) < 16:
         return False, "红尘仙路需权柄 ≥16（红尘仙境折算）方可窥探。"
     if int(getattr(doc, "stones", 0) or 0) < DIVINE_COST_STONES:
-        return False, (f"推演红尘仙需灵石 {DIVINE_COST_STONES:,}（原 500 万源石折算，"
-                       f"现有 {int(getattr(doc, 'stones', 0) or 0):,}）。")
+        return False, (f"推演红尘仙需灵石 {_format_game_number(DIVINE_COST_STONES)}（原 500 万源石折算，"
+                       f"现有 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}）。")
     doc.stones = int(getattr(doc, "stones", 0) or 0) - DIVINE_COST_STONES
     st["unlocked"] = True
     save(doc, st)
@@ -356,21 +360,21 @@ def live(doc: PlayerDoc, era: Mapping[str, Any] | None, now: float | None = None
     cost = max(1, int(LIFE_BASE_COST * (2 ** (n - 1)) * _era_cost(era)
                       * v["cost"] * min(2.0, 1 + st["ash"] * 0.1)))
     if int(getattr(doc, "exp", 0) or 0) < cost or _xueqi(doc) < cost:
-        return False, (f"第 {n} 世需修为与血气各 {cost:,}（当前 "
-                       f"{int(getattr(doc, 'exp', 0) or 0):,} / {_xueqi(doc):,}）。")
+        return False, (f"第 {n} 世需修为与血气各 {_format_game_number(cost)}（当前 "
+                       f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。")
     pot = int(float((getattr(doc, "ext", {}) or {}).get("potential", 0) or 0))
     if pot < n:
         return False, f"第 {n} 世需仙道潜力 {n} 点（现有 {pot}）。"
     shouyuan = int(float((getattr(doc, "ext", {}) or {}).get("shouyuan", 0) or 0))
     sy_cost = int(LIFE_SHOUYUAN * v["demon"] * n)
     if shouyuan <= sy_cost:
-        return False, f"第 {n} 世需燃烧 {sy_cost:,} 年寿元（现有 {shouyuan:,}）——先延寿。"
+        return False, f"第 {n} 世需燃烧 {_format_game_number(sy_cost)} 年寿元（现有 {_format_game_number(shouyuan)}）——先延寿。"
     try:
         from . import yuanshen as _ys
         _yst = _ys.ensure(doc)
         if int(_yst.get("cur", 0) or 0) < LIFE_YUANSHEN * n:
-            return False, (f"第 {n} 世需元神值 {LIFE_YUANSHEN * n:,}"
-                           f"（现有 {int(_yst.get('cur', 0) or 0):,}）。")
+            return False, (f"第 {n} 世需元神值 {_format_game_number(LIFE_YUANSHEN * n)}"
+                           f"（现有 {_format_game_number(int(_yst.get('cur', 0) or 0))}）。")
         _yst["cur"] = int(_yst["cur"]) - LIFE_YUANSHEN * n
         _ys.save(doc, _yst)
     except Exception:
@@ -420,8 +424,8 @@ def live(doc: PlayerDoc, era: Mapping[str, Any] | None, now: float | None = None
     save(doc, st)
     return True, (f"【逆活九世 · 第 {n} 世】一世沉浮，道果入腹"
                   f"（成功率 {chance:.0%}）——已逆活 {n}/9 世。\n"
-                  f"消耗修为血气各 {cost:,}、潜力 {n}、寿元 {sy_cost:,} 年、"
-                  f"元神 {LIFE_YUANSHEN * n:,}。冷却 30 分钟后 #逆活九世 继续。"), {}
+                  f"消耗修为血气各 {_format_game_number(cost)}、潜力 {n}、寿元 {_format_game_number(sy_cost)} 年、"
+                  f"元神 {_format_game_number(LIFE_YUANSHEN * n)}。冷却 30 分钟后 #逆活九世 继续。"), {}
 
 
 def panel(doc: Any, now: float | None = None) -> str:

@@ -1,11 +1,15 @@
 """道法仙术订阅体系（W6-2，对齐原版 XiuxianData.js / AdminSuper.js / UserStart.js）。
 
 shortcut: 原版三体系 extraCultivationLevelSum 用常数 2；原版 6 种令简化为本移植
-道具表实际存在的「遣龙令/遣虎令」；到期用读时惰性判定（无 0 点 cron）；
-开卡道具（日/周/月卡）与自动任务全套未移植。
+道具表实际存在的「遣龙令/遣虎令」；订阅到期用读时惰性判定（无 0 点 cron）；
+订阅卡时长按道具表移植，自动任务仍按首条指令惰性补领。
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any
 
@@ -16,6 +20,12 @@ FLAG = 2
 SUBSCRIBE_MS = 30 * 86400 * 1000      # 原版 2592000000 毫秒 = 30 天
 EXTRA_SUM = 2                          # shortcut: getExtraCultivationLevelSum 默认值
 GIFT_ITEMS = ("遣龙令", "遣虎令", "灵品秘境结算卡")
+SUBSCRIPTION_CARD_DAYS = {
+    "道法仙术一日卡": 1,
+    "道法仙术三日卡": 3,
+    "道法仙术周卡": 7,
+    "道法仙术月卡": 30,
+}
 
 
 def expire_if_needed(doc: PlayerDoc, now: float | None = None) -> PlayerDoc:
@@ -50,6 +60,31 @@ def open_for(doc: PlayerDoc, now: float) -> tuple[bool, str]:
                   f"（累计剩余 {remaining_days(d, now):.1f} 天）。")
 
 
+def consume_subscription_card(
+    doc: PlayerDoc, item_name: str, now: float
+) -> tuple[bool, str, PlayerDoc]:
+    """Activate/extend the subscription duration provided by a consumable card."""
+    days = SUBSCRIPTION_CARD_DAYS.get(str(item_name or "").strip())
+    if not days:
+        return False, "这不是可消耗的道法仙术卡。", doc
+    d = expire_if_needed(doc.model_copy(deep=True), now)
+    try:
+        current_end = float(d.ext.get("daofaxianshu_endtime", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        current_end = 0.0
+    now_ms = now * 1000
+    base = max(now_ms, current_end) if current_end > now_ms else now_ms
+    end = base + days * 86400 * 1000
+    d.ext["daofaxianshu"] = FLAG
+    d.ext["daofaxianshu_endtime"] = end
+    d.ext.setdefault("daofa_days", 0)
+    remaining = (end - now_ms) / 86400000
+    return True, (
+        f"已消耗「{item_name}」，道法仙术生效 {days} 天；"
+        f"当前累计剩余 {remaining:.1f} 天。"
+    ), d
+
+
 def gift(doc: PlayerDoc, now: float, mult: float = 1.0) -> tuple[bool, str, PlayerDoc, dict[str, int]]:
     """#道法赐福：每日一次，连续 7 天一轮，修为/血气 + 令/传送阵/结算卡。
 
@@ -78,7 +113,7 @@ def gift(doc: PlayerDoc, now: float, mult: float = 1.0) -> tuple[bool, str, Play
     if bonus_box:
         items["超越宝盒"] = 5
     lines = ["道法赐福：",
-             f"连续第 {days} 天｜修为 +{amount:,}｜血气 +{amount:,}",
+             f"连续第 {days} 天｜修为 +{_format_game_number(amount)}｜血气 +{_format_game_number(amount)}",
              f"遣龙令/遣虎令/灵品秘境结算卡 各 ×{tickets}｜位面传送阵 ×1"]
     if bonus_box:
         lines.append("满 7 天轮回：超越宝盒 ×5")
@@ -121,7 +156,7 @@ def buy_card(doc: PlayerDoc, tier: str, now: float) -> tuple[bool, str, PlayerDo
         return False, f"没有「{tier}」这种卡（可选：{'、'.join(CARDS)}）。", doc
     price = int(cfg["price"])
     if int(doc.stones) < price:
-        return False, f"{tier}需 {price:,} 灵石（当前 {int(doc.stones):,}）。", doc
+        return False, f"{tier}需 {_format_game_number(price)} 灵石（当前 {_format_game_number(int(doc.stones))}）。", doc
     d = doc.model_copy(deep=True)
     d.stones -= price
     cur = d.ext.get("daofa_card") if isinstance(d.ext.get("daofa_card"), dict) else {}
@@ -130,7 +165,7 @@ def buy_card(doc: PlayerDoc, tier: str, now: float) -> tuple[bool, str, PlayerDo
     left = (base + int(cfg["days"]) * 86400 - now) / 86400
     return True, (f"购得【{tier}】×{int(cfg['days'])} 天：秘境出金档 +{cfg['loot']}、"
                   f"签到灵石 +{cfg['sign']:.0%}、天骄冷却 -{cfg['tianjiao_cd']:.0%}"
-                  f"（剩余 {left:.1f} 天，花费 {price:,} 灵石）。"), d
+                  f"（剩余 {left:.1f} 天，花费 {_format_game_number(price)} 灵石）。"), d
 
 
 def card_bonus(doc: PlayerDoc, now: float) -> dict:

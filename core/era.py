@@ -21,15 +21,22 @@ shortcut（与原版差异）：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
+from datetime import datetime, timedelta
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Callable
 
 ERA_YEARS = 10_000          # 一个时代 1 万年
 DEFAULT_TICK_HOURS = 2.0    # 原版 cron：每 2 小时
 DEFAULT_YEARS_PER_TICK = 1_000
 MAX_CATCHUP_TICKS = 720     # 最多补 60 天
+SCHEDULE_VERSION = 2        # version 2 anchors ticks to Beijing wall-clock slots
+SHANGHAI_OFFSET_SECONDS = 8 * 3600
 SEAL_KEY = "seal"
 DEFAULT_SEAL = {"one": 0.99, "two": 0.5, "three": 0.25}   # 原版 SecretPlace.one/two/three
 
@@ -64,10 +71,28 @@ ERAS: tuple[dict[str, Any], ...] = (
 
 # ---------------------------------------------------------------- 状态与推导
 
+def _wall_slot(now: float, span: float) -> int:
+    """固定到北京时间整点周期；默认 2 小时对应 00/02/.../22 点。"""
+    # 配置仍允许调整 tick 间隔，但调度边界始终落在整点，避免出现
+    # 1.5 小时这类配置把时代推进排到 :30 分。
+    span_hours = max(1, int(round(float(span) / 3600)))
+    span_seconds = span_hours * 3600
+    return int((float(now) + SHANGHAI_OFFSET_SECONDS) // span_seconds)
+
+
+def _slot_timestamp(slot: int, span: float) -> float:
+    span_hours = max(1, int(round(float(span) / 3600)))
+    return int(slot) * span_hours * 3600 - SHANGHAI_OFFSET_SECONDS
+
+
 def default_state(now: float | None = None) -> dict[str, Any]:
+    now = float(now if now is not None else time.time())
+    slot = _wall_slot(now, DEFAULT_TICK_HOURS * 3600)
     return {
         "years_total": 0,
-        "last_tick": float(now if now is not None else time.time()),
+        "schedule_version": SCHEDULE_VERSION,
+        "last_tick_slot": slot,
+        "last_tick": _slot_timestamp(slot, DEFAULT_TICK_HOURS * 3600),
         SEAL_KEY: dict(DEFAULT_SEAL),
     }
 
@@ -95,6 +120,16 @@ def ensure(value: Mapping | None, now: float | None = None) -> dict[str, Any]:
         state["last_tick"] = 0.0
     if state["last_tick"] <= 0:
         state["last_tick"] = base["last_tick"]
+    try:
+        version = int(state.get("schedule_version", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        version = 0
+    if version >= SCHEDULE_VERSION:
+        state["schedule_version"] = SCHEDULE_VERSION
+        try:
+            state["last_tick_slot"] = int(state.get("last_tick_slot"))
+        except (TypeError, ValueError, OverflowError):
+            state.pop("last_tick_slot", None)
     seal = state.get(SEAL_KEY)
     seal = dict(seal) if isinstance(seal, Mapping) else {}
     state[SEAL_KEY] = {
@@ -136,6 +171,78 @@ def seal_rates(state: Mapping) -> tuple[float, float, float]:
     )
 
 
+def prepare_exploration_loot(doc: Any, inventory: Mapping[str, int],
+                             item_lookup: Callable[[str], Mapping | None] | None,
+                             rates: tuple[float, float, float]
+                             ) -> tuple[tuple[float, float, float], dict[str, int], float, str]:
+    """在一次真实秘境探索中自动消费出金率丹，并返回调整后的三档概率。
+
+    普通出金率丹支援本次探索；「岁月的馈赠」消耗一颗后支援 10 次探索，
+    同时沿用其隐藏奇遇结算。chujin 作为最高档出金率的百分点加成。
+    返回 (rates, signed_inventory_delta, hidden_chance, applied_item_name)。
+    """
+    from collections.abc import Mapping as _Mapping
+
+    ext = getattr(doc, "ext", {})
+    if not isinstance(ext, dict):
+        return tuple(rates), {}, 0.0, ""
+    inv = inventory if isinstance(inventory, _Mapping) else {}
+    lookup = item_lookup if callable(item_lookup) else (lambda _name: None)
+    legacy = ext.get("legacy_source")
+    legacy = legacy if isinstance(legacy, _Mapping) else {}
+    try:
+        gift_left = max(0, int(ext.get("岁月馈赠次数", ext.get(
+            "suiyun_gift_charges", legacy.get("岁月馈赠次数", 0))) or 0))
+    except (TypeError, ValueError, OverflowError):
+        gift_left = 0
+
+    item_name = ""
+    item_bonus = 0.0
+    hidden_chance = 0.0
+    debits: dict[str, int] = {}
+    if gift_left > 0:
+        item_name = "岁月的馈赠"
+        gift = lookup(item_name) or {}
+        item_bonus = max(0.0, float(gift.get("chujin", 50) or 0))
+        hidden_chance = min(1.0, max(0.0, float(gift.get("hiddenChance", 0.5) or 0)))
+    elif int(inv.get("岁月的馈赠", 0) or 0) > 0:
+        gift = lookup("岁月的馈赠") or {}
+        item_name = "岁月的馈赠"
+        item_bonus = max(0.0, float(gift.get("chujin", 50) or 0))
+        hidden_chance = min(1.0, max(0.0, float(gift.get("hiddenChance", 0.5) or 0)))
+        duration = 10
+        ext["岁月馈赠次数"] = duration
+        ext["suiyun_gift_charges"] = duration
+        if isinstance(legacy, dict):
+            legacy_copy = dict(legacy)
+            legacy_copy["岁月馈赠次数"] = duration
+            ext["legacy_source"] = legacy_copy
+        debits[item_name] = -1
+    else:
+        choices = []
+        for name, count in inv.items():
+            if int(count or 0) <= 0:
+                continue
+            item = lookup(str(name))
+            if not isinstance(item, _Mapping) or str(item.get("type") or "") != "出金率":
+                continue
+            try:
+                bonus = max(0.0, float(item.get("chujin") or 0))
+            except (TypeError, ValueError, OverflowError):
+                bonus = 0.0
+            if bonus > 0:
+                choices.append((bonus, str(name)))
+        if choices:
+            item_bonus, item_name = max(choices, key=lambda row: (row[0], row[1]))
+            debits[item_name] = -1
+
+    if not item_name:
+        return tuple(rates), debits, hidden_chance, item_name
+    one, two, three = (float(value) for value in rates)
+    adjusted = (one, two, min(1.0, max(0.0, three + item_bonus / 100.0)))
+    return adjusted, debits, hidden_chance, item_name
+
+
 def advice(row: Mapping) -> str:
     """修炼建议。
 
@@ -169,16 +276,28 @@ def tick(
     st = ensure(state, now)
     step = max(1, int(years_per_tick))
     span = max(1.0, float(tick_seconds))
-    elapsed = float(now) - float(st["last_tick"])
-    ticks = int(elapsed // span) if elapsed > 0 else 0
     info: dict[str, Any] = {"ticks": 0, "years": 0, "old": state_of(st["years_total"]),
                             "new": state_of(st["years_total"]), "changed": False}
+
+    current_slot = _wall_slot(float(now), span)
+    if int(st.get("schedule_version", 0) or 0) < SCHEDULE_VERSION \
+            or "last_tick_slot" not in st:
+        # Old last_tick values may have been reset during quiet hours. Preserve world
+        # years and establish one clean wall-clock anchor to avoid duplicate catch-up.
+        st["schedule_version"] = SCHEDULE_VERSION
+        st["last_tick_slot"] = current_slot
+        st["last_tick"] = _slot_timestamp(current_slot, span)
+        return st, info
+
+    stored_slot = int(st["last_tick_slot"])
+    ticks = current_slot - stored_slot
     if ticks <= 0:
         return st, info
     ticks = min(ticks, MAX_CATCHUP_TICKS)
     before = state_of(st["years_total"])
     st["years_total"] = int(st["years_total"]) + ticks * step
-    st["last_tick"] = float(st["last_tick"]) + ticks * span
+    st["last_tick_slot"] = stored_slot + ticks
+    st["last_tick"] = _slot_timestamp(st["last_tick_slot"], span)
     after = state_of(st["years_total"])
     info.update({
         "ticks": ticks,
@@ -295,16 +414,16 @@ def panel(state: Mapping, now: float, tick_seconds: float = DEFAULT_TICK_HOURS *
     one, two, three = seal_rates(st)
     lines = [
         "--- 当前时代 ---",
-        f"{cur['icon']} {cur['name']}｜第 {cur['epoch']} 纪元·第 {cur['years']:,} 年",
+        f"{cur['icon']} {cur['name']}｜第 {cur['epoch']} 纪元·第 {_format_game_number(cur['years'])} 年",
         f"{cur['desc']}",
         f"时代进度：{bar} {cur['years'] / ERA_YEARS:.1%}"
-        f"（{remain:,} 年后入{nxt['name']}，约 {hours_left:.1f} 小时）",
+        f"（{_format_game_number(remain)} 年后入{nxt['name']}，约 {hours_left:.1f} 小时）",
         "--- 天地法则 ---",
         f"练气：突破成功率 {cur['qi_rate'] * 100:+.0f}%｜消耗 ×{cur['qi_cost']:.1f}",
         f"炼体：突破成功率 {cur['body_rate'] * 100:+.0f}%｜消耗 ×{cur['body_cost']:.1f}",
         f"秘境出金：低 {one:.2f}｜中 {two:.2f}｜高 {three:.2f}",
         f"修行建议：{advice(cur)}",
-        f"世界总年数：{st['years_total']:,}｜被封印修士：{sealed_count} 人",
+        f"世界总年数：{_format_game_number(st['years_total'])}｜被封印修士：{sealed_count} 人",
     ]
     return "\n".join(lines)
 

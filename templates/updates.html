@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }}{% endblock %}
+{% block panelclass %}BG-text UPDATES-PANEL{% endblock %}
+
+{% block body %}
+<style>
+#panel.UPDATES-PANEL { padding: 16px 20px 12px; }
+#panel.UPDATES-PANEL .T { margin-bottom: 10px; padding-bottom: 7px; font-size: 17px; }
+#panel.UPDATES-PANEL .U-NAV { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:0 0 10px; color:#d8c38e; font-size:11px; }
+#panel.UPDATES-PANEL .U-PAGES { display:flex; flex-wrap:wrap; gap:4px; }
+#panel.UPDATES-PANEL .U-PAGE { border:1px solid rgba(205,174,104,.26); border-radius:9px; padding:2px 6px; color:#abb7c6; font-size:9px; }
+#panel.UPDATES-PANEL .U-PAGE.on { color:#f1d690; border-color:rgba(205,174,104,.72); background:rgba(205,174,104,.12); }
+#panel.UPDATES-PANEL .U-RELEASES { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#panel.UPDATES-PANEL .U-CARD { min-width:0; border:1px solid rgba(205,174,104,.2); border-radius:10px; padding:8px 9px; background:rgba(255,255,255,.035); }
+#panel.UPDATES-PANEL .U-HEAD { margin-bottom:5px; color:#f0d18a; font-size:11px; font-weight:700; }
+#panel.UPDATES-PANEL .U-SECTION { margin-top:4px; color:#bcc8d7; font-size:9px; font-weight:700; }
+#panel.UPDATES-PANEL .U-LINE { margin-top:3px; color:#c4cedb; font-size:9px; line-height:1.5; word-break:break-all; }
+#panel.UPDATES-PANEL .U-DETAIL { max-width:760px; margin:0 auto; }
+#panel.UPDATES-PANEL .U-DETAIL .U-LINE { font-size:11px; line-height:1.65; }
+#panel.UPDATES-PANEL .U-DETAIL .U-SECTION { margin-top:9px; font-size:11px; }
+#panel.UPDATES-PANEL .U-TOC { display:flex; flex-wrap:wrap; gap:4px 9px; margin:0 0 9px; font-size:9px; }
+#panel.UPDATES-PANEL .U-TOC a { color:#b7c4d3; text-decoration:none; }
+#panel.UPDATES-PANEL .U-EMPTY { padding:18px 8px; color:#c4cedb; text-align:center; font-size:12px; }
+#panel.UPDATES-PANEL .FT { margin-top:8px; }
+</style>
+
+{% if recent_updates and chapters %}
+  <div class="U-NAV"><span>最近 {{ update_count }} 条玩法调整与修复记录</span></div>
+  <div class="U-RELEASES">
+    {% for release in chapters %}
+      <section class="U-CARD">
+        <div class="U-HEAD">{{ release.label }}</div>
+        {% for section in release.sections %}
+          <div class="U-SECTION">{{ section.title }}</div>
+          {% for line in section["items"] %}<div class="U-LINE">· {{ line }}</div>{% endfor %}
+        {% endfor %}
+      </section>
+    {% endfor %}
+  </div>
+{% elif chapters %}
+  {% if archive %}
+    <div class="U-NAV">
+      <span>玩法调整与修复记录 · {{ total_releases }} 个版本</span>
+      {% if not html_archive %}<span>第 {{ page }}/{{ total_pages }} 页</span>{% endif %}
+    </div>
+    {% if html_archive %}
+      <nav class="U-TOC">
+        {% for release in chapters %}<a href="#{{ release.anchor }}">{{ release.label }}</a>{% endfor %}
+      </nav>
+    {% else %}
+      <div class="U-PAGES">
+        {% for item in directory %}<span class="U-PAGE{% if item.page == page %} on{% endif %}">{{ item.label }}</span>{% endfor %}
+      </div>
+    {% endif %}
+    <div class="U-RELEASES">
+      {% for release in chapters %}
+        <section class="U-CARD" id="{{ release.anchor }}">
+          <div class="U-HEAD">{{ release.label }}</div>
+          {% if html_archive %}
+            {% for section in release.sections %}
+              <div class="U-SECTION">{{ section.title }}</div>
+              {% for line in section["items"] %}<div class="U-LINE">· {{ line }}</div>{% endfor %}
+            {% endfor %}
+          {% else %}
+            {% for line in release.summary %}<div class="U-LINE">· {{ line }}</div>{% endfor %}
+          {% endif %}
+        </section>
+      {% endfor %}
+    </div>
+  {% else %}
+    <section class="U-CARD U-DETAIL">
+      <div class="U-HEAD">{{ chapters[0].label }}</div>
+      {% for section in chapters[0].sections %}
+        <div class="U-SECTION">{{ section.title }}</div>
+        {% for line in section["items"] %}<div class="U-LINE">· {{ line }}</div>{% endfor %}
+      {% endfor %}
+    </section>
+  {% endif %}
+{% else %}
+  <div class="U-EMPTY">{{ fallback }}</div>
+{% endif %}
+{% endblock %}

@@ -22,6 +22,10 @@ rng 约定：只用 rng.random()。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import json
 import inspect
 import math
@@ -538,7 +542,7 @@ def fusion_confirm(doc: Any, st: dict, rng: Callable[[], float], now_ms: float,
             "【道种融合·被打断！】", "",
             "一股狂暴气息袭来——有人在附近触发秘境禁制！",
             "你心神失守，融合失败！", "",
-            f"【损失】道种：{seed_name}（已损毁）｜血气 -{hp_loss:,}"]), events
+            f"【损失】道种：{seed_name}（已损毁）｜血气 -{_format_game_number(hp_loss)}"]), events
     if rng.random() >= rate:
         return "\n".join([
             "【道种融合·失败】", "",
@@ -596,14 +600,14 @@ def ignite_self(doc: Any, st: dict, rng: Callable[[], float],
     # 原版：雄厚根基是「门槛」而非消耗；失败另扣 5% 修为
     if int(getattr(doc, "exp", 0) or 0) < IGNITE_ENERGY or wallet.xueqi(doc) < IGNITE_ENERGY:
         return (f"【点燃神火·根基未足】苦修点燃神火需雄厚根基，"
-                f"修为/血气需各达 {IGNITE_ENERGY:,}。"), events
+                f"修为/血气需各达 {_format_game_number(IGNITE_ENERGY)}。"), events
     if rng.random() > 0.6:
         loss = int(int(getattr(doc, "exp", 0) or 0) * 0.05)
         doc.exp = max(0, int(doc.exp) - loss)
         return "\n".join([
             "【点燃神火·苦修失败】",
             "苦修引动神火，却始终差一线契机...道果震颤，神火未能成型。", "",
-            f"【损失】修为 -{loss:,}（道基受创）"]), events
+            f"【损失】修为 -{_format_game_number(loss)}（道基受创）"]), events
     sh = ignite(doc, st, "苦修", "下品", root="苦修·凡火")
     events["ignited"] = True
     return "\n".join([
@@ -681,7 +685,7 @@ def jilian_gate(doc: Any, st: dict) -> str | None:
                 f"（当前：{pot} 点）。")
     from . import wallet
     if int(getattr(doc, "exp", 0) or 0) < TRIB_ENERGY or wallet.xueqi(doc) < TRIB_ENERGY:
-        return f"【祭炼真我·本源不足】需 {TRIB_ENERGY:,} 修为和血气。"
+        return f"【祭炼真我·本源不足】需 {_format_game_number(TRIB_ENERGY)} 修为和血气。"
     return None
 
 
@@ -714,7 +718,7 @@ async def tribulation_run(doc: Any, st: dict, rng: Any,
 
     def bar(current: int) -> str:
         pct = max(0, min(100, int(current * 100 / hp_max)))
-        return f"剩余血量：{current:,}/{hp_max:,}（肉身完整度 {pct}%）"
+        return f"剩余血量：{_format_game_number(current)}/{_format_game_number(hp_max)}（肉身完整度 {pct}%）"
 
     emit("\n".join([
         "【祭炼真我·以天地为炉】", "",
@@ -817,7 +821,7 @@ async def tribulation_run(doc: Any, st: dict, rng: Any,
                 actual = hp - before
                 message = "\n".join([
                     f"【第二重·第{heal_index + 1}道淬炼】", "",
-                    f"道火淬炼｜{note}｜恢复 {actual:,} 点血量", "", bar(hp),
+                    f"道火淬炼｜{note}｜恢复 {_format_game_number(actual)} 点血量", "", bar(hp),
                 ])
                 delay = 3.5 if heal_index < len(heals) - 1 else 0.0
                 emit(message, delay, kind="heal", stage=stage["name"], hp=hp,
@@ -843,7 +847,7 @@ async def tribulation_run(doc: Any, st: dict, rng: Any,
                     damage = max(1, raw_damage)
                     hp = max(0, hp - damage)
                     outcome = {"damage": damage, "hp": hp, "dead": hp <= 0,
-                               "messages": [f"道火原始伤害 {damage:,}（防御/复活回调未接入）"]}
+                               "messages": [f"道火原始伤害 {_format_game_number(damage)}（防御/复活回调未接入）"]}
                 if "hp" in outcome:
                     hp = max(0, min(hp_max, int(outcome.get("hp") or 0)))
                     xg._set_hp(doc, hp)
@@ -854,9 +858,9 @@ async def tribulation_run(doc: Any, st: dict, rng: Any,
                 lines = [f"第{wave_no}道劫｜{note}"]
                 lines.extend(str(line) for line in outcome.get("messages", ()) or ())
                 if outcome.get("revival"):
-                    lines.append(f"道火致死时触发{outcome['revival']}，恢复至 {hp:,} 点并避过本道劫。")
+                    lines.append(f"道火致死时触发{outcome['revival']}，恢复至 {_format_game_number(hp)} 点并避过本道劫。")
                 elif not outcome.get("avoided"):
-                    lines.append(f"道火结算后实受 {int(outcome.get('damage', raw_damage) or 0):,} 点伤害。")
+                    lines.append(f"道火结算后实受 {_format_game_number(int(outcome.get('damage', raw_damage) or 0))} 点伤害。")
                 lines.extend(["", bar(hp)])
                 events["waves"].append({
                     "number": wave_no, "stage": stage["name"], "note": note,
@@ -882,14 +886,14 @@ async def tribulation_run(doc: Any, st: dict, rng: Any,
                 "乾坤炉鼎化去，一百零八道火消退。",
                 f"{name}坠落青石阶，通体焦黑、皮包骨头，一动也不能动。",
                 "外界哗然：妄自而为，烧废了！", "……（三日寂灭，生气渐消）", "",
-                f"剩余血量：1/{hp_max:,}（肉身完整度 0%·假死）",
+                f"剩余血量：1/{_format_game_number(hp_max)}（肉身完整度 0%·假死）",
             ]), 3.2, kind="fake_death", hp=1)
             hp = max(1, int(hp_max * 0.50))
             xg._set_hp(doc, hp)
             emit("\n".join([
                 "第五日。", f"{name}猛地睁眼，真我复苏！",
                 "一百零八处伤痕内，有火光跳动，圣焰滋养全身。", "炉火纯青，这一步走到了头。", "",
-                f"——道火劫报（真我复苏）——恢复 {max(0, hp - 1):,} 点血量", "", bar(hp),
+                f"——道火劫报（真我复苏）——恢复 {_format_game_number(max(0, hp - 1))} 点血量", "", bar(hp),
             ]), 2.4, kind="revival", hp=hp)
 
     rate = 0.30 + extremes_completed(doc) * 0.10 + min(daoyun / 5000.0, 0.10)

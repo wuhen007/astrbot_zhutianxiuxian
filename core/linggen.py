@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from collections.abc import Mapping, Sequence
 
@@ -208,7 +212,7 @@ def awaken(doc: PlayerDoc, now: float | None = None) -> tuple[bool, str, PlayerD
         return False, f"灵根已至 {AWAKEN_MAX} 阶觉醒（圆满），再无可醒之处。", doc
     cost = awaken_cost(level)
     if int(doc.stones) < cost:
-        return False, f"觉醒第 {level + 1} 阶需 {cost:,} 灵石（当前 {int(doc.stones):,}）。", doc
+        return False, f"觉醒第 {level + 1} 阶需 {_format_game_number(cost)} 灵石（当前 {_format_game_number(int(doc.stones))}）。", doc
     d = doc.model_copy(deep=True)
     d.stones -= cost
     inner = dict(d.ext["linggen"])
@@ -217,8 +221,8 @@ def awaken(doc: PlayerDoc, now: float | None = None) -> tuple[bool, str, PlayerD
     atk, dfn, hp, origin = stats_of(inner)
     return True, (
         f"【灵根觉醒·第 {level + 1} 阶】{inner.get('name')} 道韵内敛，四维再涨！\n"
-        f"攻击 +{atk:.0%}｜防御 +{dfn:.0%}｜生命 +{hp:.0%}｜生命本源 +{origin:,.0f} 气血\n"
-        f"消耗 {cost:,} 灵石，余 {int(d.stones):,}。"
+        f"攻击 +{atk:.0%}｜防御 +{dfn:.0%}｜生命 +{hp:.0%}｜生命本源 +{_format_game_number(origin, precision=0)} 气血\n"
+        f"消耗 {_format_game_number(cost)} 灵石，余 {_format_game_number(int(d.stones))}。"
     ), d
 
 
@@ -228,11 +232,11 @@ def awaken_text(doc: PlayerDoc) -> str:
         return "未洗炼灵根。"
     atk, dfn, hp, origin = stats_of(snap)
     level = awaken_level(snap)
-    nxt = "已圆满" if level >= AWAKEN_MAX else f"下一阶 {awaken_cost(level):,} 灵石"
+    nxt = "已圆满" if level >= AWAKEN_MAX else f"下一阶 {_format_game_number(awaken_cost(level))} 灵石"
     return (f"--- 灵根 · {snap.get('name')} ---\n"
             f"类型：{snap.get('type')}｜稀有度 {snap.get('rarity')}｜效率加成 +{float(snap.get('eff', 0) or 0):g}\n"
             f"觉醒：{level}/{AWAKEN_MAX} 阶（{nxt}）\n"
-            f"四维：攻击 +{atk:.0%}｜防御 +{dfn:.0%}｜生命 +{hp:.0%}｜生命本源 +{origin:,.0f} 气血")
+            f"四维：攻击 +{atk:.0%}｜防御 +{dfn:.0%}｜生命 +{hp:.0%}｜生命本源 +{_format_game_number(origin, precision=0)} 气血")
 
 
 def describe(snap: Mapping | None) -> str:

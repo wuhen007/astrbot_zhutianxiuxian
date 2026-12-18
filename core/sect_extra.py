@@ -14,6 +14,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -200,7 +204,7 @@ def summon_beast(doc: PlayerDoc, s: dict[str, Any], fund: int, level: int,
     if str(s.get("place") or "").strip() in ("", "0"):
         return False, "召唤神兽需先建立宗门驻地。", fund
     if fund < BEAST_COST:
-        return False, f"召唤神兽需宗门基金 {BEAST_COST:,}（当前 {fund:,}）。", fund
+        return False, f"召唤神兽需宗门基金 {_format_game_number(BEAST_COST)}（当前 {_format_game_number(fund)}）。", fund
     if s.get("beast"):
         return False, f"本宗已有护山神兽【{s['beast']}】。", fund
     roll = rng.random()
@@ -209,7 +213,7 @@ def summon_beast(doc: PlayerDoc, s: dict[str, Any], fund: int, level: int,
     s["beast_bless_ts"] = 0.0
     new_fund = fund - BEAST_COST
     return True, (f"召唤成功，神兽{s['beast']}投下一道分身，开始守护宗门；绑定后不可更换。"
-                  f"宗门基金 −{BEAST_COST:,}。"), new_fund
+                  f"宗门基金 −{_format_game_number(BEAST_COST)}。"), new_fund
 
 def _beast_reward_pool(beast: str, preferred: bool,
                        pools: Mapping[str, Any]) -> list[Mapping[str, Any]]:

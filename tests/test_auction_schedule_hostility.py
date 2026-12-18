@@ -12,12 +12,14 @@ class AuctionScheduleAndHostilityTests(unittest.TestCase):
     def stamp(self, hour, minute=0):
         return datetime(2026, 11, 15, hour, minute, tzinfo=self.tz).timestamp()
 
-    def test_windows_match_original_evening_schedule(self):
+    def test_windows_are_offset_from_even_hour_era_ticks(self):
         self.assertEqual(auction.open_kinds_at(self.stamp(19, 59)), set())
-        self.assertEqual(auction.open_kinds_at(self.stamp(20)), {"official"})
-        self.assertEqual(auction.open_kinds_at(self.stamp(21)), {"inner"})
-        self.assertEqual(auction.open_kinds_at(self.stamp(22, 59)), {"inner"})
-        self.assertEqual(auction.open_kinds_at(self.stamp(23)), set())
+        self.assertEqual(auction.open_kinds_at(self.stamp(20)), set())
+        self.assertEqual(auction.open_kinds_at(self.stamp(20, 10)), {"official"})
+        self.assertEqual(auction.open_kinds_at(self.stamp(21, 9)), {"official"})
+        self.assertEqual(auction.open_kinds_at(self.stamp(21, 10)), {"inner"})
+        self.assertEqual(auction.open_kinds_at(self.stamp(23, 9)), {"inner"})
+        self.assertEqual(auction.open_kinds_at(self.stamp(23, 10)), set())
 
     def test_enabled_lots_only_open_inside_window_and_registered_groups(self):
         w = auction.world_of({})
@@ -27,7 +29,7 @@ class AuctionScheduleAndHostilityTests(unittest.TestCase):
         notes, _ = auction.tick(w, self.stamp(19), pools, random.Random(1), {}, set())
         self.assertEqual(notes, [])
         self.assertIsNone(w["official"])
-        notes, _ = auction.tick(w, self.stamp(20), pools, random.Random(1), {}, {"official"})
+        notes, _ = auction.tick(w, self.stamp(20, 10), pools, random.Random(1), {}, {"official"})
         self.assertEqual(len(notes), 1)
         self.assertEqual(w["official"]["groups"], ["g1"])
 

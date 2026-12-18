@@ -18,6 +18,10 @@ shortcut：彼岸古法正文、权柄编辑器、冷却倍率、先天至宝融
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import time
 from collections.abc import Mapping
@@ -151,7 +155,7 @@ def add_materials(st: dict, bundle: Mapping[str, int]) -> dict[str, int]:
 
 def material_lines(st: Mapping) -> list[str]:
     bag = st.get("materials") or {}
-    return [f"{MATERIAL_NAMES[m['id']]} {int(bag.get(m['id'], 0) or 0):,}" for m in MATERIALS]
+    return [f"{MATERIAL_NAMES[m['id']]} {_format_game_number(int(bag.get(m['id'], 0) or 0))}" for m in MATERIALS]
 
 
 def treasure_bonus(st: Mapping) -> tuple[float, float]:

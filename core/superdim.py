@@ -16,6 +16,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from typing import Any, Mapping
 
@@ -255,7 +259,7 @@ def panel_text(doc: Any, st: Mapping[str, Any], now: float) -> str:
     online = isinstance(world, dict) and world.get("超维星界")
     lines = [
         "--- 超维之力 ---",
-        f"当前：{power:,.2f} 点｜每次行使权柄消耗 {POWER_COST} 点",
+        f"当前：{_format_game_number(power, precision=2)} 点｜每次行使权柄消耗 {POWER_COST} 点",
         f"产出：超维星界每现实小时 +{POWER_PER_HOUR} 点"
         + ("" if online else "（小世界尚未升华，产出为 0）"),
         f"累计：造物 {int(st.get('creates') or 0)} 次｜改写 {int(st.get('rewrites') or 0)} 次",

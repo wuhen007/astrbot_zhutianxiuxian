@@ -11,6 +11,10 @@ shortcut: 原版用 redis action 队列 + 定时任务结算；本移植落在 e
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from collections.abc import Mapping
 from typing import Any
@@ -121,9 +125,9 @@ def begin(doc: Any, land: Mapping[str, Any], kind: str, now: float) -> tuple[boo
         return False, "你已在前往途中，归来后才能再出发。"
     stones, sy_cost, exp_cost = _costs_of(land, 1)
     if stones and int(getattr(doc, "stones", 0) or 0) < stones:
-        return False, f"没有灵石寸步难行，攒到 {stones:,} 灵石才够哦～"
+        return False, f"没有灵石寸步难行，攒到 {_format_game_number(stones)} 灵石才够哦～"
     if exp_cost and int(getattr(doc, "exp", 0) or 0) < exp_cost:
-        return False, f"你需要积累 {exp_cost:,} 修为，才能抵抗{label}魔气！"
+        return False, f"你需要积累 {_format_game_number(exp_cost)} 修为，才能抵抗{label}魔气！"
     cur_sy = _lifespan_of(doc)
     if sy_cost and cur_sy < sy_cost:
         return False, "道友这点寿元就不要去了吧，免得原地坐化了。"
@@ -169,9 +173,9 @@ def begin_addiction(doc: Any, land: Mapping[str, Any], kind: str, count: int,
     mult = ADDICT_COST_MULT * count
     stones, sy_cost, exp_cost = _costs_of(land, mult)
     if stones and int(getattr(doc, "stones", 0) or 0) < stones:
-        return False, f"没有灵石寸步难行，攒到 {stones:,} 灵石才够哦～"
+        return False, f"没有灵石寸步难行，攒到 {_format_game_number(stones)} 灵石才够哦～"
     if exp_cost and int(getattr(doc, "exp", 0) or 0) < exp_cost:
-        return False, f"你需要积累 {exp_cost:,} 修为，才能抵抗{label}魔气！"
+        return False, f"你需要积累 {_format_game_number(exp_cost)} 修为，才能抵抗{label}魔气！"
     cur_sy = _lifespan_of(doc)
     if sy_cost and cur_sy < sy_cost:
         return False, "道友这点寿元就不要去了吧，免得原地坐化了。"
@@ -234,7 +238,7 @@ def settle(doc: Any, now: float, rng: Any | None = None) -> tuple[bool, str, dic
         doc.ext.pop(EXT_KEY, None)
         body = "、".join(f"{k}×{v}" for k, v in gains.items()) or "空手而归"
         return True, (f"【{label}·{name}】{who}归来：\n{body}"
-                      + (f"\n修为 +{exp_gain:,}" if exp_gain else "")), gains
+                      + (f"\n修为 +{_format_game_number(exp_gain)}" if exp_gain else "")), gains
     # 沉迷：按 7 分钟/轮批量结算已到轮次（原版首结算点在出发后一个间隔）
     interval = max(60.0, float(trip.get("interval") or ADDICT_MINUTES_PER_ROUND * 60))
     start_at = float(trip.get("start_at") or now)
@@ -253,10 +257,10 @@ def settle(doc: Any, now: float, rng: Any | None = None) -> tuple[bool, str, dic
     if due >= total:
         doc.ext.pop(EXT_KEY, None)
         return True, (f"【{label}·{name}】沉迷完成（{total} 轮）：\n{body}"
-                      + (f"\n修为 +{exp_sum:,}" if exp_sum else "")), gains
+                      + (f"\n修为 +{_format_game_number(exp_sum)}" if exp_sum else "")), gains
     left_min = int((start_at + interval * total - now) // 60) + 1
     return True, (f"【{label}·{name}】沉迷进度 {due}/{total} 轮，本轮收获：\n{body}"
-                  + (f"\n修为 +{exp_sum:,}" if exp_sum else "")
+                  + (f"\n修为 +{_format_game_number(exp_sum)}" if exp_sum else "")
                   + f"\n剩余约 {left_min} 分钟自动结算。"), gains
 
 

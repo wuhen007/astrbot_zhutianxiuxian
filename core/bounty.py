@@ -9,6 +9,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -45,9 +49,9 @@ def post_player_bounty(doc: PlayerDoc, state: dict[str, Any], target_uid: str,
     if not target_uid or target_uid == str(doc.uid):
         return False, "不能悬赏自己。"
     if reward < PLAYER_BOUNTY_MIN:
-        return False, f"玩家悬赏至少 {PLAYER_BOUNTY_MIN:,} 灵石。"
+        return False, f"玩家悬赏至少 {_format_game_number(PLAYER_BOUNTY_MIN)} 灵石。"
     if reward > int(doc.stones):
-        return False, f"灵石不足：悬赏需 {reward:,}，当前 {int(doc.stones):,}。"
+        return False, f"灵石不足：悬赏需 {_format_game_number(reward)}，当前 {_format_game_number(int(doc.stones))}。"
     rows = state.setdefault("player_bounties", [])
     if not isinstance(rows, list):
         rows = state["player_bounties"] = []
@@ -102,7 +106,7 @@ def bounty_text(doc: PlayerDoc, day_key: str, slot: int) -> tuple[str, list[dict
     pool = bounty_pool(str(doc.uid), day_key, auth)
     lines = ["--- 悬赏榜（今日）---"]
     for v in pool:
-        lines.append(f"· {v['name']}｜险度 {v['power']}｜赏金 {v['bounty']:,} 灵石")
+        lines.append(f"· {v['name']}｜险度 {v['power']}｜赏金 {_format_game_number(v['bounty'])} 灵石")
     lines.append("刺杀：#刺杀目标 名字（侠客，侠客令×1）")
     return "\n".join(lines), pool
 
@@ -130,7 +134,7 @@ def assassinate(doc: PlayerDoc, inv: Mapping[str, int], name: str,
     bounty = target["bounty"]
     doc.stones = int(getattr(doc, "stones", 0) or 0) + bounty
     return True, (f"【刺杀成功 · {target['name']}】暗影中的一刀终结了罪恶——\n"
-                  f"灵石 +{bounty:,}（成功率 {chance:.0%}）。"), {"侠客令": -1}
+                  f"灵石 +{_format_game_number(bounty)}（成功率 {chance:.0%}）。"), {"侠客令": -1}
 
 
 def rumors_text(day_key: str, rng_seed: str = "") -> str:

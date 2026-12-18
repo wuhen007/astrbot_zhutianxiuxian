@@ -19,6 +19,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from typing import Any, Mapping
@@ -145,10 +149,10 @@ def consume_mirror(doc: PlayerDoc, now: float | None = None,
     if int(getattr(doc, "realm_index", 0) or 0) + 1 < 10:
         return False, "神魂投影诸天需仙阶之体（练气 10 境起）。"
     if int(getattr(doc, "exp", 0) or 0) < MIRROR_COST:
-        return False, f"投影需修为与血气各 {MIRROR_COST:,}。"
+        return False, f"投影需修为与血气各 {_format_game_number(MIRROR_COST)}。"
     xq = int(float((getattr(doc, "ext", {}) or {}).get("xueqi", 0) or 0))
     if xq < MIRROR_COST:
-        return False, f"投影需修为与血气各 {MIRROR_COST:,}（血气不足）。"
+        return False, f"投影需修为与血气各 {_format_game_number(MIRROR_COST)}（血气不足）。"
     doc.exp = int(getattr(doc, "exp", 0) or 0) - MIRROR_COST
     ext = getattr(doc, "ext", {})
     ext["xueqi"] = xq - MIRROR_COST

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import random
 from typing import Any, Mapping
@@ -190,7 +194,7 @@ def resolve_trial(actor: PlayerDoc, master: PlayerDoc, attack: int,
             damage = max(0, int(attack) - mitigation)
         dealt = min(hp, damage)
         hp = max(0, hp - damage)
-        rounds.append(f"第{round_no}回合你对道祖虚影造成{dealt:,}点伤害")
+        rounds.append(f"第{round_no}回合你对道祖虚影造成{_format_game_number(dealt)}点伤害")
     share_trial_hp(master, hp)
     won = hp == 0
     if not won:
@@ -261,9 +265,9 @@ def grant_summary(grant: Mapping[str, Any]) -> str:
     lines = [
         f"已完成阶段任务{stage}{'，恭喜你成功出师！' if grant['graduated'] else ''}",
         "获得奖励：",
-        f"1. 修为×{int(grant['exp']):,}",
-        f"2. 血气×{int(grant['xueqi']):,}",
-        f"3. 灵石×{int(grant['stones']):,}",
+        f"1. 修为×{_format_game_number(int(grant['exp']))}",
+        f"2. 血气×{_format_game_number(int(grant['xueqi']))}",
+        f"3. 灵石×{_format_game_number(int(grant['stones']))}",
         f"师傅获得师徒积分×{int(grant['points'])}",
     ]
     if grant["items"]:

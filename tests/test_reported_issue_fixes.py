@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+from collections.abc import Mapping
 from types import MethodType, SimpleNamespace
 import unittest
 from pathlib import Path
@@ -38,6 +39,38 @@ def _extract_plugin_method(name, extra_globals=None):
 
 
 class ReportedIssueFixTests(unittest.TestCase):
+    def test_other_shore_resident_check_is_an_instance_method(self):
+        is_resident, _namespace = _extract_plugin_method(
+            "_osw_is_resident", {"Mapping": Mapping})
+        host = SimpleNamespace()
+        player = SimpleNamespace(ext={
+            "other_shore_session": {
+                "active": True, "world_id": "canglan-prime-v1"},
+            "plane": {"current": "彼岸世界"},
+        })
+        self.assertTrue(is_resident(host, player))
+
+    def test_other_shore_message_joiners_use_real_line_breaks(self):
+        handlers = {
+            node.name: node for node in PLUGIN_CLASS.body
+            if isinstance(node, ast.AsyncFunctionDef)
+        }
+        expected = {
+            "handle_other_shore", "handle_other_shore_status",
+            "handle_other_shore_coord", "handle_other_shore_observe",
+            "handle_other_shore_explore", "handle_other_shore_anchor",
+            "handle_other_shore_clear", "handle_other_shore_nearest",
+        }
+        self.assertTrue(expected <= handlers.keys())
+        for name in sorted(expected):
+            with self.subTest(handler=name):
+                escaped_newline = [
+                    node.value for node in ast.walk(handlers[name])
+                    if isinstance(node, ast.Constant)
+                    and node.value == r"\n"
+                ]
+                self.assertEqual(escaped_newline, [])
+
     def test_new_player_daily_stone_targets_fit_sign_in_income_and_scale(self):
         consume, earn, secret_runs = quest.requirements(1, 0)
         self.assertEqual((consume, earn, secret_runs), (200, 200, 2))
@@ -332,7 +365,8 @@ class ReportedIssueFixTests(unittest.TestCase):
                       and isinstance(node.value, ast.Name) and node.value.id == "pet"
                       and isinstance(node.slice, ast.Constant) and node.slice.value == "name"]
         self.assertEqual(wrong_refs, [])
-        self.assertIn("my_pet['name']", source)
+        self.assertIn("target_name = str(active_pet.get('name') or '')", source)
+        self.assertIn("目标：{target_name}", source)
 
     def test_pet_placement_requires_and_atomically_consumes_inventory(self):
         source = ast.unparse(HANDLERS["_place_pet_run"])

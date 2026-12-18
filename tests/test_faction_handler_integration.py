@@ -16,8 +16,10 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import patch
 
 from core import activity, dispatch, extra_cultivation, faction, plane, suiyun, yuanshi
+from core.command_args import command_tail, parse_name_quantity
 from core.player import PlayerDoc
 from infra.db import DataBase
+from infra.number_format import format_large_number as _format_game_number
 from infra.player_locks import PlayerLockPool
 
 
@@ -47,6 +49,7 @@ def _extract_handlers():
         type_ignores=[],
     )
     env = {
+        "_format_game_number": _format_game_number,
         "PlayerDoc": PlayerDoc,
         "activity": activity,
         "ac_mod": activity,
@@ -58,6 +61,8 @@ def _extract_handlers():
         "yuanshi": yuanshi,
         "random": random,
         "re": re,
+        "command_tail": command_tail,
+        "parse_name_quantity": parse_name_quantity,
         "secrets": secrets,
         "time": time,
         "day_key": __import__("core.clock", fromlist=["day_key"]).day_key,

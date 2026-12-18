@@ -21,6 +21,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from typing import Any, Mapping
 
 from . import authority, fashan
@@ -110,7 +114,7 @@ def have_of(doc: Any) -> dict[str, int]:
 
 def shortages(doc: Any, cost: Mapping[str, int]) -> list[str]:
     have = have_of(doc)
-    return [f"{k}需{v:,}，现有{have.get(k, 0):,}" for k, v in cost.items() if have.get(k, 0) < v]
+    return [f"{k}需{_format_game_number(v)}，现有{_format_game_number(have.get(k, 0))}" for k, v in cost.items() if have.get(k, 0) < v]
 
 
 def pay(doc: Any, cost: Mapping[str, int]) -> None:

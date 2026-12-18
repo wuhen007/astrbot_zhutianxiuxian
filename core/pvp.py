@@ -18,6 +18,10 @@ shortcut：仙帝威严·永寂、同宗门检查（本移植宗门名可改）�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -138,7 +142,7 @@ def rob_settle(a: Any, b: Any, winner: int, b_has_dummy: bool = False) -> tuple[
         da.update(stones=stolen + prior_modao, xueqi=qixue, modao=modao)
         db.update(stones=-stolen)
         return (f"经过一番大战，{a_name}击败了{b_name}，"
-                f"成功抢走 {stolen:,} 灵石，获得 {qixue:,} 血气"
+                f"成功抢走 {_format_game_number(stolen)} 灵石，获得 {_format_game_number(qixue)} 血气"
                 + (f"，魔道值 +{modao}" if modao else "") + "。"), da, db
     # A 败：有钱则反被劫 1/4，否则只挨打
     qixue = 100 * _realm1(b)
@@ -147,9 +151,9 @@ def rob_settle(a: Any, b: Any, winner: int, b_has_dummy: bool = False) -> tuple[
         lost = a_stones // ROB_COUNTER
         da.update(stones=-lost)
         db.update(stones=lost)
-        return (f"经过一番大战，{a_name}被{b_name}击败了，{b_name}获得 {qixue:,} 血气，"
-                f"{a_name} 真是偷鸡不成蚀把米，反被劫走 {lost:,} 灵石。"), da, db
-    return (f"经过一番大战，{a_name}被{b_name}击败了，{b_name}获得 {qixue:,} 血气，"
+        return (f"经过一番大战，{a_name}被{b_name}击败了，{b_name}获得 {_format_game_number(qixue)} 血气，"
+                f"{a_name} 真是偷鸡不成蚀把米，反被劫走 {_format_game_number(lost)} 灵石。"), da, db
+    return (f"经过一番大战，{a_name}被{b_name}击败了，{b_name}获得 {_format_game_number(qixue)} 血气，"
             f"{a_name} 偷鸡不成蚀把米，落荒而逃。"), da, db
 
 
@@ -170,5 +174,5 @@ def biwu_settle(a: Any, b: Any, winner: int) -> tuple[str, dict, dict]:
     if not _has_suiyun_no_demonic_value(win_doc):
         (da if winner == 0 else db)["modao"] = 1
     return (f"经过一番大战，{win_name}击败了{lose_name}获得胜利，"
-            f"{win_name} 获得 {q_win:,} 血气，{lose_name} 获得 {q_lose:,} 血气，"
-            f"双方各得 {stones:,} 灵石（以武会友）。"), da, db
+            f"{win_name} 获得 {_format_game_number(q_win)} 血气，{lose_name} 获得 {_format_game_number(q_lose)} 血气，"
+            f"双方各得 {_format_game_number(stones)} 灵石（以武会友）。"), da, db

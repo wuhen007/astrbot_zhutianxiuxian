@@ -17,6 +17,10 @@ rng 约定：只用 rng.random()。
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import time
@@ -94,7 +98,7 @@ def panel(doc: Any) -> str:
         rank = rank_of(rec) or RANKS[0]
         lines.append(f"你的身份：{ACADEMY_NAME}·{rec.get('分院') or '未择院'} {rec.get('身份')}")
         lines.append(f"流派：{branch_text(doc)}")
-        lines.append(f"每日俸禄：{rank['salary']:,} 源石"
+        lines.append(f"每日俸禄：{_format_game_number(rank['salary'])} 源石"
                      f"（{'今日已领' if str(rec.get('salary_day') or '') == _day_key() else '今日可领'}）")
     else:
         lines.append("你的状态：尚未入院")
@@ -139,12 +143,12 @@ def my_text(doc: Any, xg_level: int, stones_have: int) -> str:
              f"流派：{branch_text(doc)}",
              f"身份：{rec.get('身份')}",
              f"当前境界：仙古 {xg_level}/11 境",
-             f"每日俸禄：{rank['salary']:,} 源石｜今日俸禄：{'已领取' if claimed else '可领取'}"]
+             f"每日俸禄：{_format_game_number(rank['salary'])} 源石｜今日俸禄：{'已领取' if claimed else '可领取'}"]
     if nxt:
-        lines.append(f"下一身份：{nxt['name']}（{nxt['realm']}、{nxt['cost']:,} 源石）")
+        lines.append(f"下一身份：{nxt['name']}（{nxt['realm']}、{_format_game_number(nxt['cost'])} 源石）")
     else:
         lines.append("下一身份：已达最高院籍")
-    lines.append(f"持有源石：{stones_have:,}")
+    lines.append(f"持有源石：{_format_game_number(stones_have)}")
     return "\n".join(lines)
 
 
@@ -159,15 +163,15 @@ def promote(doc: Any, xg_level: int, stones_have: int) -> tuple[bool, str, int]:
     if xg_level < int(nxt["xg"]):
         return False, f"晋升{nxt['name']}需要达到{nxt['realm']}（仙古 {nxt['xg']} 境）。", 0
     if stones_have < int(nxt["cost"]):
-        return False, f"晋升{nxt['name']}需要 {nxt['cost']:,} 源石（持有 {stones_have:,}）。", 0
+        return False, f"晋升{nxt['name']}需要 {_format_game_number(nxt['cost'])} 源石（持有 {_format_game_number(stones_have)}）。", 0
     cur = rank_of(rec) or RANKS[0]
     rec["身份"] = nxt["name"]
     rec["最近晋升时间"] = time.time()
     return True, ("\n".join([
         "【院籍晋升】",
         f"你由{cur['name']}晋升为{nxt['name']}。",
-        f"消耗：{nxt['cost']:,} 源石",
-        f"每日俸禄提升至：{nxt['salary']:,} 源石"])), int(nxt["cost"])
+        f"消耗：{_format_game_number(nxt['cost'])} 源石",
+        f"每日俸禄提升至：{_format_game_number(nxt['salary'])} 源石"])), int(nxt["cost"])
 
 
 def choose_branch(doc: Any, branch: str) -> tuple[bool, str]:
@@ -210,11 +214,11 @@ def claim_salary(doc: Any, stones_have: int) -> tuple[bool, str, int]:
     return True, ("\n".join([
         "【书院俸禄】",
         f"院籍：{ACADEMY_NAME}·{rec.get('分院') or '未择院'} {rec['身份']}",
-        f"领取：{rank['salary']:,} 源石"])), int(rank["salary"])
+        f"领取：{_format_game_number(rank['salary'])} 源石"])), int(rank["salary"])
 
 
 def rules_text() -> str:
-    ranks = "｜".join(f"{r['name']}（{r['realm']}·{r['cost']:,}源石·日俸{r['salary']:,}）"
+    ranks = "｜".join(f"{r['name']}（{r['realm']}·{_format_game_number(r['cost'])}源石·日俸{_format_game_number(r['salary'])}）"
                       for r in RANKS)
     return "\n".join([
         "【天神书院·规则】",

@@ -20,6 +20,10 @@ rng 约定：只用 rng.random()。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -420,14 +424,14 @@ def buy(doc: Any, st: dict, item_name: str, rng: Callable[[], float]) -> tuple[b
     mult = 2.0 if infamy >= 200 else 1.5 if infamy >= 100 else 1.2 if infamy >= 50 else 1.0
     price = int(found["price"] * mult)
     if int(getattr(doc, "stones", 0) or 0) < price:
-        return False, (f"【购买失败】灵石不足\n需要：{price:,} 灵石\n"
-                       f"拥有：{int(getattr(doc, 'stones', 0) or 0):,} 灵石"
+        return False, (f"【购买失败】灵石不足\n需要：{_format_game_number(price)} 灵石\n"
+                       f"拥有：{_format_game_number(int(getattr(doc, 'stones', 0) or 0))} 灵石"
                        + (f"\n凶名溢价：×{mult}（凶名 {infamy}）" if mult > 1 else "")), 0
     doc.stones = int(getattr(doc, "stones", 0) or 0) - price
     xg.bag_add_item(st["bag"], {"name": item_name, "type": "道具", "quantity": 1})
     note = f"\n※ 凶名溢价 ×{mult} 已生效" if mult > 1 else ""
     return True, (f"【购买成功】\n\n从{npc.get('name')}处购得：{item_name}\n"
-                  f"花费：{price:,} 灵石（收入秘境背包）{note}"), -price
+                  f"花费：{_format_game_number(price)} 灵石（收入秘境背包）{note}"), -price
 
 
 # ---------------------------------------------------------------- 攻击 / 击杀掉落 / 搜魂
@@ -479,7 +483,7 @@ def attack(doc: Any, st: dict, world: dict, rng: Callable[[], float], now_ms: fl
             f"{getattr(doc, 'name', '')}主动挑衅{npc.get('name')}，",
             *log_lines[-3:],
             "却低估了对方的实力，被反手重创，重伤倒地！", "",
-            f"【损失】血量 -{hp_loss:,}", "",
+            f"【损失】血量 -{_format_game_number(hp_loss)}", "",
             xg._defeat_menu(str(npc.get("name"))),
             "", f"“不自量力...” — {npc.get('name')}冷冷道。"]), events
 
@@ -536,7 +540,7 @@ def attack(doc: Any, st: dict, world: dict, rng: Callable[[], float], now_ms: fl
             xg.bag_add_technique(st["bag"], g)
         loot_lines += ["", "【功法领悟】从战斗中领悟："] + [f"  📖 {g}" for g in dropped]
     rw = xg.grant_growth(doc, stone_rolls=1 + stone_finds)
-    loot_lines.append(f"💰 源石 +{rw['source_stone']:,}（暂存秘境背包）")
+    loot_lines.append(f"💰 源石 +{_format_game_number(rw['source_stone'])}（暂存秘境背包）")
 
     # 搜魂窗口
     st["soul_target"] = {"name": str(npc.get("name")), "skills": list(npc.get("skills") or ()),
@@ -722,7 +726,7 @@ def ecology_step(doc: Any, st: dict, rng: Callable[[], float], now_ms: float,
             else:
                 hp_loss = max(1, int(xg._hp_of(doc) * 0.15))
                 xg._set_hp(doc, max(1, xg._hp_of(doc) - hp_loss))
-                events.append(f"⚠️ {npc.get('name')}趁乱偷袭得手！血量 -{hp_loss:,}。")
+                events.append(f"⚠️ {npc.get('name')}趁乱偷袭得手！血量 -{_format_game_number(hp_loss)}。")
             continue
         fraud = 0.35 if (npc.get("personality") == "scheming" and relation < 100) \
             else (0.25 if relation < 0 and npc.get("personality") != "friendly" else 0.0)

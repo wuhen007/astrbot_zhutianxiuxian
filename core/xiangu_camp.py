@@ -24,6 +24,10 @@ rng 约定：只用 rng.random()。
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -261,7 +265,7 @@ def offer_seed(doc: Any, st: dict, seed_name: str, rng: Callable[[], float]) -> 
         "【收益】",
         f"善良阵营声望 +{rep}",
         f"道韵 +{daoyun}" + ("（神火已燃，双倍回收！）" if shenhuo.get("已点燃") else ""),
-        f"源石 +{lingshi:,}（暂存秘境背包）", "",
+        f"源石 +{_format_game_number(lingshi)}（暂存秘境背包）", "",
         f"当前善良声望：{frep['good']}"]), {"rep": rep, "daoyun": daoyun}
 
 
@@ -460,7 +464,7 @@ def arena_pvp_apply(doc: Any, st: dict, rival_doc: Any, rival_st: dict | None,
         "【擂台对决·败】", "",
         f"{getattr(doc, 'name', '')}与{rival_name}在仙古擂台上展开死斗！",
         *log_lines[-4:], "",
-        f"【损失】血量 -{hp_loss:,}｜擂台胜负未变。"]), events
+        f"【损失】血量 -{_format_game_number(hp_loss)}｜擂台胜负未变。"]), events
 
 
 # ---------------------------------------------------------------- 凶名簿 / 悬赏榜 / 杀戮榜

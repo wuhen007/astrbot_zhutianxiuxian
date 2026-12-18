@@ -11,6 +11,10 @@ shortcut: 原版数据没有冷却字段，故不设地点冷却；奖励组改�
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from collections.abc import Mapping
 from typing import Any
 
@@ -118,7 +122,7 @@ def check(doc: Any, inv: Mapping[str, int], data: Mapping[str, Any],
         if int(inv.get(item, 0) or 0) < 1:
             return False, f"缺少工具【{item}】。", {}, 0
     if int(getattr(doc, "stones", 0) or 0) < cost:
-        return False, f"口粮不足：需 {cost:,} 灵石。", {}, 0
+        return False, f"口粮不足：需 {_format_game_number(cost)} 灵石。", {}, 0
     return True, "", take, cost
 
 
@@ -169,7 +173,7 @@ def panel(data: Mapping[str, Any], category: str, doc: Any,
                    for r in take)
         left = cooldown_left(doc, name, now)
         state = "冷却中" if left else ("可往" if hold else "缺寻宝图")
-        lines.append(f"· {name}（{place.get('grade', '?')}）口粮 {cost:,}"
+        lines.append(f"· {name}（{place.get('grade', '?')}）口粮 {_format_game_number(cost)}"
                      + (f"｜{'、'.join(tags)}" if tags else "")
                      + f"｜{state}")
         best = place.get("bestRewards") or []
@@ -227,7 +231,7 @@ def overview(data: Mapping[str, Any]) -> str:
             tags.append(f"境界 {need}+")
         if immortal:
             tags.append("仙人")
-        lines.append(f"· {name}（{place.get('grade', '?')}）口粮 {cost:,}"
+        lines.append(f"· {name}（{place.get('grade', '?')}）口粮 {_format_game_number(cost)}"
                      + (f"｜{'、'.join(tags)}" if tags else "")
                      + f"｜难度 {'★' * difficulty_stars(cost)}")
         best = place.get("bestRewards") or []

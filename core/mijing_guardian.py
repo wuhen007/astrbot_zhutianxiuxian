@@ -6,6 +6,10 @@ message delivery. These helpers only mutate the supplied PlayerDoc.
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import math
 import uuid
 from collections.abc import Mapping
@@ -181,7 +185,7 @@ def settle_attempt(doc: PlayerDoc, now: float) -> dict[str, Any] | None:
         ext["hp"] = max_hp
         message = (
             "【圣体破咒·四极通天】护道人接续了修行断路，成功晋升人体秘境第 7 境。"
-            f"修为、血气各消耗 {applied_cost:,}。"
+            f"修为、血气各消耗 {_format_game_number(applied_cost)}。"
         )
     else:
         outcome = "failure"
@@ -192,7 +196,7 @@ def settle_attempt(doc: PlayerDoc, now: float) -> dict[str, Any] | None:
         ext["hp"] = 1
         message = (
             "【圣体天劫·道基崩毁】60 息内未获护道，境界跌回人体秘境第 1 境，"
-            f"修为、血气各损失 {FAILURE_COST:,}，当前血量降至 1。"
+            f"修为、血气各损失 {_format_game_number(FAILURE_COST)}，当前血量降至 1。"
         )
 
     record.update({

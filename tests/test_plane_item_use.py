@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import items, plane, plane_relay
+from core.command_args import command_tail, parse_name_quantity
 from core.player import PlayerDoc
 
 
@@ -28,6 +29,9 @@ def load_trade():
         "pr_mod": plane_relay,
         "random": __import__("random"),
         "time": SimpleNamespace(time=lambda: 100.0),
+        "CMD_USE": "#使用",
+        "command_tail": command_tail,
+        "parse_name_quantity": parse_name_quantity,
     }
     exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
     return namespace["_trade"]
@@ -60,10 +64,13 @@ class PlaneItemUseTests(unittest.IsolatedAsyncioTestCase):
         plugin._stats = lambda _doc: SimpleNamespace(hp=100)
         plugin.linggen_table = []
 
-        event = SimpleNamespace(uid=doc.uid, plain_result=lambda msg: msg)
+        event = SimpleNamespace(uid=doc.uid, message_str="#使用 位面传送阵*2",
+                                plain_result=lambda msg: msg)
+        plugin._msg_of = lambda current: current.message_str
 
         with patch.object(items, "use_item", side_effect=AssertionError("generic use path")):
             messages = [message async for message in load_trade()(plugin, event, "位面传送阵", 2, "use")]
+            event.message_str = "#使用 天外清风*3"
             messages += [message async for message in load_trade()(plugin, event, "\u5929\u5916\u6e05\u98ce", 3, "use")]
 
         self.assertTrue(any("传送" in msg for msg in messages))

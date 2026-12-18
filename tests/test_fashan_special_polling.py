@@ -2,15 +2,19 @@
 
 import ast
 import asyncio
+import copy
 import random
 import time
 import unittest
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from core import dungeon, fashan
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
 
 
 class _FakeDB:
@@ -23,6 +27,42 @@ class _FakeDB:
     async def get_player(self, uid):
         return dict(self.docs[str(uid)]) if str(uid) in self.docs else None
 
+    async def qq_group_categories(self, _platform_id, _group_id):
+        return ["game"]
+
+
+class _At:
+    def __init__(self, qq):
+        self.qq = qq
+
+
+class _Plain:
+    def __init__(self, text):
+        self.text = text
+
+
+class _MessageChain:
+    def __init__(self, chain):
+        self.chain = chain
+
+
+def _astrbot_message_modules():
+    root = __import__("types").ModuleType("astrbot")
+    root.__path__ = []
+    api = __import__("types").ModuleType("astrbot.api")
+    api.__path__ = []
+    event = __import__("types").ModuleType("astrbot.api.event")
+    event.MessageChain = _MessageChain
+    components = __import__("types").ModuleType("astrbot.api.message_components")
+    components.At = _At
+    components.Plain = _Plain
+    api.event = event
+    api.message_components = components
+    root.api = api
+    return {"astrbot": root, "astrbot.api": api,
+            "astrbot.api.event": event,
+            "astrbot.api.message_components": components}
+
 
 def _load_settle_due():
     plugin_main = Path(__file__).resolve().parents[1] / "main.py"
@@ -32,11 +72,18 @@ def _load_settle_due():
     methods = [node for node in ast.walk(tree)
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and node.name in wanted]
+    for method in methods:
+        for child in ast.walk(method):
+            if isinstance(child, ast.ImportFrom) and child.level:
+                child.level = 0
+                child.module = "core"
     module = ast.Module(body=[
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         *methods,
     ], type_ignores=[])
-    env = {"PlayerDoc": PlayerDoc, "dungeon": dungeon, "fashan": fashan,
+    env = {"copy": copy, "Mapping": Mapping,
+           "_format_game_number": _format_game_number,
+           "PlayerDoc": PlayerDoc, "dungeon": dungeon, "fashan": fashan,
            "random": random, "time": time,
            "AsyncExitStack": __import__("contextlib").AsyncExitStack,
            "logger": __import__("logging").getLogger("test-fashan-poll")}
@@ -75,6 +122,12 @@ def _host(docs):
     async def _settle_dark(_uid, _now):
         return False
 
+    async def _deliver_addiction_notification(_uid, *, clear=False):
+        return True
+
+    async def _deliver_addiction_round_notifications(_uid):
+        return True
+
     async def _push(category, text):
         pushed.append((category, text))
 
@@ -84,16 +137,30 @@ def _host(docs):
     async def _push_user(platform_id, user_id, text):
         pushed_users.append((platform_id, user_id, text))
 
+    sent_messages = []
+
+    async def _send_message(target, message):
+        sent_messages.append((target, message))
+
+    async def _qq_group_can_push(_platform_id, _group_id):
+        return True
+
     host = SimpleNamespace(
         db=_FakeDB(docs),
         _pl_lock=_lock,
         _settle_fashan_special=_settle_special,
         _settle_ordinary_addiction=_settle_ordinary,
+        _deliver_addiction_notification=_deliver_addiction_notification,
+        _deliver_addiction_round_notifications=_deliver_addiction_round_notifications,
         _settle_dark_suppression=_settle_dark,
         _settle_player_dungeon_action=_settle_legacy,
         _push_to_subscribers=_push,
         _push_to_group=_push_group,
         _push_to_user=_push_user,
+        _qq_group_can_push=_qq_group_can_push,
+        _remember_qq_group_scene=lambda *_args: None,
+        context=SimpleNamespace(send_message=_send_message),
+        _test_sent_messages=sent_messages,
     )
     host._settle_due_dungeon_actions = _load_settle_due().__get__(host, type(host))
     return host, specials, legacy, pushed, pushed_groups, pushed_users
@@ -147,8 +214,15 @@ class FashanSpecialPollingTests(unittest.TestCase):
         group_action = {"kind": "界海", "plane": "界海", "end": now - 1,
                         "platform_id": "qq", "group_id": "group-1", "user_id": "u1"}
         host, _specials, _legacy, pushed, groups, users = _host([_doc("u1", group_action)])
-        asyncio.run(host._settle_due_dungeon_actions())
-        self.assertEqual(groups, [("qq", "group-1", "game", "法身特殊行动结算完成")])
+        with patch.dict("sys.modules", _astrbot_message_modules()):
+            asyncio.run(host._settle_due_dungeon_actions())
+        self.assertEqual(groups, [])
+        self.assertEqual(len(host._test_sent_messages), 1)
+        target, chain = host._test_sent_messages[0]
+        self.assertEqual(target, "qq:GroupMessage:group-1")
+        self.assertIsInstance(chain.chain[0], _At)
+        self.assertEqual(chain.chain[0].qq, "u1")
+        self.assertIn("法身特殊行动结算完成", chain.chain[1].text)
         self.assertEqual(pushed, [])
         self.assertEqual(users, [])
 

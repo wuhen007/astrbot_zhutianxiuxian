@@ -4,6 +4,10 @@
 """
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import random
@@ -64,12 +68,12 @@ def create(doc: Any, now: float) -> tuple[bool, str]:
         cost = "纪元积累 ×10"
     else:
         if int(doc.exp) < CREATE_EXP or int(doc.ext.get("xueqi", 0) or 0) < CREATE_XUEQI:
-            return False, (f"凝聚需纪元积累 10 点，或修为 {CREATE_EXP:,} + 血气 {CREATE_XUEQI:,}"
-                           f"（当前纪元 {era_of(doc)}、修为 {int(doc.exp):,}、"
-                           f"血气 {int(doc.ext.get('xueqi', 0) or 0):,}）。")
+            return False, (f"凝聚需纪元积累 10 点，或修为 {_format_game_number(CREATE_EXP)} + 血气 {_format_game_number(CREATE_XUEQI)}"
+                           f"（当前纪元 {era_of(doc)}、修为 {_format_game_number(int(doc.exp))}、"
+                           f"血气 {_format_game_number(int(doc.ext.get('xueqi', 0) or 0))}）。")
         doc.exp -= CREATE_EXP
         doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) - CREATE_XUEQI
-        cost = f"修为 {CREATE_EXP:,}、血气 {CREATE_XUEQI:,}"
+        cost = f"修为 {_format_game_number(CREATE_EXP)}、血气 {_format_game_number(CREATE_XUEQI)}"
     st.update({"owned": True, "plane": INITIAL_PLANE, "state": "空闲",
                "hp_max": 1_000_000, "hp": 1_000_000, "action": None,
                "created_at": float(now)})
@@ -100,11 +104,11 @@ def travel(doc: Any, target: str, now: float) -> tuple[bool, str]:
     need_exp = int(TRAVEL_EXP * max(1.0, diff))
     need_xq = int(TRAVEL_XUEQI * max(1.0, diff))
     if int(doc.exp) < need_exp or int(doc.ext.get("xueqi", 0) or 0) < need_xq:
-        return False, f"穿梭需修为 {need_exp:,}、血气 {need_xq:,}，资源不足。"
+        return False, f"穿梭需修为 {_format_game_number(need_exp)}、血气 {_format_game_number(need_xq)}，资源不足。"
     doc.exp -= need_exp
     doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) - need_xq
     st["plane"] = target
-    return True, f"法身已抵达【{target}】（耗修为 {need_exp:,}、血气 {need_xq:,}）。"
+    return True, f"法身已抵达【{target}】（耗修为 {_format_game_number(need_exp)}、血气 {_format_game_number(need_xq)}）。"
 
 
 def begin_shangcang(doc: Any, row: Mapping, count: int, now: float) -> tuple[bool, str]:
@@ -330,10 +334,10 @@ def begin_named_place(doc: Any, row: Mapping[str, Any], category: str, count: in
         max(0, float(row.get("shouyuan", 0) or 0)) * memory_cost_rate))
     cost = {"stones": stones_each * rounds, "exp": exp_each * rounds,
             "xueqi": exp_each * rounds, "lifespan": lifespan_each * rounds}
-    if int(doc.stones) < cost["stones"]: lack.append(f"灵石需 {cost['stones']:,}")
-    if int(doc.exp) < cost["exp"]: lack.append(f"修为需 {cost['exp']:,}")
-    if int(doc.ext.get("xueqi", 0) or 0) < cost["xueqi"]: lack.append(f"血气需 {cost['xueqi']:,}")
-    if lifespan.shouyuan_of(doc) < cost["lifespan"]: lack.append(f"寿元需 {cost['lifespan']:,}")
+    if int(doc.stones) < cost["stones"]: lack.append(f"灵石需 {_format_game_number(cost['stones'])}")
+    if int(doc.exp) < cost["exp"]: lack.append(f"修为需 {_format_game_number(cost['exp'])}")
+    if int(doc.ext.get("xueqi", 0) or 0) < cost["xueqi"]: lack.append(f"血气需 {_format_game_number(cost['xueqi'])}")
+    if lifespan.shouyuan_of(doc) < cost["lifespan"]: lack.append(f"寿元需 {_format_game_number(cost['lifespan'])}")
     if lack:
         return False, "【法身探索·资源不足】\n" + "\n".join(lack), {}
 
@@ -449,45 +453,8 @@ def _settle_fashan_suiyun_gift(doc: Any, token: str, won: bool,
                                inventory: Mapping[str, int] | None = None
                                ) -> tuple[dict[str, int], str]:
     """Match the source per-token hidden-gift receipt and return staged loot."""
-    ext = doc.ext
-    receipts = ext.get("岁月馈赠记录")
-    receipts = receipts if isinstance(receipts, list) else []
-    prior = next((row for row in receipts if isinstance(row, Mapping)
-                  and str(row.get("token") or "") == str(token)), None)
-    if prior is not None:
-        # Player state and inventory deltas commit in one transaction; a
-        # receipt already stored therefore represents a fully paid reward.
-        return {}, ""
-    legacy = ext.get("legacy_source")
-    legacy = legacy if isinstance(legacy, Mapping) else {}
-    remaining = max(0, int(ext.get("岁月馈赠次数", ext.get("suiyun_gift_charges",
-                                  legacy.get("岁月馈赠次数", 0))) or 0))
-    if remaining <= 0:
-        return {}, ""
-    from . import memory
-    reward = None
-    if won and rng.random() < 0.5:
-        # Source pool is fixed ordinary loot; owning an item does not remove
-        # it from the draw or prevent another ordinary copy being awarded.
-        item_name = rng.choice(_SUIYUN_GIFT_POOL)
-        definition = item_lookup(item_name) if item_lookup else {"name": item_name}
-        quantity = _item_loot_multiplier(doc, definition)
-        if not shengxu_mod._permanently_nontradeable(definition):
-            quantity += max(0, int(memory.effects(doc).get("loot_bonus", 0) or 0))
-        reward = {"name": item_name,
-                  "class": str(definition.get("class") or "道具"),
-                  "amount": int(quantity)}
-    receipts.append({"token": str(token), "reward": reward,
-                     "remaining": remaining - 1})
-    ext["岁月馈赠记录"] = receipts[-512:]
-    ext["岁月馈赠次数"] = remaining - 1
-    if "suiyun_gift_charges" in ext:
-        ext["suiyun_gift_charges"] = remaining - 1
-    if reward is None:
-        return {}, ""
-    item_name, quantity = reward["name"], int(reward["amount"])
-    return {item_name: quantity}, (f"【岁月的馈赠·隐藏机缘】获得{item_name}×{quantity}，"
-                                   f"隐藏药效剩余{remaining - 1}次。")
+    from . import secret
+    return secret.settle_suiyun_gift(doc, token, won, rng, item_lookup)
 
 def settle_named_place(doc: Any, now: float, rng: random.Random, *,
                        battle_runner=None, round_callback=None, item_lookup=None,
@@ -615,22 +582,33 @@ def settle_named_place(doc: Any, now: float, rng: random.Random, *,
                     int(fashan_state.get("hp_max", 1) or 1),
                     int(result.get("a_hp", 0) or 0)))
             won = int(result["winner"]) == 0
-            from . import dungeon as dungeon_mod
-            loot = secret.original_drop(
-                row, rng, loot_rates if loot_rates is not None else secret.DEFAULT_LOOT_RATES,
-                doc=staged, item_lookup=item_lookup)
-            loot_tier = str((loot or {}).get("tier") or "none")
-            tier_drop = loot_tier != "none"
             victory_receipts = [str(value) for value in
                                 (staged.ext.get("original_dungeon_victory_receipts") or ())]
             if won and token in victory_receipts:
                 receipts.append(token)
                 action["rounds_done"] = round_no + 1
                 continue
+            from . import dungeon as dungeon_mod
+            from . import era as era_mod
+            current_rates = loot_rates if loot_rates is not None else secret.DEFAULT_LOOT_RATES
+            effective_rates, pill_debits, _hidden_chance, pill_name = \
+                era_mod.prepare_exploration_loot(staged, available, item_lookup, current_rates)
+            if pill_name:
+                definition = item_lookup(pill_name) if item_lookup else {}
+                bonus = float((definition or {}).get("chujin", 50) or 0)
+                notes.append(f"【时代出金】「{pill_name}」效果生效，最高档出金率 +{bonus:g} 个百分点。")
+            for pill_name, amount in pill_debits.items():
+                negative_items[pill_name] = negative_items.get(pill_name, 0) + int(amount)
+                notes.append(f"【时代出金】本轮自动消耗「{pill_name}」×{-int(amount)}。")
+            loot = secret.original_drop(
+                row, rng, effective_rates,
+                doc=staged, item_lookup=item_lookup)
+            loot_tier = str((loot or {}).get("tier") or "none")
+            tier_drop = loot_tier != "none"
             wish_items, wish_notes = dungeon_mod.original_dungeon_wish_items(
                 staged, row, rng)
             body_hp_max = max(1, int(fashan_state.get("hp_max", 1) or 1))
-            notes.append(f"第 {round_no + 1} 轮：{'胜' if won else '败'}，法身气血 {fashan_state['hp']:,}。")
+            notes.append(f"第 {round_no + 1} 轮：{'胜' if won else '败'}，法身气血 {_format_game_number(fashan_state['hp'])}。")
             body_hp = staged.ext.get("hp")
             has_body_hp = "hp" in staged.ext
             staged.ext["hp"] = int(fashan_state.get("hp", 0) or 0)
@@ -915,21 +893,25 @@ def heal(doc: Any) -> tuple[bool, str]:
         return False, "法身血量已满。"
     cost = max(1000, int(st["hp_max"]) // 100)
     if int(doc.stones) < cost:
-        return False, f"疗伤需 {cost:,} 灵石。"
+        return False, f"疗伤需 {_format_game_number(cost)} 灵石。"
     doc.stones -= cost
     st["hp"] = int(st["hp_max"])
-    return True, f"法身血量回满，花费 {cost:,} 灵石。"
+    return True, f"法身血量回满，花费 {_format_game_number(cost)} 灵石。"
 
 
 def status_text(doc: Any, now: float) -> str:
     st = state_of(doc)
     if not st["owned"]:
         return (f"--- 无上法身 ---\n尚未凝聚。\n"
-                f"条件：双轨境界 ≥{GATE_AUTHORITY}、修为 {CREATE_EXP:,}、血气 {CREATE_XUEQI:,}\n"
+                f"条件：双轨境界 ≥{GATE_AUTHORITY}、修为 {_format_game_number(CREATE_EXP)}、血气 {_format_game_number(CREATE_XUEQI)}\n"
                 f"指令：#凝聚无上法身")
+    guard = doc.ext.get("guard")
+    guard_active = isinstance(guard, dict) and not guard.get("ended")
+    guarding_fashan = guard_active and str(guard.get("actor") or "") == "fashan"
+    shown_state = "镇守中" if guarding_fashan else st["state"]
     lines = ["--- 无上法身 ---",
-             f"驻位面：{st['plane']}｜状态：{st['state']}",
-             f"独立血量：{int(st['hp']):,}/{int(st['hp_max']):,}（与真身分离）",
+             f"驻位面：{st['plane']}｜状态：{shown_state}",
+             f"独立血量：{_format_game_number(int(st['hp']))}/{_format_game_number(int(st['hp_max']))}（与真身分离）",
              f"纪元积累：{era_of(doc)}/{ERA_CAP}"]
     act = st.get("action")
     if act:
@@ -937,7 +919,7 @@ def status_text(doc: Any, now: float) -> str:
         lines.append(f"行动：{act['kind']} {act['plane']} ×{act['count']}（{act['rounds']} 层）"
                      f"｜剩余 {int(left // 60)} 分 {int(left % 60)} 秒")
     guard_tick(doc, now)
-    g = doc.ext.get("guard")
+    g = guard
     if g and not g.get("ended"):
         lines.append(f"永恒镇守：进行中（{g.get('actor')}）｜累计纪元 +{int(g.get('total', 0))}")
     lines.append("指令：#法身穿梭 位面｜#法身探索 位面｜#法身沉迷 位面*次数｜#法身沉迷收获｜#法身疗伤")
@@ -1006,7 +988,7 @@ def convert_era(doc: Any, count: int) -> tuple[bool, str]:
     doc.ext["era_points"] = era_of(doc) - count
     efficiency = authority * realm * body * 100
     return True, (f"【纪元积累转化】\n消耗 {count} 个纪元积累，获得：\n"
-                  f"修为：+{reward:,}\n血气：+{reward:,}\n"
+                  f"修为：+{_format_game_number(reward)}\n血气：+{_format_game_number(reward)}\n"
                   f"当前纪元积累剩余：{era_of(doc)}\n"
                   f"（转化效率：{efficiency}%）")
 
@@ -1078,7 +1060,7 @@ def begin_jiehai(doc: Any, site: str, now: float, *,
     price = max(0, int(place_definition.get("Price", info["price"]) or 0))
     cost = int(price * JIEHAI_PRICE_SCALE)
     if int(doc.stones) < cost:
-        return False, f"【{site}】需灵石 {cost:,}，当前 {int(doc.stones):,}。"
+        return False, f"【{site}】需灵石 {_format_game_number(cost)}，当前 {_format_game_number(int(doc.stones))}。"
     doc.stones -= cost
     definition = dict(place_definition) if isinstance(place_definition, Mapping) else None
     st["action"] = {"kind": "界海", "plane": "界海", "place": site, "count": 1,
@@ -1089,7 +1071,7 @@ def begin_jiehai(doc: Any, site: str, now: float, *,
                     "actor_snapshot": doc.model_dump(),
                     "actor_baseline": doc.model_dump()}
     st["state"] = "行动中"
-    return True, f"法身入界海【{site}】（{JIEHAI_MINUTES} 分钟，灵石 -{cost:,}）。到期 #法身沉迷收获。"
+    return True, f"法身入界海【{site}】（{JIEHAI_MINUTES} 分钟，灵石 -{_format_game_number(cost)}）。到期 #法身沉迷收获。"
 
 
 def begin_shengxu(doc: Any, dungeon_name: str, count: int, now: float, *,
@@ -1175,8 +1157,8 @@ def begin_shengxu(doc: Any, dungeon_name: str, count: int, now: float, *,
     return True, (f"【{dungeon['name']}·法身开始{label}】法身踏入{dungeon['name']}，"
                   f"{dungeon['monster']}的气息在深处隐现。"
                   + (f"将连续探索 {total_count} 轮（{batches} 组）。" if addiction else "")
-                  + f"\n入场消耗：修为 -{cost['xiuwei']:,}｜血气 -{cost['xueqi']:,}｜"
-                    f"灵石 -{cost['lingshi']:,}｜寿元 -{cost['shouyuan']} 年"
+                  + f"\n入场消耗：修为 -{_format_game_number(cost['xiuwei'])}｜血气 -{_format_game_number(cost['xueqi'])}｜"
+                    f"灵石 -{_format_game_number(cost['lingshi'])}｜寿元 -{cost['shouyuan']} 年"
                   + f"\n探索耗时：每轮 {minutes_each} 分钟，共 {total_minutes} 分钟；"
                     "到期后发送 #法身沉迷收获。")
 
@@ -1301,7 +1283,7 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
     notes = [str(line) for line in (result.get("log") or [])][-16:]
     lines = [f"【法身时间长河·{stage_before}阶段】{primary_name}"
              f"（战力倍率 ×{float(result.get('enemy_multiplier', 1.0) or 1.0):.2f}）",
-             f"战果：{'胜' if winner == 0 else '败'}｜法身气血 {st['hp']:,}/{body_max:,}",
+             f"战果：{'胜' if winner == 0 else '败'}｜法身气血 {_format_game_number(st['hp'])}/{_format_game_number(body_max)}",
              *notes]
     if result.get("suppression"):
         lines.append(str(result["suppression"]))
@@ -1337,7 +1319,7 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
         stage_reward = max(0, int(event.get("reward_delta", 1) or 0))
         era = add_era(doc, stage_reward)
         lines.append(f"败退岁月沉淀 +{stage_reward}（现纪元积累 +{era}）。")
-        lines.append(f"法身败退，修为 -{loss:,}；不触发真身待援、炼化或过去身抹除。")
+        lines.append(f"法身败退，修为 -{_format_game_number(loss)}；不触发真身待援、炼化或过去身抹除。")
     else:
         lines.append("双方战势未分，依原版本段结算岁月沉淀；本次不扣修为。")
 
@@ -1374,7 +1356,7 @@ def _settle_fashan_jiehai(doc: Any, st: dict, act: dict, now: float,
     actor_hp = max(0, int(result.get("a_hp", 0) or 0))
     st["hp"] = min(body_max, int(body_max * min(1.0, actor_hp / actor_hp_max)))
     lines = [f"--- 法身界海【{str(place.get('name') or act.get('place'))}】结算 ---",
-             f"法身战斗{'胜利' if winner == 0 else '失败'}｜血量 {st['hp']:,}/{body_max:,}"]
+             f"法身战斗{'胜利' if winner == 0 else '失败'}｜血量 {_format_game_number(st['hp'])}/{_format_game_number(body_max)}"]
     lines.extend(str(line) for line in (result.get("log") or [])[-12:])
     items: dict[str, int] = {}
     if winner == 0:
@@ -1392,7 +1374,7 @@ def _settle_fashan_jiehai(doc: Any, st: dict, act: dict, now: float,
             multiplier = max(1, int(memory.effects(actor).get("item_mult", 1) or 1))
             multiplier *= max(1, int(suiyun.loot_mult(actor)))
             items[name] = multiplier * max(1, int(loot.get("quantity", 1) or 1))
-        lines.append(f"修为 +{reward['exp']:,}｜血气 +{reward['xueqi']:,}" +
+        lines.append(f"修为 +{_format_game_number(reward['exp'])}｜血气 +{_format_game_number(reward['xueqi'])}" +
                      (f"｜获得【{name}】×{items[name]}（{loot.get('tier', 'none')}档）" if name
                       else "｜本次未获得额外道具"))
     else:
@@ -1559,8 +1541,8 @@ def settle_detailed(doc: Any, now: float, rng: random.Random, *, battle_runner=N
     st["state"] = "空闲"
     st["action"] = None
     lines = [f"--- 法身{act['kind']}收获（{act['plane']} ×{act['count']}）---",
-             f"修为 +{exp:,}｜血气 +{xueqi:,}｜灵石 +{stones:,}",
-             f"法身血量 {int(st['hp']):,}/{int(st['hp_max']):,}（-{hp_cost:,}）"]
+             f"修为 +{_format_game_number(exp)}｜血气 +{_format_game_number(xueqi)}｜灵石 +{_format_game_number(stones)}",
+             f"法身血量 {_format_game_number(int(st['hp']))}/{_format_game_number(int(st['hp_max']))}（-{_format_game_number(hp_cost)}）"]
     if died:
         lines.append("法身力竭溃散，收益减半（#法身疗伤 恢复）。")
     return True, "\n".join(lines), {}, []

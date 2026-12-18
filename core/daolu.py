@@ -24,6 +24,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .wallet import authority as _authority, set_xueqi as _set_xueqi, xueqi as _xueqi
 
 import random
@@ -91,7 +95,7 @@ def panel(doc: Any) -> str:
         f"已渡：{'、'.join(t['name'] for t in TIERS[:st['passed'] + 1]) or '尚未开渡'}"
         f"｜失败 {st['fails']} 次｜速通 {st['dispersed']} 次",
         ("下一档：" f"【{nxt['name']}雷劫】权柄 ≥{nxt['gate']}｜仙道潜力 {nxt['potential']} 点"
-         f"｜修为血气各 {BASE_COST * nxt['mult']:,}×时代系数") if nxt else "五档尽渡——可 #证道成帝（权柄 ≥20）",
+         f"｜修为血气各 {_format_game_number(BASE_COST * nxt['mult'])}×时代系数") if nxt else "五档尽渡——可 #证道成帝（权柄 ≥20）",
         "规则：#帝路规则",
     ]
     return "\n".join(lines)
@@ -100,7 +104,7 @@ def panel(doc: Any) -> str:
 def rules_text() -> str:
     rows = "\n".join(
         f"· 【{t['name']}雷劫】权柄 ≥{t['gate']}｜潜力 {t['potential']} 点｜"
-        f"修为血气各 {BASE_COST * t['mult']:,}×时代｜阶段：{'→'.join(t['waves'])}"
+        f"修为血气各 {_format_game_number(BASE_COST * t['mult'])}×时代｜阶段：{'→'.join(t['waves'])}"
         for t in TIERS
     )
     return "\n".join([
@@ -134,8 +138,8 @@ def _pay(doc: Any, tier: dict[str, Any], cost: int,
     if pot < tier["potential"]:
         return f"仙道潜力不足：本档需 {tier['potential']} 点（现有 {pot}），每日任务与剧情支线可得。"
     if int(getattr(doc, "exp", 0) or 0) < cost or _xueqi(doc) < cost:
-        return (f"渡【{tier['name']}雷劫】需修为与血气各 {cost:,}（当前 "
-                f"{int(getattr(doc, 'exp', 0) or 0):,} / {_xueqi(doc):,}）。")
+        return (f"渡【{tier['name']}雷劫】需修为与血气各 {_format_game_number(cost)}（当前 "
+                f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。")
     ext = getattr(doc, "ext", None)
     if isinstance(ext, dict):
         ext["potential"] = pot - tier["potential"]
@@ -223,7 +227,7 @@ def run(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
                 pass
             log_text = "\n".join(log)
             msg = (f"≡≡≡ {tier['name']}雷劫 · 失败 ≡≡≡\n{log_text}\n"
-                   f"雷劫轰体，道基震动——修为 -{loss:,}、血气同损{wnote}。{revive_note}")
+                   f"雷劫轰体，道基震动——修为 -{_format_game_number(loss)}、血气同损{wnote}。{revive_note}")
             return False, msg, {}
     st = state_of(doc)
     st["passed"] = next(i for i, t in enumerate(TIERS) if t["name"] == tier["name"])
@@ -240,7 +244,7 @@ def run(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
     log_text = "\n".join(log)
     return True, (f"≡≡≡ {tier['name']}雷劫 · 渡过 ≡≡≡\n{log_text}\n"
                   f"雷劫淬道，法则让路——【{tier['name']}】之境已成！\n"
-                  f"消耗潜力 {tier['potential']} 点、修为血气各 {cost:,}{might_note}"), {}
+                  f"消耗潜力 {tier['potential']} 点、修为血气各 {_format_game_number(cost)}{might_note}"), {}
 
 
 def disperse(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
@@ -279,4 +283,4 @@ def disperse(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
     except Exception:
         might_note = ""
     return True, (f"【打散雷劫 · {tier['name']}】一拳轰散九霄劫云，此档保底而过！\n"
-                  f"消耗潜力 {tier['potential']} 点、修为血气各 {cost:,}（双倍）{might_note}"), {}
+                  f"消耗潜力 {tier['potential']} 点、修为血气各 {_format_game_number(cost)}（双倍）{might_note}"), {}

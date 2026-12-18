@@ -93,6 +93,22 @@ class ExtrasRoutingTests(unittest.TestCase):
         missing = sorted(aliases - _handled_commands(EXTRAS_PATH))
         self.assertEqual(missing, [], f"extras.py 未覆盖的别名：{missing}")
 
+    def test_update_notes_is_not_registered_on_both_handlers(self):
+        _source, tree = _tree()
+        self.assertNotIn("#更新内容", _aliases(tree))
+        handler = _func(tree, "handle_update_notes")
+        decorators = _command_decorators(handler)
+        self.assertEqual(len(decorators), 1)
+        self.assertEqual(ast.unparse(decorators[0].args[0]), "CMD_UPDATE_NOTES")
+        update_command = next(
+            node.value.value for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(getattr(target, "id", None) == "CMD_UPDATE_NOTES"
+                    for target in node.targets)
+            and isinstance(node.value, ast.Constant)
+        )
+        self.assertEqual(update_command, "#更新内容")
+
 
 if __name__ == "__main__":
     unittest.main()

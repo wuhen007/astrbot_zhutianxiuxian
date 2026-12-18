@@ -6,23 +6,38 @@
 {% block panelclass %}BG-status{% endblock %}
 
 {% block body %}
-<div class="S1">
-  <div class="side">
-    {{ ui.avatar(name or "?") }}
-    <div class="nm">{{ name or "无名" }}</div>
-    <div class="sb">{% if gender %}{{ gender }} · {% endif %}UID {{ uid }}</div>
-    <div class="rl"><div class="k">练气</div><div class="v">{{ realm or "未知" }}</div></div>
-    <div class="rl j"><div class="k">炼体</div><div class="v">{{ physique or "未入门" }}</div></div>
-    <div class="pw"><div class="k">战力</div><div class="v">{{ power or "—" }}</div></div>
-    {% if title or linggen %}
-    <div class="CHIPS" style="justify-content:center">
-      {% if title %}<span class="CHIP">{{ title }}</span>{% endif %}
-      {% if linggen %}<span class="CHIP j">灵根加成</span>{% endif %}
-    </div>
-    {% endif %}
+<div class="S1 status-layout">
+  <div class="status-column">
+    <section class="status-card identity-card">
+      <div class="identity-head">
+        {{ ui.avatar(name or "?", avatar_url or "") }}
+        <div class="identity-copy">
+          <div class="nm">{{ name or "无名道友" }}</div>
+          {% if gender and gender != "未设置" %}<div class="gender">{{ gender }}</div>{% endif %}
+          {% if title %}<div class="title">{{ title }}</div>{% endif %}
+        </div>
+      </div>
+      <div class="identity-details">
+        <div class="identity-row"><span>练气</span><strong>{{ realm or "未知" }}</strong></div>
+        <div class="identity-row j"><span>炼体</span><strong>{{ physique or "未入门" }}</strong></div>
+      </div>
+      <div class="identity-power"><span>战力</span><strong>{{ power or "—" }}</strong></div>
+    </section>
+
+    <section class="status-card vitals-card">
+      {{ ui.head("状 态") }}
+      <div class="vital-row">
+        <span>气血</span><strong>{{ hp_cur }} / {{ hp_max }}</strong>
+      </div>
+      <div class="vital-row"><span>血气</span><strong>{{ xueqi }}</strong></div>
+      <div class="vital-row"><span>灵石</span><strong>{{ stones }}</strong></div>
+      {% if declaration %}<div class="status-extra"><span>道宣</span>{{ declaration }}</div>{% endif %}
+      {% if linggen %}<div class="status-extra"><span>灵根</span>{{ linggen }}</div>{% endif %}
+      {% if current_action is defined %}<div class="status-extra"><span>当前行动</span>{{ current_action }}</div>{% endif %}
+    </section>
   </div>
 
-  <div class="main">
+  <div class="main status-main">
     {{ ui.head("修 为") }}
     {{ ui.kv("修为" ~ ("（下一境 " ~ next ~ "）" if next else ""), exp ~ " / " ~ req) }}
     {% if progress is defined %}{{ ui.bar(progress) }}{% endif %}
@@ -35,12 +50,12 @@
       {{ ui.card("暴击", bao if bao else "—") }}
     </div>
 
-    {{ ui.head("状 态") }}
-    {{ ui.kv("气血", hp_cur ~ " / " ~ hp_max) }}
-    {{ ui.kv("血气", xueqi) }}
-    {{ ui.kv("灵石", stones) }}
-    {% if declaration %}{{ ui.kv("道宣", declaration) }}{% endif %}
-    {% if linggen %}{{ ui.kv("灵根", linggen) }}{% endif %}
+    {{ ui.head("已学功法") }}
+    {% if gongfa %}
+      {{ ui.chips(gongfa) }}
+    {% else %}
+      <div class="EMPTY">尚未学习功法。</div>
+    {% endif %}
 
     {{ ui.head("装 备") }}
     {% if equips %}
@@ -51,4 +66,23 @@
     {% if set_lines %}{{ ui.chips(set_lines) }}{% endif %}
   </div>
 </div>
+
+{% if overview %}
+<section class="status-card" style="margin-top: 10px;">
+  {{ ui.head("其他玩法") }}
+  <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;">
+    {% for card in overview %}
+    <div style="min-width:0;padding:8px;background:rgba(255,255,255,.025);border:1px solid var(--line-card);border-radius:var(--r-box);">
+      <div style="margin-bottom:5px;color:var(--gold-4);font-size:10px;font-weight:800;">{{ card.title }}</div>
+      {% for row in card.rows %}
+      <div style="display:flex;justify-content:space-between;gap:6px;margin-top:4px;font-size:9px;line-height:1.35;">
+        <span style="flex:none;color:var(--text-dim);">{{ row.label }}</span>
+        <strong style="min-width:0;text-align:right;color:var(--text);font-weight:600;overflow-wrap:anywhere;">{{ row.value }}</strong>
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 {% endblock %}

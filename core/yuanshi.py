@@ -10,6 +10,10 @@
 """
 
 from __future__ import annotations
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .clock import day_key
 
 import copy
@@ -228,7 +232,7 @@ def cut_pending(y: dict, method: str, occupation: str, stones_have: int,
     amount = int(extra["amount"])
     balance = int(stones_have) if currency == "灵石" else int(y.get("amount", 0) or 0)
     if balance < amount:
-        return False, f"此切法还需 {amount:,}{currency}。", y, {}
+        return False, f"此切法还需 {_format_game_number(amount)}{currency}。", y, {}
     if currency == "源石":
         y["amount"] = balance - amount
 
@@ -239,7 +243,7 @@ def cut_pending(y: dict, method: str, occupation: str, stones_have: int,
                                 "offer_currency": preview["currency"], "method": method,
                                 "extra_cost": extra}
             return True, (f"【层层剥石·异象初现】\n{preview['anomaly']}\n"
-                          f"石坊愿以 {int(preview['offer']):,}{preview['currency']} 回购。\n"
+                          f"石坊愿以 {_format_game_number(int(preview['offer']))}{preview['currency']} 回购。\n"
                           "发送 #继续切 或 #石坊回购。"), y, {
                 "finished": False, "extra_cost": extra, "gains": {},
             }
@@ -294,7 +298,7 @@ def _finish_pending_cut(y: dict, state: dict, pending: dict, method: str,
     state["pending"] = None
     lines = [f"【开石·{stone.get('name', '源石')}】", f"切石结果：{stone.get('name', '源石')}"]
     if source:
-        lines.append(f"获得源石 {source:,} 斤。")
+        lines.append(f"获得源石 {_format_game_number(source)} 斤。")
     if gains:
         lines.append("石心藏珍：" + "、".join(f"{name} ×{qty}" for name, qty in gains.items()) + "。")
     if damage_rate:
@@ -323,7 +327,7 @@ def resolve_buyback(y: dict, now: float) -> tuple[bool, str, dict]:
     _record_market_result(y, pending, now, extra=pending.get("extra_cost"),
                           refund=amount, refund_currency=currency)
     state["pending"] = None
-    return True, f"石坊回购已支付 {amount:,}{currency}。", {
+    return True, f"石坊回购已支付 {_format_game_number(amount)}{currency}。", {
         "currency": currency, "amount": amount,
     }
 
@@ -412,7 +416,7 @@ def purchase_stone(y: dict, garden: str, stones: list[dict], no: int,
     currency, price = cfg["currency"], int(stone["price"])
     balance = int(stones_have) if currency == "灵石" else int(y.get("amount", 0) or 0)
     if balance < price:
-        return False, f"【源石坊·余额不足】购买{stone['name']}需要 {price:,}{currency}。", {"currency": "", "amount": 0}
+        return False, f"【源石坊·余额不足】购买{stone['name']}需要 {_format_game_number(price)}{currency}。", {"currency": "", "amount": 0}
     if currency == "源石":
         y["amount"] = balance - price
     bought.append(int(no))
@@ -452,11 +456,11 @@ def buy_and_cut(
     price = int(stone["price"])
     if cfg["currency"] == "灵石":
         if stones_have < price:
-            return False, f"灵石不足：此石价 {price:,}（当前 {stones_have:,}）。", y, {}
+            return False, f"灵石不足：此石价 {_format_game_number(price)}（当前 {_format_game_number(stones_have)}）。", y, {}
         cost = {"currency": "灵石", "amount": price}
     else:
         if int(y.get("amount", 0)) < price:
-            return False, f"源石不足：此石价 {price:,}（当前 {int(y.get('amount', 0)):,}）。", y, {}
+            return False, f"源石不足：此石价 {_format_game_number(price)}（当前 {_format_game_number(int(y.get('amount', 0)))}）。", y, {}
         y["amount"] = int(y.get("amount", 0)) - price
         cost = {"currency": "源石", "amount": price}
     d["count"][garden] = used + 1
@@ -482,7 +486,7 @@ def buy_and_cut(
     if stone["ratio"] > 0:
         source = int(price * stone["ratio"] / cfg["rate"])
         y["amount"] = int(y.get("amount", 0)) + source
-        lines.append(f"源石入账 +{source:,}（石价 {price:,} × {stone['ratio']:g} ÷ 汇率 {cfg['rate']}）")
+        lines.append(f"源石入账 +{_format_game_number(source)}（石价 {_format_game_number(price)} × {stone['ratio']:g} ÷ 汇率 {cfg['rate']}）")
     if not stone["item"] and stone["ratio"] == 0:
         lines.append("石心空空如也……赌石有风险，切石需谨慎。")
     _record(y, garden, price, cost["currency"], source, stone, now)
@@ -552,16 +556,16 @@ def ledger_text(y: Mapping) -> str:
     for row in ledger[-8:]:
         t = time.strftime("%m-%d %H:%M", time.localtime(float(row.get("t", 0) or 0)))
         extra = row.get("extra") or {}
-        fee = f"＋{int(extra['amount']):,}{extra['currency']}切法费" if extra.get("amount") else ""
+        fee = f"＋{_format_game_number(int(extra['amount']))}{extra['currency']}切法费" if extra.get("amount") else ""
         refund = int(row.get("refund", 0) or 0)
-        got = (f"回购 +{refund:,}{row.get('refund_cur', '灵石')}" if refund else
-               f"源石 +{int(row.get('source', 0)):,}" if int(row.get("source", 0) or 0)
+        got = (f"回购 +{_format_game_number(refund)}{row.get('refund_cur', '灵石')}" if refund else
+               f"源石 +{_format_game_number(int(row.get('source', 0)))}" if int(row.get("source", 0) or 0)
                else ("「" + str(row["item"]) + "」" if row.get("item") else "空石"))
-        lines.append(f"{t}｜{row.get('garden')}｜{int(row.get('price', 0)):,}"
+        lines.append(f"{t}｜{row.get('garden')}｜{_format_game_number(int(row.get('price', 0)))}"
                      f"{row.get('cur')}{fee} → {got}")
     lines.append(f"累计切石 {int(y.get('cuts', len(ledger)) or 0)} 块｜近 {len(ledger)} 笔："
-                 f"灵石净支出 {spend.get('灵石', 0):,}、源石净支出 {spend.get('源石', 0):,}"
-                 f"｜回收源石 {gained:,}")
+                 f"灵石净支出 {_format_game_number(spend.get('灵石', 0))}、源石净支出 {_format_game_number(spend.get('源石', 0))}"
+                 f"｜回收源石 {_format_game_number(gained)}")
     lines.append(f"连续空石：{int(y.get('empty_streak', 0) or 0)} 块")
     if items:
         lines.append("所得奇珍：" + "、".join(f"{k}×{v}" for k, v in items.items()))
@@ -571,9 +575,9 @@ def ledger_text(y: Mapping) -> str:
         lines.append(
             f"源术对决 {duels} 场（胜/负/平 {int(duel.get('wins', 0) or 0)}/"
             f"{int(duel.get('losses', 0) or 0)}/{int(duel.get('draws', 0) or 0)}）｜"
-            f"净收益 {int(duel.get('net', 0) or 0):+,} 源石｜"
-            f"累计切源 {int(duel.get('total_cut_source', 0) or 0):,}｜"
-            f"单局最高 {int(duel.get('peak_cut_source', 0) or 0):,}")
+            f"净收益 {_format_game_number(int(duel.get('net', 0) or 0), sign=True)} 源石｜"
+            f"累计切源 {_format_game_number(int(duel.get('total_cut_source', 0) or 0))}｜"
+            f"单局最高 {_format_game_number(int(duel.get('peak_cut_source', 0) or 0))}")
     return "\n".join(lines)
 
 
@@ -583,11 +587,11 @@ def market_text(garden: str, stones: list[dict], y: dict, now: float) -> str:
     used = len(state["purchased"].get(garden) or [])
     inspected = len(state["inspected"].get(garden) or {})
     lines = [f"--- 源石坊 · {garden}（{cfg['currency']}计价｜今日 {used}/{cfg['dailyLimit']}）---",
-             f"灵石：使用 #源石坊外园购买｜源石余额：{int(y.get('amount', 0)):,}",
+             f"灵石：使用 #源石坊外园购买｜源石余额：{_format_game_number(int(y.get('amount', 0)))}",
              f"今日免费勘石：{inspected}/{INSPECTS_PER_GARDEN}"]
     for s in stones:
         suffix = "（已购）" if s.get("purchased") else ""
-        lines.append(f"[{s['no']}] 石价 {s['price']:,} {cfg['currency']}｜{s['surface']}{suffix}")
+        lines.append(f"[{s['no']}] 石价 {_format_game_number(s['price'])} {cfg['currency']}｜{s['surface']}{suffix}")
         if s.get("inspection"):
             lines.extend(s["inspection"].get("lines") or [])
     lines.append("#勘石 序号｜#天师辨石 序号｜#购石 序号")
@@ -613,10 +617,10 @@ def inspect(stones: list[dict], no: int) -> tuple[bool, str]:
 def exchange(n_source: int, y: dict) -> tuple[bool, str, dict]:
     """源石兑换为灵石（外园汇率 10，供流通）。"""
     if n_source <= 0 or int(y.get("amount", 0)) < n_source:
-        return False, f"源石不足（当前 {int(y.get('amount', 0)):,}）。", y
+        return False, f"源石不足（当前 {_format_game_number(int(y.get('amount', 0)))}）。", y
     y["amount"] = int(y.get("amount", 0)) - n_source
     gain = n_source * 10
-    return True, f"源石 {n_source:,} 兑换灵石 {gain:,}（汇率 10）。", y
+    return True, f"源石 {_format_game_number(n_source)} 兑换灵石 {_format_game_number(gain)}（汇率 10）。", y
 
 
 # 神城兑换（原版 apps/User/zhengdaotixi.js:148）：纳戒源石道具 → 源石余额（正向）。
@@ -647,5 +651,5 @@ def exchange_from_items(y: dict, name: str, amount: int,
         return False, (f"源石不足！你拥有【{name}】×{int(held or 0)}，"
                        f"试图兑换数量：{amount}。"), y, 0
     y["amount"] = int(y.get("amount", 0) or 0) + value
-    return True, (f"【神城兑换·源石】【{name}】×{amount} → 源石 +{value:,}"
-                  f"（当前 {int(y['amount']):,} 斤）"), y, amount
+    return True, (f"【神城兑换·源石】【{name}】×{amount} → 源石 +{_format_game_number(value)}"
+                  f"（当前 {_format_game_number(int(y['amount']))} 斤）"), y, amount

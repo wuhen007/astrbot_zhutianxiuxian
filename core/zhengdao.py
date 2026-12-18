@@ -30,6 +30,10 @@ shortcut:
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 from .wallet import set_xueqi as _set_xueqi, xueqi as _xueqi
 
 import math
@@ -373,14 +377,14 @@ def reshape(doc: Any, inv: Mapping[str, int], now: float | None = None,
         multiplier = 1.0
     cost = int(math.ceil(RESHAPE_STONES * multiplier))
     if int(getattr(doc, "stones", 0) or 0) < cost:
-        return _no(f"道基重塑需灵石 {cost:,}（现有 {int(getattr(doc, 'stones', 0) or 0):,}）。")
+        return _no(f"道基重塑需灵石 {_format_game_number(cost)}（现有 {_format_game_number(int(getattr(doc, 'stones', 0) or 0))}）。")
     doc.stones = int(getattr(doc, "stones", 0) or 0) - cost
     left = _write_wounds(doc, st, st["wounds"] - 1.0, "道基重塑", -1.0, now)
     st = state_of(doc, now)
     st["reshapes"] = int(st["reshapes"]) + 1
     save(doc, st)
     return _ok(f"【道基重塑】以 5 枚【{RESHAPE_ITEM}】为薪柴，五行流转，道基弥合——\n"
-               f"道伤 -1（当前 {left:.1f}）｜消耗灵石 {cost:,}",
+               f"道伤 -1（当前 {left:.1f}）｜消耗灵石 {_format_game_number(cost)}",
                {RESHAPE_ITEM: -RESHAPE_QTY})
 
 
@@ -420,8 +424,8 @@ def repair(doc: Any, now: float | None = None) -> tuple[bool, str, dict[str, int
                    + "、".join(REPAIR_GONGFA) + "。")
     need = repair_cost(doc, st["wounds"], eff)
     if int(getattr(doc, "exp", 0) or 0) < need or _xueqi(doc) < need:
-        return _no(f"以《{gname}》修复（效率 {eff:.0%}）需修为与血气各 {need:,}，"
-                   f"当前 {int(getattr(doc, 'exp', 0) or 0):,} / {_xueqi(doc):,}。")
+        return _no(f"以《{gname}》修复（效率 {eff:.0%}）需修为与血气各 {_format_game_number(need)}，"
+                   f"当前 {_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}。")
     doc.exp = int(getattr(doc, "exp", 0) or 0) - need
     _set_xueqi(doc, _xueqi(doc) - need)
     _write_wounds(doc, st, 0.0, f"修复道伤·{gname}", -st["wounds"], now)
@@ -429,7 +433,7 @@ def repair(doc: Any, now: float | None = None) -> tuple[bool, str, dict[str, int
     st["repairs"] = int(st["repairs"]) + 1
     save(doc, st)
     return _ok(f"【修复道伤】以《{gname}》（效率 {eff:.0%}）逆转岁月、补全道基——\n"
-               f"道伤归零，禁证道/禁准帝劫一并解除｜消耗修为与血气各 {need:,}")
+               f"道伤归零，禁证道/禁准帝劫一并解除｜消耗修为与血气各 {_format_game_number(need)}")
 
 
 # ---------------------------------------------------------------- 冲关（仙古）
@@ -452,12 +456,12 @@ def charge(doc: Any, inv: Mapping[str, int], now: float | None = None,
         if missing:
             return _no("极境冲关需三种太古遗种真血各 1 份，尚缺：" + "、".join(missing) + "。")
         if _xueqi(doc) < EXTREME_XUEQI:
-            return _no(f"极境冲关需血气 ≥{EXTREME_XUEQI:,}（当前 {_xueqi(doc):,}）。")
+            return _no(f"极境冲关需血气 ≥{_format_game_number(EXTREME_XUEQI)}（当前 {_format_game_number(_xueqi(doc))}）。")
         for b in EXTREME_BLOODS:
             delta[b] = -1
     if int(getattr(doc, "exp", 0) or 0) < cost or _xueqi(doc) < cost:
-        return _no(f"冲关需修为与血气各 {cost:,}（当前 "
-                   f"{int(getattr(doc, 'exp', 0) or 0):,} / {_xueqi(doc):,}）。")
+        return _no(f"冲关需修为与血气各 {_format_game_number(cost)}（当前 "
+                   f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。")
     doc.exp = int(getattr(doc, "exp", 0) or 0) - cost
     _set_xueqi(doc, _xueqi(doc) - cost)
     e = effects(doc, now)
@@ -472,12 +476,12 @@ def charge(doc: Any, inv: Mapping[str, int], now: float | None = None,
         doc.exp += gain
         return _ok(f"【{'极境' if extreme else '仙古'}冲关成功】连破 {step} 境，"
                    f"现第 {int(doc.realm_index) + 1} 境！\n"
-                   f"成功率 {chance:.0%}｜消耗修为与血气各 {cost:,}，天道回赠修为 {gain:,}", delta)
+                   f"成功率 {chance:.0%}｜消耗修为与血气各 {_format_game_number(cost)}，天道回赠修为 {_format_game_number(gain)}", delta)
     add_wounds(doc, 2.0 if extreme else 1.0,
                "极境冲关失守" if extreme else "仙古冲关失守", now,
                halve=frost_active(doc))
     return _ok(f"【{'极境' if extreme else '仙古'}冲关失利】道基震动，境界未动（成功率 {chance:.0%}）。\n"
-               f"消耗修为与血气各 {cost:,}｜道伤 +{2 if extreme else 1}"
+               f"消耗修为与血气各 {_format_game_number(cost)}｜道伤 +{2 if extreme else 1}"
                "（岁云霜华可减半）", delta)
 
 
@@ -544,8 +548,8 @@ def prove(doc: Any, reg: dict[str, Any], now: float | None = None,
     except (TypeError, ValueError):
         prove_cost = PROVE_COST
     if int(getattr(doc, "exp", 0) or 0) < prove_cost or _xueqi(doc) < prove_cost:
-        return *_no(f"证道需修为与血气各 {prove_cost:,}（当前 "
-                    f"{int(getattr(doc, 'exp', 0) or 0):,} / {_xueqi(doc):,}）。"), reg
+        return *_no(f"证道需修为与血气各 {_format_game_number(prove_cost)}（当前 "
+                    f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。"), reg
     doc.exp = int(getattr(doc, "exp", 0) or 0) - prove_cost
     _set_xueqi(doc, _xueqi(doc) - prove_cost)
     mult = ROUTE_DIFFICULTY[route]

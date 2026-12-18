@@ -472,11 +472,16 @@ async def main():
     dingshen = {"name": "定神丹", "class": "丹药", "type": "心神恢复", "heart": 10}
     fuyuan = {"name": "凡品福源丹", "class": "丹药", "type": "幸运", "xingyun": 0.04}
     daoxin = {"name": "凡品道心果", "class": "丹药", "type": "道心", "道心": 3}
-    ok, msg, d14b, _ = items_mod.use_item(d13b, jidao, 1, 1000)
-    ok, msg, d15b, _ = items_mod.use_item(d14b, dingshen, 1, 1000)
-    ok, msg, d16b, _ = items_mod.use_item(d15b, fuyuan, 1, 1000)
-    ok, msg, d17b, _ = items_mod.use_item(d16b, daoxin, 2, 1000)
-    assert d17b.ext["potential"] == 500 and d17b.ext["heart"] == 10 and d17b.ext["daoxin"] == 6, msg
+    pill_now = time.time()
+    ok, msg, d14b, _ = items_mod.use_item(d13b, jidao, 1, pill_now)
+    from core import yuanshen as yuanshen_mod
+    yuanshen_mod.consume_heart(d14b, yuanshen_mod.HEART_BASE_MAX, pill_now)
+    ok, msg, d15b, _ = items_mod.use_item(d14b, dingshen, 1, pill_now)
+    ok, msg, d16b, _ = items_mod.use_item(d15b, fuyuan, 1, pill_now)
+    ok, msg, d17b, _ = items_mod.use_item(d16b, daoxin, 2, pill_now)
+    assert (d17b.ext["potential"] == 500
+            and yuanshen_mod.heart_of(d17b, pill_now)[0] == 10
+            and d17b.ext["daoxin"] == 6), msg
     assert d17b.ext["buffs"]["lucky"]["times"] == 10, msg
     # 器灵丹提升炼器天赋；真器丹暂存下一炉容量
     from core import duanzao as dz_pills
@@ -1670,7 +1675,7 @@ async def main():
     assert_optional_png(png_p, "plane")
     print("plane ok")
 
-    # 16i. 裂界副本：窗口/进入/三路线/结算/兑换
+    # 16i. 裂界副本：世界年轮换/精确入口/玉符/三路线/结算/兑换
     from core import rift as rift_mod  # noqa: E402
 
     class _Seq:
@@ -1689,21 +1694,25 @@ async def main():
             return seq[0]
 
     t0 = 1_800_000_000.0
-    g, r0, created = rift_mod.ensure({}, t0, _Seq())
-    win0 = int(t0 // rift_mod.WINDOW_SECONDS)
-    assert created and r0["plane"] == rift_mod.PLANES[win0 % 2] and r0["expires_at"] > t0, r0
-    g2, r_same, created2 = rift_mod.ensure(g, t0 + 60, _Seq())
-    assert not created2 and r_same["id"] == r0["id"]
-    g3, r_next, created3 = rift_mod.ensure(g2, t0 + rift_mod.WINDOW_SECONDS + 5, _Seq())
-    assert created3 and r_next["plane"] == rift_mod.PLANES[(win0 + 1) % 2] and r_next["id"] != r0["id"]
-    assert g3["history"], "旧裂界应入历史"
+    g, r0, created = rift_mod.ensure({}, t0, _Seq([0.0] * 8), world_year=2000)
+    assert created and len(rift_mod.active_rifts(g, t0)) == 1, g
+    assert r0["plane"] == rift_mod.PLANES[0] and r0["expires_at"] == t0 + 4 * 3600, r0
+    g2, _same, created2 = rift_mod.ensure(g, t0 + 60, _Seq([0.0] * 8), world_year=2000)
+    assert not created2 and len(rift_mod.active_rifts(g2, t0 + 60)) == 1
+    t1 = t0 + rift_mod.RIFT_DURATION_SECONDS + 1
+    g3, _next, created3 = rift_mod.ensure(g2, t1, _Seq([0.0] * 8), world_year=4000)
+    assert created3 and len(rift_mod.active_rifts(g3, t1)) == 1
+    assert g3["history"], "裂界刷新检查历史应保留"
 
     rd = PlayerDoc(uid="rift_p", name="裂客", realm_index=46, stones=0, exp=1_000_000)
     rd.ext["xueqi"] = 1_000_000
     rd.ext["hp"] = 1_000_000
     ok, msg = rift_mod.join(g, rd, t0)
-    assert not ok and "穿梭" in msg, msg
+    assert not ok and "位于" in msg, msg
     plane_mod.state_of(rd)["current"] = r0["plane"]
+    plane_mod.state_of(rd)["coords"][r0["plane"]] = {"x": r0["x"], "y": r0["y"]}
+    ok, msg = rift_mod.join(g, rd, t0, has_pass=False)
+    assert not ok and "巡界玉符" in msg, msg
     ok, msg = rift_mod.join(g, rd, t0)
     assert ok and rd.ext["rift"]["status"] == "active", msg
     ok, msg = rift_mod.join(g, rd, t0)
@@ -1728,19 +1737,22 @@ async def main():
     weak.ext["xueqi"] = 0
     weak.ext["hp"] = 100
     plane_mod.state_of(weak)["current"] = r0["plane"]
+    plane_mod.state_of(weak)["coords"][r0["plane"]] = {"x": r0["x"], "y": r0["y"]}
     ok, _ = rift_mod.join(g, weak, t0)
     assert ok
     weak.ext["rift"]["loot"] = 10
-    weak_stats = {"atk": 1, "defense": 1, "hp": 100, "bao": 0.0, "hp_cur": 100}
+    weak_stats = {"atk": 1, "defense": 1, "hp": 100, "bao": 0.0, "hp_cur": 100,
+                  "guardian": {"atk": 5_000_000, "defense": 5_000_000,
+                               "hp": 12_000_000, "bao": .2, "speed": 200}}
     ok, msg = rift_mod.explore(g, weak, "强攻", weak_stats, _Seq([0.0]), t0)
-    # 原版守卫固定速度 100；同速时 A 侧固定优先，击破守卫后继续远征。
-    assert ok and "成功" in msg and weak.ext["rift"] is not None, msg
-    assert weak.ext["rift"]["depth"] == 1 and weak.ext["rift"]["loot"] > 10, weak.ext["rift"]
+    assert ok and "远征失败" in msg and weak.ext["rift"] is None, msg
+    assert weak.ext["rift_last"]["status"] == "failed"
 
     # 撤离结算
     wd = PlayerDoc(uid="rift_out", name="离客", realm_index=30, exp=0)
     wd.ext["xueqi"] = 0
     plane_mod.state_of(wd)["current"] = r0["plane"]
+    plane_mod.state_of(wd)["coords"][r0["plane"]] = {"x": r0["x"], "y": r0["y"]}
     ok, _ = rift_mod.join(g, wd, t0)
     assert ok
     wd.ext["rift"]["loot"] = 7
@@ -1751,10 +1763,11 @@ async def main():
     od = PlayerDoc(uid="rift_exp", name="迟客", realm_index=30, exp=0)
     od.ext["xueqi"] = 0
     plane_mod.state_of(od)["current"] = r0["plane"]
+    plane_mod.state_of(od)["coords"][r0["plane"]] = {"x": r0["x"], "y": r0["y"]}
     ok, _ = rift_mod.join(g, od, t0)
     assert ok
     od.ext["rift"]["loot"] = 5
-    note = rift_mod.settle_if_needed(g, od, t0 + rift_mod.WINDOW_SECONDS + 1)
+    note = rift_mod.settle_if_needed(g, od, t0 + rift_mod.RIFT_DURATION_SECONDS + 1)
     assert note and "裂界闭合" in note and od.ext["rift"] is None, note
 
     # 兑换
@@ -1767,6 +1780,7 @@ async def main():
     ok, msg, _ = rift_mod.exchange(xd, "不存在")
     assert not ok
     assert "裂界副本" in rift_mod.status_text(g, xd, t0)
+    assert "无上神物" not in rift_mod.EXCHANGES, "裂界兑换应匹配原版商品表"
 
     await db.save_rift(g)
     g_back = await db.get_rift()
@@ -3657,11 +3671,15 @@ async def main():
     assert info23["new"]["index"] == 1 and info23["new"]["years"] == 0
     st23, info23 = era_mod23.set_era(era_mod23.ensure({"years_total": 0}, 1_800_000_000), 4, 500)
     assert info23["new"]["index"] == 4 and info23["new"]["years"] == 500
-    st23 = era_mod23.ensure({"years_total": 0, "last_tick": 1000.0}, 1000.0)
-    st23, info23 = era_mod23.tick(st23, 1000.0 + 5 * 3600)
+    legacy_era23 = era_mod23.ensure({"years_total": 0, "last_tick": 1000.0}, 1000.0)
+    migrated_era23, migration_info23 = era_mod23.tick(legacy_era23, 1000.0 + 5 * 3600)
+    assert migration_info23["ticks"] == 0 and migrated_era23["schedule_version"] == era_mod23.SCHEDULE_VERSION
+    tick_start23 = era_mod23._slot_timestamp(100_000, era_mod23.DEFAULT_TICK_HOURS * 3600)
+    st23 = era_mod23.default_state(tick_start23)
+    st23, info23 = era_mod23.tick(st23, tick_start23 + 5 * 3600)
     assert info23["ticks"] == 2 and st23["years_total"] == 2000
-    assert abs(st23["last_tick"] - (1000.0 + 4 * 3600)) < 1e-6   # 余下 1 小时不吞
-    st23, info23 = era_mod23.tick(era_mod23.ensure({"years_total": 0}, 1000.0), 1000.0 + 60)
+    assert st23["last_tick"] == tick_start23 + 4 * 3600  # 余下 1 小时保留到下一轮
+    st23, info23 = era_mod23.tick(era_mod23.default_state(1000.0), 1000.0 + 60)
     assert info23["ticks"] == 0 and st23["years_total"] == 0
     # W34 时代变化主动推送：push_text（broadcastNewEra 原文）+ progress_text（每千年播报）
     _, ix23 = era_mod23.advance_years(era_mod23.ensure({"years_total": 9999}, 1_800_000_000), 1000)
@@ -4493,7 +4511,9 @@ async def main():
     assert bl33.state_of(d33)["stage"] == 2
     assert not bl33.awaken(d33, tbl33, "圣体")[0]         # 已圆满
     # ⑤ 打磨：补最低一处、上限 100
-    d33b = PlayerDoc(uid="w8grind", ext={})
+    d33b = PlayerDoc(uid="w8grind", ext={
+        "linggen": {"type": "圣体", "name": "荒古圣体"},
+    })
     st33c = bl33.state_of(d33b)
     st33c["secret"] = {"轮海": 10, "道宫": 4, "四极": 30, "化龙": 60}
     bl33.set_state(d33b, st33c)
@@ -7199,7 +7219,7 @@ async def main():
     assert adm52.invite_pack(3)[1]["超越宝盒"] == 15, "档 3 叠加后共 15"
     assert adm52.invite_pack(4)[0] and set(adm52.invite_pack(4)[1]) == set(adm52.INVITE_BASE_ITEMS)
     assert not adm52.invite_pack(5)[0]
-    assert "灵石 ×100,000,000" in adm52.invite_text(2, "甲")
+    assert "灵石 ×1亿" in adm52.invite_text(2, "甲")
 
     # ⑤ 诸天初始化：二次确认 / 超时 / 码错 / 取消
     st52["init"] = None
@@ -8912,6 +8932,10 @@ async def main():
     d110.ext["activity"]["draws"] = 10
     # 原版以 random > 0.2 判定召唤成功，需用高 roll 桩。
     ok110, msg110, d110d = ac110.gacha(d110, 10, time.time(), _Doom60())
+    assert ok110 and d110d, msg110
+    assert ac110.state_of(d110)["draws"] == 9, "普通召唤即使传入多次也只能消耗一次"
+    ok110, msg110, d110d = ac110.gacha(
+        d110, 999_999, time.time(), _Doom60(), exhaustive=True)
     assert ok110 and d110d, msg110
     assert ac110.state_of(d110)["draws"] == 0
     d110.ext["activity"]["chapters"] = 3
@@ -10630,7 +10654,7 @@ async def main():
         ys_end = src340.find("# ---- W8-B2b", ys_start)
         ys_controls = src340[ys_start:ys_end] if ys_start >= 0 and ys_end > ys_start else ""
         assert ys_controls and '"ys.input"' in ys_controls, "元神回复需挂载填入指令按钮"
-        assert "max_columns = 3" in ys_controls, "元神按钮每排最多 3 个"
+        assert "row_count = (len(batch) + 2) // 3" in ys_controls, "元神按钮每排最多 3 个"
         ys_handlers = [line.strip().split("(", 1)[0].removeprefix("async def ")
                        for line in src340.splitlines()
                        if line.startswith("    async def handle_ys_")]

@@ -11,6 +11,10 @@
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import copy
 import math
 import time
@@ -606,7 +610,7 @@ def refine_remains(s: dict, realm_index: int) -> tuple[bool, str, dict, dict]:
     gain = 20_000_000 * (max(1, realm_index) // 10 + 1)
     s["remains"] = None
     s["modao"] = float(s["modao"]) + 40
-    return True, (f"炼化「{r['name']}」遗蜕：修为 +{gain:,}，魔道值 +40。"), s, {
+    return True, (f"炼化「{r['name']}」遗蜕：修为 +{_format_game_number(gain)}，魔道值 +40。"), s, {
         "exp": gain, "modao": 40,
     }
 
@@ -619,10 +623,10 @@ def break_brand(doc: Mapping, s: dict, now: float, stones: int) -> tuple[bool, s
         return False, "冲击魂印失败的后遗症未消，稍后再试。", s
     cost = 500_000
     if stones < cost:
-        return False, f"冲击魂印需 {cost:,} 灵石（丹药/灵石护持）。", s
+        return False, f"冲击魂印需 {_format_game_number(cost)} 灵石（丹药/灵石护持）。", s
     s["brand"] = None
     s["break_ts"] = now
-    return True, f"你以秘法冲击魂印，真灵震颤——魂印溃散！（灵石 -{cost:,}）", s
+    return True, f"你以秘法冲击魂印，真灵震颤——魂印溃散！（灵石 -{_format_game_number(cost)}）", s
 
 
 def brand_penalty(s: Mapping, now: float) -> float:
@@ -741,7 +745,7 @@ def assist_break(helper: Any, helper_s: dict, target: Any, target_s: dict,
     from . import yuanshen as ys_mod
     cost = max(1, int(ys_mod.cur_of(helper) * ASSIST_COST_PCT))
     if ys_mod.cur_of(helper) < cost:
-        return False, f"援助需消耗 {cost:,} 点元神（现有 {ys_mod.cur_of(helper):,}）。", helper_s, target_s
+        return False, f"援助需消耗 {_format_game_number(cost)} 点元神（现有 {_format_game_number(ys_mod.cur_of(helper))}）。", helper_s, target_s
     ys_mod.add_cur(helper, -cost)
     s2 = dict(target_s)
     b2 = dict(brand)
@@ -749,5 +753,5 @@ def assist_break(helper: Any, helper_s: dict, target: Any, target_s: dict,
     s2["brand"] = None
     s2["break_ts"] = now
     msg = (f"【斩断魂印】你以元神为引，替 {getattr(target, 'name', '?')} 震碎魂印。\n"
-           f"消耗元神 {cost:,}；印主（{master.get('name') or '不明'}）遭反噬。")
+           f"消耗元神 {_format_game_number(cost)}；印主（{master.get('name') or '不明'}）遭反噬。")
     return True, msg, helper_s, s2

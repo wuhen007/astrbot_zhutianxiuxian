@@ -12,6 +12,7 @@ from core import faction, sect_deep as sec_mod, suiyun as suiyun_mod, yuanshi
 from core.clock import day_key
 from core.player import PlayerDoc
 from infra.db import DataBase
+from infra.number_format import format_large_number as _format_game_number
 
 
 def load_handlers():

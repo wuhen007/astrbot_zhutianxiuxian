@@ -28,10 +28,16 @@ shortcut（与原版差异，写清楚便于以后升级）：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 import time
 from collections.abc import Mapping
 from typing import Any
+
+from .command_args import parse_name_quantity
 
 from . import gongfa_teaching
 
@@ -397,8 +403,8 @@ def _spend(w: dict[str, Any], cost: int, use_key: str | None = None) -> str | No
 def forge_panel(w: Mapping[str, Any], years_total: int) -> str:
     p = w.get("project")
     cur = epoch_of(years_total)
-    lines = [f"【大道熔炉】世界年 {years_total:,}（第 {cur} 纪元）",
-             f"历法：五阶段 × {STAGE_YEARS:,} 年 = {FORGE_YEARS:,} 年成器；每阶段需 ≥{GUARD_TARGET} 人镇守。"]
+    lines = [f"【大道熔炉】世界年 {_format_game_number(years_total)}（第 {cur} 纪元）",
+             f"历法：五阶段 × {_format_game_number(STAGE_YEARS)} 年 = {_format_game_number(FORGE_YEARS)} 年成器；每阶段需 ≥{GUARD_TARGET} 人镇守。"]
     if not isinstance(p, dict):
         lines.append("大道炉尚未立起。开铸条件见 #大道炼器规则，先由炼器师 #开铸大道至宝 名。")
         return "\n".join(lines)
@@ -410,7 +416,7 @@ def forge_panel(w: Mapping[str, Any], years_total: int) -> str:
     elif p.get("status") == "forging":
         idx = int(p.get("stage_index") or 0)
         elapsed = max(0, years_total - int(p.get("start_year") or 0))
-        lines.append(f"　已历 {elapsed:,}/{FORGE_YEARS:,} 世界年，当前阶段 {idx + 1}/5"
+        lines.append(f"　已历 {_format_game_number(elapsed)}/{_format_game_number(FORGE_YEARS)} 世界年，当前阶段 {idx + 1}/5"
                      f"（{STAGES[min(idx, 4)][0]}）")
         for i, s in enumerate(p.get("stages") or []):
             mark = "✔完整" if s.get("complete") else ("✘残缺" if s.get("closed") else "进行中")
@@ -418,7 +424,7 @@ def forge_panel(w: Mapping[str, Any], years_total: int) -> str:
                          f"镇守 {len(s.get('guardians') or [])}/3　{mark}")
         lines.append("第 5 阶段【渡劫】不接受镇守，须 #渡大道器劫 胜过大道路化身。")
     else:
-        lines.append(f"　已于世界年 {int(p.get('completed_year') or 0):,} 成器。")
+        lines.append(f"　已于世界年 {_format_game_number(int(p.get('completed_year') or 0))} 成器。")
     if w.get("history"):
         lines.append("近期：" + "；".join(str(x) for x in w["history"][-3:]))
     return "\n".join(lines)
@@ -432,9 +438,9 @@ def treasure_panel(doc: Any, w: dict[str, Any], years_total: int) -> str:
     display = st.get("display_name") if str(t.get("owner_id")) == str(doc.uid) else ""
     lines = [
         f"【文明大道至宝 · {display or t.get('name')}】",
-        f"本名：{t.get('name')}｜固定三维各 +{FLAT_ALL:,}（最终加算）｜套装层全属性倍率 +{RATIO_ALL:g}",
+        f"本名：{t.get('name')}｜固定三维各 +{_format_game_number(FLAT_ALL)}（最终加算）｜套装层全属性倍率 +{RATIO_ALL:g}",
         "完整度不缩放本体属性；无额外暴击属性，装备本人本体后生效。",
-        f"器主：{t.get('owner_name')}｜成器世界年 {int(t.get('completed_year') or 0):,}",
+        f"器主：{t.get('owner_name')}｜成器世界年 {_format_game_number(int(t.get('completed_year') or 0))}",
         f"本体：{t.get('body')}｜完整度 {int(t.get('integrity') or 0)}%",
         "权柄：" + "、".join(f"{k} {v}" for k, v in (t.get("authorities") or {}).items()),
         f"文明本源：{int(t.get('origin') or 0)}/{MAX_ORIGIN}（每纪元恢复 {EPOCH_RECOVERY}）",
@@ -477,8 +483,8 @@ def rules_text() -> str:
         "【大道炼器 · 规则】",
         "1. 开铸：职业=炼器师、权柄境界≥22（祭道）、职业等级≥20（炉火纯青）。"
         "原版还要求混沌炉/造化仙炉 + 道火 + 无上炼器道 100 熟练度，本移植 C4 前折算为职业等级。",
-        f"2. 燃料：四种一次性收齐，齐备自动点炉；每阶段 {STAGE_YEARS:,} 世界年，"
-        f"共 {FORGE_YEARS:,} 年（= 一整轮五时代 ≈ 现实 100 小时）。",
+        f"2. 燃料：四种一次性收齐，齐备自动点炉；每阶段 {_format_game_number(STAGE_YEARS)} 世界年，"
+        f"共 {_format_game_number(FORGE_YEARS)} 年（= 一整轮五时代 ≈ 现实 100 小时）。",
         f"3. 镇守：前四阶段每阶段 ≥{GUARD_TARGET} 人，闭合时判定完整；"
         "少一人则对应权柄残缺、完整度 -20%。第五阶段须胜镜像。",
         "4. 器劫：敌方 = 己方攻击 ×(1.05+权柄×0.005)、防御 ×0.9、血量 ×1.25；"
@@ -486,7 +492,7 @@ def rules_text() -> str:
         f"5. 本源：成器 {MAX_ORIGIN} 点，每跨一纪元恢复 {EPOCH_RECOVERY} 点（懒计算，上限 {MAX_ORIGIN}）。"
         "改命 6/3/3（无演无尽 6）、终极功法 8（一次）、大道界 12（一次）。",
         "6. 改命他人：@目标 后须由对方 60 秒内发 #同意大道改命；改自己立即生效。",
-        f"7. 三维：本体装备后固定各 +{FLAT_ALL:,}（最终加算），套装层加法 +{RATIO_ALL:g}；"
+        f"7. 三维：本体装备后固定各 +{_format_game_number(FLAT_ALL)}（最终加算），套装层加法 +{RATIO_ALL:g}；"
         "完整度不缩放属性，不提供额外暴击。",
         "8. 权柄需「完整」方能敕令生效：生死=复活、命运=必暴、万法=增伤、世界=减伤。",
         "shortcut：未做全服广播 / 10 分钟 cron 发放 / Promise 串行锁 / 梦幻权柄旁路。",
@@ -531,19 +537,14 @@ def open_forge(doc: Any, name: str, w: dict[str, Any], years_total: int
     elif int(doc.ext.get("occupation_level") or 0) < 20:
         return _no("需将炼器之道修至「炉火纯青」（职业等级 ≥20），方能承受文明炉火。")
     w["project"] = _new_project(doc, name, years_total)
-    w.setdefault("history", []).append(f"世界年 {years_total:,}：{doc.name or doc.uid[:8]} 立炉【{name}】")
+    w.setdefault("history", []).append(f"世界年 {_format_game_number(years_total)}：{doc.name or doc.uid[:8]} 立炉【{name}】")
     w["history"] = w["history"][-10:]
     return _ok(f"【大道熔炉·{name}】立炉成功！\n" + forge_panel(w, years_total))
 
 
 def _parse_fuel(arg: str) -> tuple[str, int] | None:
-    raw = (arg or "").strip().replace("×", "*").replace("x", "*")
-    if "*" not in raw:
-        return None
-    name, _, num = raw.rpartition("*")
-    name = name.strip()
     try:
-        n = int(num.strip())
+        name, n = parse_name_quantity(arg, default=None, known_names=FUEL)
     except ValueError:
         return None
     if name not in FUEL or n <= 0:
@@ -583,7 +584,7 @@ def contribute(doc: Any, inv: Mapping[str, int], arg: str, w: dict[str, Any],
         p["status"] = "forging"
         p["start_year"] = int(years_total)
         p["stage_index"] = 0
-        w.setdefault("history", []).append(f"世界年 {years_total:,}：薪火齐备，大道炉点燃")
+        w.setdefault("history", []).append(f"世界年 {_format_game_number(years_total)}：薪火齐备，大道炉点燃")
         lines.append("四种燃料齐备，大道炉点燃！此后按世界年推进五阶段。")
     lines.append(forge_panel(w, years_total))
     return _ok("\n".join(lines), {name: -accepted})

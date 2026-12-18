@@ -18,6 +18,10 @@ W7-2 时代系统接线。本模块只补三块缺口：
 
 from __future__ import annotations
 
+try:
+    from ..infra.number_format import format_large_number as _format_game_number
+except ImportError:
+    from infra.number_format import format_large_number as _format_game_number
 import random
 from typing import Any, Mapping
 
@@ -92,7 +96,7 @@ def villains_text(doc: PlayerDoc, day_key: str, slot: int) -> tuple[str, list[di
         out.append({"name": n, "power": power, "bounty": bounty})
     lines = ["--- 恶人榜（今日）---"]
     for v in out:
-        lines.append(f"· {v['name']}｜险度 {v['power']}｜赏金 {v['bounty']:,} 灵石")
+        lines.append(f"· {v['name']}｜险度 {v['power']}｜赏金 {_format_game_number(v['bounty'])} 灵石")
     lines.append("讨伐：#消灭恶人 名字（侠客，侠客令×1）")
     return "\n".join(lines), out
 
@@ -122,7 +126,7 @@ def slay(doc: PlayerDoc, inv: Mapping[str, int], name: str, day_key: str, slot: 
     if isinstance(ext, dict):
         ext["modao"] = mo
     return True, (f"【讨恶成功 · {target['name']}】恶首悬于城门，赏银入库——\n"
-                  f"灵石 +{bounty:,}｜魔道值 -{bounty * 0.0002:.1f}"
+                  f"灵石 +{_format_game_number(bounty)}｜魔道值 -{bounty * 0.0002:.1f}"
                   f"（成功率 {chance:.0%}）。"), {"侠客令": -1}
 
 
@@ -136,7 +140,7 @@ def villages_text(doc: PlayerDoc, day_key: str, slot: int) -> tuple[str, list[di
         out.append({"name": n, "loot": loot})
     lines = ["--- 村庄列表 ---"]
     for v in out:
-        lines.append(f"· {v['name']}｜预估劫掠 {v['loot']:,} 灵石等值物资")
+        lines.append(f"· {v['name']}｜预估劫掠 {_format_game_number(v['loot'])} 灵石等值物资")
     lines.append("劫掠：#劫掠村庄 名字（唤魔者，唤魔令×1）")
     return "\n".join(lines), out
 
@@ -167,4 +171,4 @@ def raid(doc: PlayerDoc, inv: Mapping[str, int], name: str, day_key: str, slot: 
     if isinstance(ext, dict):
         ext["modao"] = mo
     return True, (f"【劫掠成功 · {target['name']}】粮仓见底，魔焰滔天——\n"
-                  f"灵石等值 +{loot:,}｜魔道值 +8。"), {"唤魔令": -1}
+                  f"灵石等值 +{_format_game_number(loot)}｜魔道值 +8。"), {"唤魔令": -1}
