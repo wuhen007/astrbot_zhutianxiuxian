@@ -1,4 +1,4 @@
-"""Draft rules from maintained PlayerControl.js and InnateTreasureAuthorities.js; not run yet."""
+"""Behavior regressions for cultivation efficiency and innate-treasure settlement."""
 
 import copy
 import unittest

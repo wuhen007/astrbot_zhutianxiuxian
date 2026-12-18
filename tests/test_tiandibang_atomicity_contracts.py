@@ -1,4 +1,8 @@
-"""Unrun Core regression drafts for Tiandibang serialization and weekly settlement."""
+"""Tiandibang settlement behavior and source-locking contract checks.
+
+String/order assertions document wiring requirements; they are not runtime
+concurrency proofs.
+"""
 
 import unittest
 from datetime import datetime

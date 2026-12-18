@@ -8,7 +8,7 @@
 > 1. **卸载后重装（推荐）**：插件管理 → 卸载（**不要勾选“删除配置 / 删除数据”**）→ 插件市场重新安装 0.1.17。
 > 2. **改作者名后更新**：把 `metadata.yaml` 里的 `author: wuhen` 改为 `author: wuhen007`（只改这一行），重启 AstrBot 后再点「更新」。
 >
-> **存档不受影响**，无需重新开局。更新前建议备份 `data/plugin_data/` 下的 `astrbot_zhutianxiuxian`、`zhutian`、`zhutian_b2` 三个目录。完整步骤与常见问题见 [0.1.17 更新说明](./docs/诸天万界修仙_0.1.17_更新说明.md)。
+> **存档不受影响**，无需重新开局。更新前建议备份 `data/plugin_data/` 下的 `astrbot_zhutianxiuxian`、`zhutian`、`zhutian_b2` 三个目录。
 
 诸天修仙是一款基于 [AstrBot](https://github.com/Soulter/AstrBot) 的群聊文字修仙游戏。本项目基于 Python 重构，玩法参考[上游原作](https://gitee.com/mo-wuming/zhutianxiuxian1.0)，并在本地数值与逻辑上进行了大量优化与适配。
 
@@ -95,7 +95,6 @@ QQ 官方机器人还需开启上方的“获取群内全部消息”和“主�
 ## 文档
 
 - [新手攻略](./docs/新手攻略_诸天修仙_AstrBot移植版.md)：涵盖开局、修炼、职业、战斗、经营与师徒的详尽指南。
-- [0.1.17 更新说明](./docs/诸天万界修仙_0.1.17_更新说明.md)：作者名变更、旧版升级失败的处理方法与 FAQ。
 - [更新日志](./CHANGELOG.md)：版本演进与玩法调整。
 
 ## 配置与数据
@@ -107,9 +106,13 @@ QQ 官方机器人还需开启上方的“获取群内全部消息”和“主�
 ## 开发验证
 
 ```bash
-python -m unittest discover -s tests
-python tests/selfcheck.py
+python -m pip install -r requirements-test.txt
+python -m pytest -q tests
 python -m compileall -q main.py core infra
 ```
+
+提交与合并门禁由 `.github/workflows/ci.yml` 管理：关键回归在多平台快速运行，全量 pytest 按测试文件分片并行执行。`tests/DRAFTS.md` 中的未审定草稿不计入正式覆盖。
+
+`tests/legacy_selfcheck.py` 保留为历史玩法兼容冒烟，由 `tests/test_legacy_selfcheck.py` 在 pytest 中执行，避免仅因门禁换代而丢失旧模块覆盖。
 
 许可信息见 [LICENSE](LICENSE)。

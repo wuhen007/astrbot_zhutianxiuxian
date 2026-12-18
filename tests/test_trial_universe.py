@@ -1,4 +1,4 @@
-"""Regression-test draft for the isolated Trial Universe state engine."""
+"""Behavior regressions for the isolated Trial Universe state engine."""
 
 from __future__ import annotations
 

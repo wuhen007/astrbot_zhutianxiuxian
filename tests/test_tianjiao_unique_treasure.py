@@ -1,4 +1,4 @@
-"""Unique Xutian owner regression draft; intentionally unrun in this implementation phase."""
+"""Behavior regressions for unique Xutian treasure ownership."""
 
 import unittest
 

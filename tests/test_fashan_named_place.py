@@ -1,4 +1,4 @@
-"""Source-parity regression draft; not executed during implementation phase."""
+"""Behavior regressions for named-place Fashan entry and settlement rules."""
 import copy
 import random
 import unittest

@@ -1,4 +1,4 @@
-"""Unrun source-parity drafts for the final single-player Endless sweep gaps."""
+"""Behavior regressions for single-player Endless sweep and reward parity."""
 
 import random
 

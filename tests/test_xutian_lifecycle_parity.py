@@ -1,4 +1,4 @@
-"""Xutian lifecycle/original-archive regressions; intentionally unrun in this phase."""
+"""Behavior regressions for Xutian lifecycle and legacy archive integration."""
 
 import json
 import tempfile

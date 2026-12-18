@@ -1,4 +1,4 @@
-"""Regression drafts for shared Other Shore lifecycle authority and local bags."""
+"""Behavior regressions for Other Shore expedition lifecycle and local bags."""
 
 import copy
 import unittest

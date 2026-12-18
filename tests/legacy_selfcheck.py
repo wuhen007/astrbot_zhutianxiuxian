@@ -1,4 +1,9 @@
-"""M0 自检：迁移 + 玩家文档往返 + 内容表加载。直接运行，断言失败即非零退出。"""
+"""Legacy broad compatibility smoke for core gameplay modules.
+
+This script predates the pytest layout. It remains a single-process diagnostic
+for modules that still lack focused pytest coverage; the wrapper test
+``test_legacy_selfcheck.py`` runs it as part of the full suite.
+"""
 import asyncio
 import json
 import sys
@@ -10733,7 +10738,7 @@ async def main():
     print("W34 时代推送+按钮铺开A类 ok")
 
     await db.close()
-    print("ALL M12 CHECKS PASSED")
+    print("ALL LEGACY CHECKS PASSED")
 
 
 asyncio.run(main())

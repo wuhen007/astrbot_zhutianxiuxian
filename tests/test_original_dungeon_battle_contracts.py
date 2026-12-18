@@ -1,4 +1,8 @@
-"""Unrun regression draft for source-shaped original dungeon battle helpers."""
+"""AST wiring contracts for extracted original dungeon battle helpers.
+
+These checks validate source structure and extracted helper behavior; they do
+not simulate a complete player command flow.
+"""
 
 import ast
 import unittest

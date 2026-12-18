@@ -1,4 +1,4 @@
-"""Unrun original-stat regression drafts for ordinary and eternal treasures."""
+"""Behavior regressions for innate-treasure combat and attribute projections."""
 
 import unittest
 import asyncio

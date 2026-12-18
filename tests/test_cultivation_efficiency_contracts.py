@@ -1,4 +1,8 @@
-"""Original PlayerControl.player_efficiency formula contract; drafted only, not run."""
+"""AST-isolated PlayerControl.player_efficiency handler contract tests.
+
+These exercise the extracted handler against a fake host; they are not a live
+AstrBot entrypoint or platform-flow test.
+"""
 
 import ast
 import asyncio

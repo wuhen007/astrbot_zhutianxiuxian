@@ -1,4 +1,4 @@
-"""Independent Trial Universe persistence and migration drafts; not executed in this batch."""
+"""Database regressions for Trial Universe player persistence and migration."""
 
 from pathlib import Path
 import json

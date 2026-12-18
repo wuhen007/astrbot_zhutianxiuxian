@@ -1,4 +1,4 @@
-"""One-time original global treasure-state migration; intentionally unrun."""
+"""Migration regressions for legacy global innate-treasure state."""
 
 import json
 from pathlib import Path

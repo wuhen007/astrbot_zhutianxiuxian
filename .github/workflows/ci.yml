@@ -1,0 +1,107 @@
+name: Plugin CI
+
+on:
+  push:
+    branches: [main, test]
+  pull_request:
+    branches: [main, test]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick-gate:
+    name: Quick gate (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Compile plugin modules
+        run: python -m compileall -q main.py ui_kit.py core infra
+      - name: Run fast regression and packaging gates
+        run: >-
+          python -m pytest -q
+          tests/test_ci_contracts.py
+          tests/test_issue_4_regression.py
+          tests/test_content_logger_policy.py
+          tests/test_command_argument_tail.py
+          tests/test_player_lock_pool.py
+          tests/test_db_transaction_isolation.py
+          tests/test_plugin_data.py
+          tests/test_number_format.py
+          tests/test_status_overview.py
+          tests/test_plugin_entrypoint_smoke.py
+          tests/test_daily_action_buttons.py
+          tests/test_template_rendering.py
+          tests/test_cultivation_efficiency_contracts.py
+          tests/test_original_dungeon_battle_contracts.py
+          tests/test_start_charge_regressions.py
+          tests/test_author_contact_rate_limit.py
+          tests/test_addiction_auto_settlement.py
+          tests/test_reported_issue_fixes.py
+
+  full-suite:
+    name: Full pytest shard ${{ matrix.shard }}/8
+    needs: quick-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Run assigned test modules
+        run: python tests/run_pytest_shard.py --shards 8 --shard-index ${{ matrix.shard }}
+
+  required-gate:
+    name: required-gate
+    if: always()
+    needs: [quick-gate, full-suite]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require quick and full suites
+        env:
+          QUICK_RESULT: ${{ needs.quick-gate.result }}
+          FULL_RESULT: ${{ needs.full-suite.result }}
+        run: |
+          if [[ "$QUICK_RESULT" != "success" || "$FULL_RESULT" != "success" ]]; then
+            echo "Quick gate: $QUICK_RESULT; full suite: $FULL_RESULT"
+            exit 1
+          fi
+
+# tests/verify_data.py is intentionally not a required check yet: its pinned
+# upstream commit is no longer fetchable from the upstream or maintainer mirror.
+# Rebase that audit on a reviewed data snapshot before restoring it to CI.

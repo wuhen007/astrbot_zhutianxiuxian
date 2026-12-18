@@ -1,4 +1,4 @@
-"""Original generic recipe rules, left as an unrun regression draft."""
+"""Behavior regressions for generic recipe lookup, costs, and synthesis results."""
 
 import unittest
 

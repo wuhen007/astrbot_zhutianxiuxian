@@ -1,4 +1,4 @@
-"""Unrun source-parity draft for dungeon_location_events.apply_dungeon_location_events."""
+"""Behavior regressions for dungeon location events and their settlement effects."""
 
 import unittest
 

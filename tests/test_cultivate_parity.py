@@ -5,7 +5,7 @@ from core import cultivate, plane
 from core.player import PlayerDoc
 
 
-class SequenceRandom(random.Random):
+class SequenceRandom:
     def __init__(self, *values):
         self.values = iter(values)
 
@@ -98,6 +98,30 @@ class BreakthroughParityTests(unittest.TestCase):
             doc, table, 100, SequenceRandom(0.999, 0.7), cost_scale=1.0, one_key=True)
         self.assertFalse(ok)
         self.assertEqual(loss, 5)
+
+    def test_physique_text_reports_next_breakthrough_rate(self):
+        table = [
+            {
+                "level": "炼体一",
+                "exp": 1000,
+                "基础攻击": 10,
+                "基础防御": 8,
+                "基础血量": 100,
+                "基础暴击": 0.05,
+            },
+            {
+                "level": "炼体二",
+                "exp": 2000,
+                "基础攻击": 20,
+                "基础防御": 16,
+                "基础血量": 200,
+                "基础暴击": 0.1,
+            },
+        ]
+        doc = PlayerDoc(uid="body-text", physique_index=0, ext={"potential": 10})
+        text = cultivate.physique_text(doc, table)
+        self.assertIn("下境：炼体二", text)
+        self.assertIn("成功率 ≥98%", text)
 
     def test_chaos_bell_shortens_planned_cultivation_without_double_multiplying_yield(self):
         doc = PlayerDoc(uid="clock-cultivate", ext={

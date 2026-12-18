@@ -1,4 +1,4 @@
-"""Behavior regressions drafted for Social handoff; intentionally not executed."""
+"""Behavior regressions for social expedition ownership, locking, and handoff."""
 
 from core import other_shore_expedition as expedition
 from core.combat.engine import Fighter, _team_strike, _raid_strike

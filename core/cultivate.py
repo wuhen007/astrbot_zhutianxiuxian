@@ -547,9 +547,11 @@ def body_breakthrough(
 def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
     row = physique_entry(doc, table)
     nxt = table[int(doc.physique_index) + 1] if int(doc.physique_index) < len(table) - 1 else None
-    cost_reduction, _ = physique_breakthrough_bonus(doc)
+    cost_reduction, rate_bonus = physique_breakthrough_bonus(doc)
     cost = int(round(float(row.get("exp", 0) or 0) * cost_reduction)
                * BODY_COST_SCALE + 0.999)
+    success_rate = max(1, int((1 - (int(doc.physique_index) + 1) / 60
+                              + rate_bonus) * 100))
     lines = [
         "--- 炼体 ---",
         f"境界：{row['level']}（第 {int(doc.physique_index) + 1} 重）",
@@ -559,8 +561,7 @@ def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
     if nxt:
         lines.append(f"下境：{nxt['level']}｜突破耗血气 {_format_game_number(cost)}"
                      f"｜潜力 {player_breakthrough_potential_cost(doc, int(doc.physique_index) + 1)}"
-                     f"｜成功率 ≥{max(1, int((1 - (int(doc.physique_index) + 1) / 60
-                                                   + physique_breakthrough_bonus(doc)[1]) * 100))}%")
+                     f"｜成功率 ≥{success_rate}%")
     else:
         lines.append("已至炼体顶点。")
     lines.append(f"突破：#炼体突破（原版语义：血气支付，失败气血逆冲）")

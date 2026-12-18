@@ -1,4 +1,4 @@
-"""Maintained-original malignant event settlement examples; intentionally unrun."""
+"""Behavior regressions for malignant dungeon events and reward settlement."""
 
 import unittest
 

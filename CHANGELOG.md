@@ -7,7 +7,7 @@
 - 插件作者名已由 `wuhen` 改为 `wuhen007`。AstrBot 按「作者名/插件名」识别插件，旧版（0.1.16 及更早）记录为 `wuhen/astrbot_zhutianxiuxian`，新版为 `wuhen007/astrbot_zhutianxiuxian`，后台直接点「更新」会失败并报错 `Downloaded plugin does not match the installed plugin 'wuhen/astrbot_zhutianxiuxian'.`；这不是网络问题，也不是插件包损坏。
 - 升级方法（二选一）：① 插件管理卸载后从插件市场重装 0.1.17，卸载时**不要勾选“删除配置 / 删除数据”**；② 将 `metadata.yaml` 的 `author: wuhen` 改为 `author: wuhen007`（只改这一行）并重启 AstrBot 后点「更新」。
 - 升到 0.1.17 后插件身份即为 `wuhen007/astrbot_zhutianxiuxian`，后续可直接更新；存档不受影响，无需重新开局；更新失败会自动回滚到 0.1.16。
-- 更新前建议备份 `data/plugin_data/` 下的 `astrbot_zhutianxiuxian`、`zhutian`、`zhutian_b2`。完整说明与 FAQ 见 [docs/诸天万界修仙_0.1.17_更新说明.md](./docs/诸天万界修仙_0.1.17_更新说明.md)。
+- 更新前建议备份 `data/plugin_data/` 下的 `astrbot_zhutianxiuxian`、`zhutian`、`zhutian_b2`。
 
 ### 玩法与结算修复
 

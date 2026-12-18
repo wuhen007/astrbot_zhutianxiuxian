@@ -1,4 +1,4 @@
-"""Core pet inventory lifecycle regressions; intentionally unrun in this phase."""
+"""Behavior regressions for pet inventory, taming, and habitat lifecycle."""
 
 import unittest
 

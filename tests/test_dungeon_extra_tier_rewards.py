@@ -1,4 +1,4 @@
-"""Unrun source-parity draft for original extra-tier and drop-gate rewards."""
+"""Behavior regressions for dungeon extra-tier and drop-gate rewards."""
 import random
 import unittest
 

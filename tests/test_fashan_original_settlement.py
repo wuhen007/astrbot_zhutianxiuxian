@@ -1,4 +1,4 @@
-"""Unrun source-parity draft for core.fashan.settle_named_place."""
+"""Behavior regressions for Fashan named-place settlement and result ownership."""
 import random
 import unittest
 from unittest.mock import patch

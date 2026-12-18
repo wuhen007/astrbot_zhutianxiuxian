@@ -1,4 +1,4 @@
-"""Unrun regression drafts for cross-process player refinement leases."""
+"""Transaction regressions for exclusive Tianmo refinement leases."""
 
 import asyncio
 import unittest

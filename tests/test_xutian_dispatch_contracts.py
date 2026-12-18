@@ -1,4 +1,4 @@
-"""Source-owner lock classifications for Xutian shared state; intentionally unrun."""
+"""Xutian shared-state ownership and lock-order source contracts."""
 
 import unittest
 

@@ -1,4 +1,4 @@
-"""Tianjiao dungeon hostility parity cases; intentionally unrun draft."""
+"""Behavior regressions for hostile Tianjiao dungeon ambush selection."""
 
 import unittest
 

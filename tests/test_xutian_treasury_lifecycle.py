@@ -1,4 +1,4 @@
-"""Original virtual-treasury key acquisition regressions; intentionally unrun."""
+"""Behavior regressions for virtual-treasury key acquisition and repeat clears."""
 
 import unittest
 from unittest.mock import patch
