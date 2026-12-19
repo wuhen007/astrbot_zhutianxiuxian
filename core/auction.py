@@ -381,7 +381,10 @@ def bid(w: dict[str, Any], doc: Any, kind: str, arg: str, now: float,
     lot["price"] = price
     lot["bidder"] = uid
     lot["bid_ts"] = now
-    msg = f"叫价 {_format_game_number(price)} {cur}（{LABELS[kind]}·{lot['name']}），倒计时重置。"
+    bidder_name = str(getattr(doc, "name", "") or "道友")
+    lot["bidder_name"] = bidder_name
+    msg = (f"「{bidder_name}」出价 {_format_game_number(price)} {cur}"
+           f"（{LABELS[kind]}·{lot['name']}），倒计时重置。")
 
     return True, msg, {}
 
@@ -446,7 +449,10 @@ def panel(w: dict[str, Any], kind: str, now: float,
         return f"【{label}】已开启，等待每日时段（外场20:10-21:10/内场21:10-23:10）定时开拍。"
     left = max(0.0, INTERVAL_SECONDS - (now - float(lot.get("bid_ts") or 0)))
     bidder = str(lot.get("bidder") or "0")
-    who = "无人出价" if bidder == "0" else ("神秘 NPC" if bidder == "-1" else bidder)
+    who = "无人出价" if bidder == "0" else (
+        str(lot.get("npcBidder") or lot.get("tianjiaoBidder") or "神秘 NPC")
+        if bidder == "-1" else str(lot.get("bidder_name") or "道友")
+    )
     source = next((row for row in (pools or {}).get(kind, [])
                    if isinstance(row, Mapping)
                    and str(row.get("name") or "") == str(lot.get("name") or "")), None)

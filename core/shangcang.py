@@ -27,7 +27,7 @@ except ImportError:
     from infra.number_format import format_large_number as _format_game_number
 from typing import Any, Mapping
 
-from . import authority, fashan
+from . import authority, fashan, yuanshi
 
 TABLE = "item/副本/上苍之上列表"
 GATE_AUTHORITY = 50                  # 与 plane.GATES["上苍之上"] 同门槛（仙帝）
@@ -105,7 +105,7 @@ def have_of(doc: Any) -> dict[str, int]:
     ext = doc.ext if isinstance(doc.ext, dict) else {}
     return {
         "灵石": int(doc.stones),
-        "源石": int(ext.get("yuanshi", 0) or 0),
+        "源石": int(yuanshi.system_of(doc).get("amount", 0) or 0),
         "修为": int(doc.exp),
         "血气": int(ext.get("xueqi", 0) or 0),
         "寿元": int(ext.get("shouyuan", 0) or 0),
@@ -124,7 +124,9 @@ def pay(doc: Any, cost: Mapping[str, int]) -> None:
         elif label == "修为":
             doc.exp -= value
         elif label == "源石":
-            doc.ext["yuanshi"] = int(doc.ext.get("yuanshi", 0) or 0) - value
+            account = yuanshi.system_of(doc)
+            account["amount"] = int(account.get("amount", 0) or 0) - value
+            doc.ext["yuanshi"] = account
         elif label == "血气":
             doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) - value
         elif label == "寿元":

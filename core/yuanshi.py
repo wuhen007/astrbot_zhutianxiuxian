@@ -88,7 +88,7 @@ def _date_key(ts: float) -> str:
 
 
 def system_of(doc: Mapping) -> dict:
-    """源石账户快照。除 amount/day 外还带回账本与冷却（W7-3），避免回写时被抹掉。"""
+    """源石账户快照，兼容旧存档把 ext.yuanshi 直接写成数值的情况。"""
     y = doc.ext.get("yuanshi") if isinstance(doc.ext, Mapping) else None
     if isinstance(y, dict):
         out = copy.deepcopy(dict(y))
@@ -99,6 +99,9 @@ def system_of(doc: Mapping) -> dict:
         out.setdefault("empty_streak", 0)
         out.setdefault("cuts", 0)
         return out
+    if isinstance(y, (int, float)) and not isinstance(y, bool):
+        return {"amount": int(y), "day": {}, "ledger": [], "cooldown": {},
+                "empty_streak": 0, "cuts": 0}
     return {"amount": 0, "day": {}, "ledger": [], "cooldown": {}, "empty_streak": 0, "cuts": 0}
 
 

@@ -17,6 +17,8 @@ except ImportError:
 from collections.abc import Mapping
 from typing import Any
 
+from . import yuanshi
+
 MIN_AUTHORITY = 18          # 原版 GRAND_UNIVERSE_MIN_AUTHORITY
 MAX_DUNGEONS = 12
 ASCEND_EXP = 10_000_000
@@ -315,10 +317,14 @@ def derive_dungeon(doc: Any, st: dict[str, Any], name: str) -> tuple[bool, str, 
         return False, f"秘境数量已达 {MAX_DUNGEONS} 座上限。", {}
     mult = DERIVE_DISCOUNT if authority >= 21 else 1.0
     cost = {k: int(v * mult) for k, v in DERIVE_COST.items()}
-    ext = _ext(doc) or {}
+    ext = _ext(doc)
+    if ext is None:
+        ext = {}
+        doc.ext = ext
+    source_account = yuanshi.system_of(doc)
     have = {"cultivation": int(getattr(doc, "exp", 0) or 0),
             "blood": int(ext.get("xueqi", 0) or 0),
-            "sourceStone": int(ext.get("yuanshi", 0) or 0),
+            "sourceStone": int(source_account.get("amount", 0) or 0),
             "aura": int(st.get("aura", 0) or 0)}
     missing = [k for k in cost if have[k] < cost[k]]
     if missing:
@@ -327,7 +333,8 @@ def derive_dungeon(doc: Any, st: dict[str, Any], name: str) -> tuple[bool, str, 
             f"{labels[k]}需 {_format_game_number(cost[k])}（有 {_format_game_number(have[k])}）" for k in missing), {}
     doc.exp = have["cultivation"] - cost["cultivation"]
     ext["xueqi"] = have["blood"] - cost["blood"]
-    ext["yuanshi"] = have["sourceStone"] - cost["sourceStone"]
+    source_account["amount"] = have["sourceStone"] - cost["sourceStone"]
+    ext["yuanshi"] = source_account
     st["aura"] = have["aura"] - cost["aura"]
     st["dungeon_seq"] = int(st.get("dungeon_seq", 0) or 0) + 1
     rows.append({

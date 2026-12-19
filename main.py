@@ -3392,6 +3392,8 @@ class ZhutianPlugin(Star):
                             raw = await self.db.get_player(bidder)
                             if raw:
                                 bidder_doc = PlayerDoc(**raw)
+                                if not lot.get("bidder_name"):
+                                    lot["bidder_name"] = str(bidder_doc.name or bidder)
                                 balances[bidder] = (
                                     int(bidder_doc.stones),
                                     int(yuanshi.system_of(bidder_doc).get("amount") or 0),
@@ -4687,6 +4689,8 @@ class ZhutianPlugin(Star):
             "hp_max": _format_game_number(hp_max, group_below=False),
             "xueqi": _format_game_number(int(float(doc.ext.get("xueqi", 0) or 0)), group_below=False),
             "stones": _format_game_number(doc.stones, group_below=False),
+            "yuanshi": _format_game_number(
+                int(yuanshi.system_of(doc).get("amount", 0) or 0), group_below=False),
             "atk": _format_game_number(st.atk, group_below=False),
             "defense": _format_game_number(st.defense, group_below=False),
             "hp": _format_game_number(st.hp, group_below=False),
@@ -4710,6 +4714,7 @@ class ZhutianPlugin(Star):
             f"修为：{data['exp']}" + (f" / {data['req']}（下一境 {data['next']}）" if nxt else "（已臻化境）"),
             f"气血：{data['hp_cur']} / {data['hp_max']}｜血气：{data['xueqi']}",
             f"灵石：{_format_game_number(doc.stones, group_below=False)}",
+            f"源石：{data['yuanshi']}",
             f"攻击 {_format_game_number(st.atk, group_below=False)}"
             f" · 防御 {_format_game_number(st.defense, group_below=False)}"
             f" · 血量 {_format_game_number(st.hp, group_below=False)}"
@@ -16786,6 +16791,17 @@ class ZhutianPlugin(Star):
             else:
                 lines.append("发送 #源石坊对决1 / 2 / 3 挑战对应人物。石料费开局即扣，超时不退。")
             yield event.plain_result("\n".join(lines))
+            if session:
+                commands = self._source_duel_choice_commands()
+            elif cooldown:
+                commands = [("刷新源术对决", CMD_SOURCE_DUEL), ("查看源石坊", CMD_STONE_MARKET)]
+            else:
+                commands = [(f"挑战{npc['id']}.{npc['name']}", f"{CMD_SOURCE_DUEL}{npc['id']}")
+                            for npc in source_duel_mod.NPCS]
+                commands.append(("查看源石坊", CMD_STONE_MARKET))
+            next_result = self._source_stone_controls(event, commands, "【源石坊·源术对决】")
+            if next_result is not None:
+                yield next_result
             return
 
         if session:
@@ -16845,6 +16861,53 @@ class ZhutianPlugin(Star):
         lines.append("")
         lines.append(f"五分钟内发送「#对决选石 1 3 5 平注」结算（剩余源石 {_format_game_number(y['amount'])}）。")
         yield event.plain_result("\n".join(lines))
+        next_result = self._source_stone_controls(
+            event, self._source_duel_choice_commands(), "【源术对决·选择三石】")
+        if next_result is not None:
+            yield next_result
+
+    def _source_stone_controls(self, event: AstrMessageEvent,
+                               commands: list[tuple[str, str]],
+                               title: str = "【源石坊·下一步】"):
+        """Build fill-input controls for the source-stone flow.
+
+        Every button goes through ``page.cmd`` so QQ official and WebChat keep
+        the same explicit-send behavior as the rest of the plugin.  Three
+        buttons per row keeps the labels readable on mobile clients.
+        """
+        unique: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for label, command in commands:
+            command = str(command or "").strip()
+            if not command or command in seen:
+                continue
+            seen.add(command)
+            unique.append((str(label), command))
+        rows = []
+        for offset in range(0, len(unique), 3):
+            batch = unique[offset:offset + 3]
+            row = _uk_row(
+                [_uk_btn("page.cmd", label, a1=command) for label, command in batch],
+                fallback=" / ".join(command for _label, command in batch),
+                timeout=600,
+            )
+            if row is not None:
+                rows.append(row)
+        text = f"{title}点击填入指令并发送。"
+        result = self._kb(event, text, *rows) if rows else None
+        if result is not None and _uk_avail():
+            result.use_markdown(True)
+        return result
+
+    @staticmethod
+    def _source_duel_choice_commands() -> list[tuple[str, str]]:
+        choices = []
+        for first in range(1, 6):
+            for second in range(first + 1, 6):
+                for third in range(second + 1, 6):
+                    text = f"#对决选石 {first} {second} {third}"
+                    choices.append((f"{first}-{second}-{third}", text))
+        return choices
 
     @filter.regex(r"^#对决选石(?:\s+.*)?$")
     @_serialized_player_command
@@ -16935,6 +16998,11 @@ class ZhutianPlugin(Star):
                       f"石料费：{_format_game_number(settlement['fee'])} 源石｜押注：{_format_game_number(settlement['wager'])} 源石（{stake_mode}）",
                       f"{net_label}：{_format_game_number(abs(net))} 源石｜当前源石：{_format_game_number(y['amount'])}"])
         yield event.plain_result("\n".join(lines))
+        next_result = self._source_stone_controls(event, [
+            ("查看源石坊", CMD_STONE_MARKET), ("再看源术对决", CMD_SOURCE_DUEL)
+        ], "【源术对决·下一步】")
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_MARKET, "源石坊")
     @_serialized_player_command
@@ -16946,7 +17014,8 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         y = yuanshi.system_of(doc)
-        g = (garden or yuanshi.market_state(y, time.time()).get("active_garden") or "外园").strip()
+        requested_garden = str(garden or "").strip()
+        g = (requested_garden or yuanshi.market_state(y, time.time()).get("active_garden") or "外园").strip()
         if g not in yuanshi.GARDENS:
             yield event.plain_result(f"可选档位：{'、'.join(yuanshi.GARDENS)}（默认外园）。")
             return
@@ -17003,6 +17072,18 @@ class ZhutianPlugin(Star):
             "price_unit": yuanshi.GARDENS[g]["currency"], "rows": rows,
             "hint_text": "勘石：#勘石 序号 · 购买：#购石 序号 · 购买后选择 #一刀切 / #层层剥石 / #封源切法",
         }, fallback)
+        if requested_garden:
+            controls = [(f"勘石{i}", f"{CMD_STONE_INSPECT} {i} {g}") for i in range(1, 6)]
+            controls.extend((f"购石{i}", f"{CMD_STONE_BUY} {i} {g}") for i in range(1, 6))
+            controls.append(("源术对决", CMD_SOURCE_DUEL))
+            title = f"【源石坊·{g}·操作】"
+        else:
+            controls = [(garden_name, f"{CMD_STONE_MARKET} {garden_name}")
+                        for garden_name in yuanshi.GARDENS]
+            title = "【源石坊·选择石园】"
+        next_result = self._source_stone_controls(event, controls, title)
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_INSPECT, "勘石")
     @_serialized_player_command
@@ -17040,6 +17121,13 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
+        controls = [(f"购石{n}", f"{CMD_STONE_BUY} {n} {g}")]
+        if str(doc.ext.get("occupation") or "") == "源天师":
+            controls.append((f"天师辨石{n}", f"{CMD_STONE_HEAVENLY} {n} {g}"))
+        controls.append(("刷新石坊", f"{CMD_STONE_MARKET} {g}"))
+        next_result = self._source_stone_controls(event, controls)
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_HEAVENLY, "天师辨石 序号（源天师每日一次）")
     @_serialized_player_command
@@ -17073,6 +17161,12 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
+        next_result = self._source_stone_controls(event, [
+            (f"购石{stone_no}", f"{CMD_STONE_BUY} {stone_no} {g}"),
+            ("刷新石坊", f"{CMD_STONE_MARKET} {g}"),
+        ])
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_BUY, "购石切石")
     @_serialized_player_command
@@ -17110,6 +17204,14 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
+        next_result = self._source_stone_controls(event, [
+            ("一刀切", CMD_STONE_CUT_ONE),
+            ("层层剥石", CMD_STONE_CUT_LAYERED),
+            ("封源切法", CMD_STONE_CUT_SEALED),
+            ("刷新石坊", f"{CMD_STONE_MARKET} {g}"),
+        ])
+        if next_result is not None:
+            yield next_result
 
     async def _stone_cut(self, event: AstrMessageEvent, method: str):
         if not self._allowed(event):
@@ -17142,6 +17244,13 @@ class ZhutianPlugin(Star):
             if settlement.get("finished") and settlement.get("gains"):
                 await self.db.add_items(d.uid, settlement["gains"])
         yield event.plain_result(msg)
+        if settlement.get("finished"):
+            commands = [("刷新石坊", CMD_STONE_MARKET), ("源术对决", CMD_SOURCE_DUEL)]
+        else:
+            commands = [("继续切", CMD_STONE_CONTINUE), ("石坊回购", CMD_STONE_BUYBACK)]
+        next_result = self._source_stone_controls(event, commands)
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_CUT_ONE, "一刀切已购买的源石")
     @_serialized_player_command
@@ -17189,6 +17298,11 @@ class ZhutianPlugin(Star):
             if settlement.get("gains"):
                 await self.db.add_items(d.uid, settlement["gains"])
         yield event.plain_result(msg)
+        next_result = self._source_stone_controls(event, [
+            ("刷新石坊", CMD_STONE_MARKET), ("源术对决", CMD_SOURCE_DUEL)
+        ])
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_BUYBACK, "石坊回购异象源石")
     @_serialized_player_command
@@ -17211,6 +17325,13 @@ class ZhutianPlugin(Star):
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
         yield event.plain_result(msg)
+        active_garden = yuanshi.market_state(y, time.time()).get("active_garden") or "外园"
+        next_result = self._source_stone_controls(event, [
+            ("刷新石坊", f"{CMD_STONE_MARKET} {active_garden}"),
+            ("源术对决", CMD_SOURCE_DUEL),
+        ], "【源石坊·回购完成】")
+        if next_result is not None:
+            yield next_result
 
     @filter.command(CMD_STONE_EXCHANGE, "源石兑换")
     @_serialized_player_command
@@ -18939,7 +19060,9 @@ class ZhutianPlugin(Star):
         if res.get("xueqi"):
             doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + int(res["xueqi"])
         if res.get("yuanshi"):
-            doc.ext["yuanshi"] = int(doc.ext.get("yuanshi", 0) or 0) + int(res["yuanshi"])
+            account = yuanshi.system_of(doc)
+            account["amount"] = int(account.get("amount", 0) or 0) + int(res["yuanshi"])
+            doc.ext["yuanshi"] = account
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
             if gain:
@@ -18966,7 +19089,9 @@ class ZhutianPlugin(Star):
             doc.exp = int(doc.exp or 0) + amount
             doc.ext["xueqi"] = int(doc.ext.get("xueqi", 0) or 0) + amount
         elif kind == "yuanshi":
-            doc.ext["yuanshi"] = int(doc.ext.get("yuanshi", 0) or 0) + amount
+            account = yuanshi.system_of(doc)
+            account["amount"] = int(account.get("amount", 0) or 0) + amount
+            doc.ext["yuanshi"] = account
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
@@ -22628,6 +22753,16 @@ class ZhutianPlugin(Star):
             await self.db.save_calamity(state)
         async for _r in self._smart(event, "\n".join(lines), "域外灾厄"):
             yield _r
+        # 胜利后实体进入待领取状态，直接提供填入式按钮；按钮只会在胜利
+        # 分支出现，失败、僵持和冷却提示不会误导玩家去领取空奖励。
+        if res.get("won"):
+            row = _uk_row(
+                [_uk_btn("page.cmd", "领取域外战利品", a1=CMD_CALAMITY_CLAIM,
+                          uid=doc.uid)],
+                fallback=CMD_CALAMITY_CLAIM, timeout=600)
+            result = self._kb(event, "【域外灾厄·后续操作】", row)
+            if result is not None:
+                yield result
 
     @filter.command(CMD_KARMA, alias={"#位面青睐"})
     async def handle_karma(self, event: AstrMessageEvent):
@@ -27959,8 +28094,8 @@ class ZhutianPlugin(Star):
         from .core import sect_war as sw_mod
         inv = await self.db.get_inventory(doc.uid)
         inv_have = int((inv or {}).get("源石", 0) or 0)
-        ys_acc = doc.ext.get("yuanshi") if isinstance(doc.ext.get("yuanshi"), dict) else None
-        acc_have = int(ys_acc.get("amount", 0) or 0) if ys_acc else 0
+        ys_acc = yuanshi.system_of(doc)
+        acc_have = int(ys_acc.get("amount", 0) or 0)
         use_inv = inv_have >= qty
         if not use_inv and acc_have < qty:
             yield event.plain_result(f"源石不足：需 {_format_game_number(qty)}（背包 {_format_game_number(inv_have)} / 源石账户 {_format_game_number(acc_have)}）。")
@@ -27988,6 +28123,7 @@ class ZhutianPlugin(Star):
                     rem = inv_have - qty
                 else:
                     ys_acc["amount"] = acc_have - qty
+                    doc.ext["yuanshi"] = ys_acc
                     await self.db.save_player(doc.model_dump())
                     rem = ys_acc["amount"]
                 await self.db.save_calamity(world)
@@ -37415,10 +37551,10 @@ class ZhutianPlugin(Star):
                 return False, prefix + ("源石单次需投入 1 万至 200 万。" if resource_name == "源石"
                                         else "材料数量不合法或该材料不可用于护持灵脉。")
             if resource_name == "源石":
-                available = int(doc.ext.get("yuanshi", 0) or 0)
+                old_yuanshi = yuanshi.system_of(doc)
+                available = int(old_yuanshi.get("amount", 0) or 0)
                 if available < amount:
                     return False, prefix + f"源石不足：需 {_format_game_number(amount)}，现有 {_format_game_number(available)}。"
-                old_yuanshi = available
                 support_cost = (resource_name, amount)
             else:
                 inventory = await self.db.get_inventory(doc.uid)
@@ -37438,7 +37574,8 @@ class ZhutianPlugin(Star):
                 doc.ext["yuanshi"] = old_yuanshi
             return False, prefix + messages.get(reason, "试炼未能开始。")
         if old_yuanshi is not None:
-            doc.ext["yuanshi"] = old_yuanshi - support_cost[1]
+            old_yuanshi["amount"] = int(old_yuanshi.get("amount", 0) or 0) - support_cost[1]
+            doc.ext["yuanshi"] = old_yuanshi
         if support_cost and support_cost[0] != "源石":
             item_name, qty = support_cost
             async with self.db.transaction():
@@ -40472,6 +40609,8 @@ class ZhutianPlugin(Star):
                     row = await self.db.get_player(b)
                     if row:
                         bd = PlayerDoc(**row)
+                        if isinstance(lot, dict) and not lot.get("bidder_name"):
+                            lot["bidder_name"] = str(bd.name or b)
                         balances[b] = (int(bd.stones),
                                        int(yuanshi.system_of(bd).get("amount") or 0))
         notes, ops = xg_mod.tick(
@@ -43919,6 +44058,37 @@ class ZhutianPlugin(Star):
             async for result in self.handle_mg_choose(event):
                 yield result
             return
+        source_market = re.fullmatch(r"#源石坊(?:\s+(外园|地字号|天字号))?", cmd)
+        if source_market:
+            async for result in self.handle_stone_market(event, source_market.group(1) or ""):
+                yield result
+            return
+        source_inspect = re.fullmatch(r"#勘石\s+(\d+)(?:\s+(外园|地字号|天字号))?", cmd)
+        if source_inspect:
+            async for result in self.handle_stone_inspect(
+                    event, source_inspect.group(1), source_inspect.group(2) or ""):
+                yield result
+            return
+        source_heavenly = re.fullmatch(r"#天师辨石\s+(\d+)(?:\s+(外园|地字号|天字号))?", cmd)
+        if source_heavenly:
+            async for result in self.handle_stone_heavenly_check(
+                    event, source_heavenly.group(1), source_heavenly.group(2) or ""):
+                yield result
+            return
+        source_buy = re.fullmatch(r"#购石\s+(\d+)(?:\s+(外园|地字号|天字号))?", cmd)
+        if source_buy:
+            async for result in self.handle_stone_buy(
+                    event, source_buy.group(1), source_buy.group(2) or ""):
+                yield result
+            return
+        if re.fullmatch(r"#源石坊对决(?:\s*[1-3])?", cmd):
+            async for result in self.handle_source_duel(event):
+                yield result
+            return
+        if re.fullmatch(r"#对决选石\s+.*", cmd):
+            async for result in self.handle_source_duel_choice(event):
+                yield result
+            return
         table = {
             "#奏响往世乐土之章": ("handle_ac_zhenwo", ""),
             CMD_AC_ZHENWO: ("handle_ac_zhenwo_advance", ""),
@@ -43940,6 +44110,7 @@ class ZhutianPlugin(Star):
             CMD_TASK_MY: ("handle_task_my", ""),
             CMD_TASK_SUBMIT: ("handle_task_submit", ""),
             CMD_TASK_CLAIM: ("handle_task_claim", ""),
+            CMD_CALAMITY_CLAIM: ("handle_calamity_claim", ""),
             CMD_JOB_MY: ("handle_job_my", ""),
             CMD_BAG: ("handle_bag", ""),
             CMD_MY_EQUIP: ("handle_my_equip", ""),
@@ -43947,6 +44118,11 @@ class ZhutianPlugin(Star):
             CMD_SEARCH: ("handle_search", ""),
             CMD_FLEE: ("handle_flee", ""),
             CMD_MG_KEEP: ("handle_mg_keep", ""),
+            CMD_STONE_CUT_ONE: ("handle_stone_cut_one", ""),
+            CMD_STONE_CUT_LAYERED: ("handle_stone_cut_layered", ""),
+            CMD_STONE_CUT_SEALED: ("handle_stone_cut_sealed", ""),
+            CMD_STONE_CONTINUE: ("handle_stone_continue", ""),
+            CMD_STONE_BUYBACK: ("handle_stone_buyback", ""),
             "#丹药楼": ("handle_lou_danyao", "1"),
             "#装备楼": ("handle_lou_zhuangbei", "1"),
             "#功法楼": ("handle_lou_gongfa", "1"),

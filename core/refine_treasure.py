@@ -14,6 +14,8 @@ except ImportError:
     from infra.number_format import format_large_number as _format_game_number
 from typing import Any
 
+from . import yuanshi
+
 MAX_LAYERS = 10
 ATTR_BOOST = 8
 
@@ -34,15 +36,17 @@ def refine(doc: Any, treasure_name: str) -> tuple[bool, str]:
         
     cost_lingshi = 100_000_000
     cost_yuanshi = 20_000_000
+    source_account = yuanshi.system_of(doc)
     if int(doc.stones) < cost_lingshi:
         return False, f"熔炼需要灵石 {_format_game_number(cost_lingshi)}，家底不够。"
-    if int(doc.ext.get("yuanshi", {}).get("amount", 0)) < cost_yuanshi:
+    if int(source_account.get("amount", 0) or 0) < cost_yuanshi:
         return False, f"熔炼需要源石 {_format_game_number(cost_yuanshi)}，家底不够。"
         
     # 实际扣费
     doc.ext["lingbao_canpian"][treasure_name] = fragments - 20
     doc.stones -= cost_lingshi
-    doc.ext["yuanshi"]["amount"] -= cost_yuanshi
+    source_account["amount"] -= cost_yuanshi
+    doc.ext["yuanshi"] = source_account
     
     # 实际执行
     w["全属性"] = int(w.get("全属性", 0) or 0) + ATTR_BOOST
