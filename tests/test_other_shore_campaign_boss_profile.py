@@ -1,4 +1,5 @@
 import ast
+import copy
 import random
 import sys
 import unittest
@@ -12,6 +13,7 @@ from core.combat.engine import Fighter
 from core.combat.loadout import build_fighter
 from core.player import PlayerDoc
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
@@ -22,9 +24,9 @@ class _DropRelativeImports(ast.NodeTransformer):
 
 
 def _load_boss_helper(capture):
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
-             if isinstance(node, ast.FunctionDef) and node.name == "_tw_fight_campaign_boss"]
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
+             if isinstance(node, ast.FunctionDef)
+             and node.name == "_tw_fight_campaign_boss"]
     for node in nodes:
         node.decorator_list = []
         _DropRelativeImports().visit(node)

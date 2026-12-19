@@ -15,6 +15,7 @@ from unittest.mock import patch
 from core import dungeon, fashan
 from core.player import PlayerDoc
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast, main_source
 
 
 class _FakeDB:
@@ -65,11 +66,9 @@ def _astrbot_message_modules():
 
 
 def _load_settle_due():
-    plugin_main = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(plugin_main.read_text(encoding="utf-8"))
     wanted = {"_settle_due_dungeon_actions", "_settle_ordinary_addiction",
               "_settle_dark_suppression"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(main_ast())
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and node.name in wanted]
     for method in methods:
@@ -110,6 +109,9 @@ def _host(docs):
 
     async def _settle_special(doc, now, rng, state, action):
         specials.append((str(doc.uid), dict(action)))
+        current = fashan.state_of(doc)
+        current["action"] = None
+        current["state"] = "空闲"
         return True, "法身特殊行动结算完成"
 
     async def _settle_legacy(doc, now, rng):
@@ -142,6 +144,16 @@ def _host(docs):
     async def _send_message(target, message):
         sent_messages.append((target, message))
 
+    async def _notify_group_users(platform_id, group_id, user_ids, text,
+                                  category="game"):
+        from astrbot.api.event import MessageChain
+        from astrbot.api.message_components import At, Plain
+        chain = [At(qq=str(uid)) for uid in user_ids]
+        chain.append(Plain("\n" + text))
+        await _send_message(
+            f"{platform_id}:GroupMessage:{group_id}", MessageChain(chain=chain))
+        return True
+
     async def _qq_group_can_push(_platform_id, _group_id):
         return True
 
@@ -157,6 +169,7 @@ def _host(docs):
         _push_to_subscribers=_push,
         _push_to_group=_push_group,
         _push_to_user=_push_user,
+        _notify_group_users=_notify_group_users,
         _qq_group_can_push=_qq_group_can_push,
         _remember_qq_group_scene=lambda *_args: None,
         context=SimpleNamespace(send_message=_send_message),
@@ -203,7 +216,7 @@ class FashanSpecialPollingTests(unittest.TestCase):
         action = {"kind": "上苍之上", "plane": "上苍之上", "end": time.time() - 1}
         host, specials, legacy, _pushed, _groups, _users = _host([_doc("u1", action)])
 
-        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        source = main_source()
         poll = source[source.index("    async def _settle_due_dungeon_actions("):
                       source.index("    async def _settle_ordinary_addiction(")]
         self.assertIn('("圣墟", "界海", "时间长河", "上苍之上")', poll)
@@ -243,7 +256,7 @@ class FashanSpecialPollingTests(unittest.TestCase):
         self.assertEqual(users, [])
 
     def test_new_special_action_entries_persist_originating_route(self):
-        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        source = main_source()
         fashan_run = source[source.index("    async def _fashan_run("):
                             source.index("    @filter.command(CMD_FASHAN_CREATE)")]
         self.assertIn('"platform_id": str(event.get_platform_id() or "")', fashan_run)
@@ -259,14 +272,14 @@ class FashanSpecialPollingTests(unittest.TestCase):
         self.assertIn('"user_id": str(event.get_sender_id() or "")', helper)
 
     def test_due_special_fashan_paths_share_player_transaction_owner_draft(self):
-        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        source = main_source()
         poll = source[source.index("    async def _settle_due_dungeon_actions("):
                       source.index("    async def _settle_ordinary_addiction(")]
         self.assertIn("async with self._pl_lock(uid):", poll)
         self.assertIn("await self._settle_fashan_special(", poll)
 
     def test_time_river_fashan_uses_engine_fighters_and_full_player_loadout(self):
-        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        source = main_source()
         marker = "    async def _settle_fashan_special(self,"
         start = source.index(marker)
         end = source.index("\n    async def ", start + len(marker))

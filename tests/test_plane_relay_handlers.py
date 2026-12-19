@@ -12,15 +12,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import authority, extra_cultivation, plane, plane_relay
 from core.player import PlayerDoc
-
-
-MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
+from source_analysis import main_ast
 
 
 def load_song_handler():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    fn = next(node for node in ast.walk(tree)
-              if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_pr_song")
+    fn = copy.deepcopy(next(node for node in ast.walk(main_ast())
+                            if isinstance(node, ast.AsyncFunctionDef)
+                            and node.name == "handle_pr_song"))
     fn.decorator_list = []
     module = ast.Module(body=[
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), fn,
@@ -35,7 +33,7 @@ def load_song_handler():
         "_uk_row": lambda buttons, **_kwargs: buttons,
         "_uk_btn": lambda *args, **kwargs: (args, kwargs),
     }
-    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
     return namespace["handle_pr_song"]
 
 

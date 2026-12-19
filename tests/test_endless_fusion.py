@@ -5,6 +5,7 @@ from pathlib import Path
 from core import endless_shop as shop
 from core.equipment import aggregate
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 HERE = Path(__file__).resolve().parent
 MAIN = HERE.parent / "main.py"
@@ -152,7 +153,7 @@ class EndlessFusionTests(unittest.TestCase):
         self.assertIn("原数值属性与套装效果完整保留", text)
 
     def test_fusion_handler_is_wired_to_transaction(self):
-        tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+        tree = main_ast()
         handlers = {}
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from core import endless
+from source_analysis import main_ast
 from core.player import PlayerDoc
 
 
@@ -190,7 +191,7 @@ class EndlessTreasureRulesTests(unittest.TestCase):
 class EndlessTreasureWiringTests(unittest.TestCase):
     def test_next_handler_grants_at_layer_25_and_tier_chance(self):
         root = Path(__file__).resolve().parents[1]
-        tree = ast.parse((root / "main.py").read_text(encoding="utf-8"))
+        tree = main_ast()
         handler = next(node for node in ast.walk(tree)
                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                        and node.name == "handle_endless_next")

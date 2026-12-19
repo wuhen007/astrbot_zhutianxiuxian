@@ -1,4 +1,5 @@
 import ast
+import copy
 import sys
 import unittest
 from pathlib import Path
@@ -9,14 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import endless
 from core import yuanshen as ysh_mod
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 NOW = 1_796_000_000.0
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 
 def load_start_handler():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, ast.AsyncFunctionDef)
              and node.name == "handle_endless_start"]
     for node in nodes:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import copy
 import random
 import re
 import secrets
@@ -11,6 +12,7 @@ import tempfile
 import time
 import unittest
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import patch
@@ -21,8 +23,13 @@ from core.player import PlayerDoc
 from infra.db import DataBase
 from infra.number_format import format_large_number as _format_game_number
 from infra.player_locks import PlayerLockPool
+from source_analysis import main_ast
 
 
+MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
+
+
+@lru_cache(maxsize=1)
 def _extract_handlers():
     names = {
         "_faction_state", "handle_faction_join", "handle_faction_leave",
@@ -31,9 +38,7 @@ def _extract_handlers():
         "_claim_faction_vault", "_faction_reward_claimed_today",
         "_credit_faction_reward", "_sy_registry",
     }
-    path = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
              and node.name in names]
     assert {node.name for node in nodes} == names
@@ -75,7 +80,7 @@ def _extract_handlers():
         "_uk_btn": lambda *args, **kwargs: {"args": args, **kwargs},
         "_uk_row": lambda buttons, **kwargs: {"buttons": buttons, **kwargs},
     }
-    exec(compile(ast.fix_missing_locations(module), str(path), "exec"), env)
+    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), env)
     return env
 
 

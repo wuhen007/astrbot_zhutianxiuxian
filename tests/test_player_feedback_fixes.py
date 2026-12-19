@@ -7,11 +7,12 @@ from unittest.mock import patch
 
 from core import daofa, meditate_heal, tianji
 from core.player import PlayerDoc
+from source_analysis import main_ast, main_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN_SOURCE = (ROOT / "main.py").read_text(encoding="utf-8")
-MAIN_TREE = ast.parse(MAIN_SOURCE)
+MAIN_SOURCE = main_source()
+MAIN_TREE = main_ast()
 PLUGIN_CLASS = next(
     node for node in MAIN_TREE.body
     if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin"

@@ -10,6 +10,7 @@ sys.path.insert(0, str(PLUGIN))
 
 from core import xiangu
 from core.player import PlayerDoc
+from source_analysis import main_ast, main_source
 
 
 class XianguExploreCommandContractTests(unittest.TestCase):
@@ -153,8 +154,8 @@ class XianguExploreCommandContractTests(unittest.TestCase):
         self.assertEqual(xiangu.normalize_zone_name("万火深渊"), "火道禁区")
 
     def test_map_actions_are_registered_without_bare_numeric_choices(self):
-        source = (PLUGIN / "main.py").read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source = main_source()
+        tree = main_ast()
         plugin = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                       and node.name == "ZhutianPlugin")
         methods = {node.name: node for node in plugin.body if isinstance(node, ast.AsyncFunctionDef)}

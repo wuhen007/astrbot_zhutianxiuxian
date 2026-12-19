@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import copy
 import random
 import re
 import secrets
@@ -14,13 +15,13 @@ from core import source_duel, yuanshi
 from core.player import PlayerDoc
 from infra.db import DataBase
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 
 def duel_handlers():
-    plugin_root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((plugin_root / "main.py").read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"handle_source_duel", "handle_source_duel_choice"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(tree)
                if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     for method in methods:
         method.decorator_list = []

@@ -4,6 +4,7 @@ import ast
 import asyncio
 import contextlib
 import contextvars
+import copy
 import functools
 import time
 import unittest
@@ -14,6 +15,7 @@ from types import MethodType, SimpleNamespace
 from core import boss, calamity
 from core.player import PlayerDoc
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 SPAWN_TEXT = "【全服公告】妖王已经苏醒,击杀者额外获得100w灵石"
 
@@ -55,9 +57,9 @@ class _FakeDB:
 
 def _load_spawn():
     plugin_main = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(plugin_main.read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"_auto_boss_spawn"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(tree)
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and node.name in wanted]
     module = ast.Module(body=[
@@ -73,9 +75,9 @@ def _load_spawn():
 
 def _load_ensure():
     plugin_main = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(plugin_main.read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"_ensure_boss"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(tree)
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and node.name in wanted]
     module = ast.Module(body=[
@@ -89,9 +91,9 @@ def _load_ensure():
 
 def _load_fight_wrapper():
     plugin_main = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(plugin_main.read_text(encoding="utf-8"))
+    tree = main_ast()
     names = {"_serialized_world_boss_command"}
-    nodes = [node for node in tree.body
+    nodes = [copy.deepcopy(node) for node in tree.body
              if ((isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names)
                  or (isinstance(node, ast.ClassDef) and node.name == "_BossLockSetChanged"))]
     module = ast.Module(body=nodes, type_ignores=[])

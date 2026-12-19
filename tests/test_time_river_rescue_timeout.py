@@ -1,5 +1,6 @@
 import asyncio
 import ast
+import copy
 import random
 import sys
 import time
@@ -13,15 +14,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import river_team
 from core import worldline as wl_mod
 from core.player import PlayerDoc
+from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast, main_source
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 
 def load_advance():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
-             if isinstance(node, ast.AsyncFunctionDef)
-             and node.name == "_advance_time_river"]
+    tree = main_ast()
+    wanted = {"_advance_time_river", "_time_river_award_text"}
+    nodes = [copy.deepcopy(node) for node in ast.walk(tree)
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and node.name in wanted]
     for node in nodes:
         node.decorator_list = []
     module = ast.Module(body=[
@@ -31,8 +35,11 @@ def load_advance():
     ], type_ignores=[])
     namespace = {"river_team": river_team, "wl_mod": wl_mod,
                  "AsyncExitStack": AsyncExitStack,
-                 "PlayerDoc": PlayerDoc, "time": time, "random": random}
+                 "PlayerDoc": PlayerDoc, "time": time, "random": random,
+                 "Mapping": __import__("collections.abc", fromlist=["Mapping"]).Mapping,
+                 "_format_game_number": _format_game_number}
     exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    _Host._time_river_award_text = staticmethod(namespace["_time_river_award_text"])
     return namespace["_advance_time_river"]
 
 
@@ -79,6 +86,10 @@ class _Host:
 
     async def _push_to_group(self, platform_id, group_id, kind, text):
         self.pushes.append((platform_id, group_id, kind, text))
+
+    async def _notify_group_users(self, platform_id, group_id, _user_ids,
+                                  text, *, category="game"):
+        self.pushes.append((platform_id, group_id, category, text))
 
 
 class TimeRiverRescueTimeoutTests(unittest.IsolatedAsyncioTestCase):
@@ -182,8 +193,8 @@ class TimeRiverRescueTimeoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(donor.ext["xiangu"]["xianqi_detail"], ["一道仙气"])
 
     async def test_river_tick_uses_sorted_player_then_calamity_lock_order_draft(self):
-        source = MAIN_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source = main_source()
+        tree = main_ast()
         method = next(node for node in ast.walk(tree)
                       if isinstance(node, ast.AsyncFunctionDef)
                       and node.name == "_advance_time_river")
@@ -194,8 +205,8 @@ class TimeRiverRescueTimeoutTests(unittest.IsolatedAsyncioTestCase):
                         block.index("async with self.db.calamity_lock:"))
 
     async def test_river_party_lock_callers_have_no_reverse_nesting_draft(self):
-        source = MAIN_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source = main_source()
+        tree = main_ast()
         method = next(node for node in ast.walk(tree)
                       if isinstance(node, ast.AsyncFunctionDef)
                       and node.name == "_advance_time_river")
@@ -221,8 +232,8 @@ class TimeRiverRescueTimeoutTests(unittest.IsolatedAsyncioTestCase):
                         sacrifice.index("async with self.db.calamity_lock:"))
 
     async def test_team_join_regex_alias_does_not_reacquire_calamity_lock_draft(self):
-        source = MAIN_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source = main_source()
+        tree = main_ast()
         alias = next(node for node in ast.walk(tree)
                      if isinstance(node, ast.AsyncFunctionDef)
                      and node.name == "handle_river_team_join_regex")

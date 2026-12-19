@@ -1,4 +1,5 @@
 import ast
+import copy
 import random
 import sys
 import time
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import authority, calamity, plane, plane_destruction, sacrifice
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
@@ -20,9 +22,9 @@ async def _tx_ctx(_db):
 
 
 def load_dispatch():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"_ss_dispatch", "_pd_tick"}
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(tree)
              if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     for node in nodes:
         node.decorator_list = []

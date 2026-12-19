@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import copy
 import random
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from core import battle, lifespan, plane, plane_encounters, tianjiao
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -15,9 +17,7 @@ NOW = 1_800_000_000.0
 
 
 def load_plane_sync():
-    source = (PLUGIN / "main.py").read_text(encoding="utf-8-sig")
-    tree = ast.parse(source)
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(main_ast())
                if isinstance(node, ast.AsyncFunctionDef)
                and node.name in {"_plane_sync", "_plane_travel_ambush"}]
     for method in methods:

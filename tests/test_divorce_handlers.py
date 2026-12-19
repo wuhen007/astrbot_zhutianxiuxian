@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import tempfile
 import time
 import unittest
@@ -13,6 +14,7 @@ from types import MethodType, SimpleNamespace
 from core import social as soc_mod
 from core.player import PlayerDoc
 from infra.db import DataBase
+from source_analysis import main_ast
 
 CMD_START = "#踏入仙途"
 CMD_MARRY_NO = "我拒绝"
@@ -22,11 +24,9 @@ CMD_DIVORCE_NO = "#拒绝离缘"
 
 
 def load_handlers():
-    root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((root / "main.py").read_text(encoding="utf-8"))
     wanted = {"handle_divorce", "_resolve_divorce", "handle_divorce_yes",
               "handle_divorce_no", "handle_marry_no"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(main_ast())
                if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     assert {method.name for method in methods} == wanted
     for method in methods:

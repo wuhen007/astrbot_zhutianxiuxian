@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from core import treasure_hunt as th
+from source_analysis import main_ast, main_source
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 DATA_PATH = Path(__file__).resolve().parents[1] / "data" / "item" / "寻宝列表.json"
@@ -12,6 +13,9 @@ DATA_PATH = Path(__file__).resolve().parents[1] / "data" / "item" / "寻宝列�
 def load_data():
     import json
     return json.loads(DATA_PATH.read_text(encoding="utf-8"))
+
+
+MAIN_SOURCE = main_source()
 
 
 class TreasureHuntOverviewTests(unittest.TestCase):
@@ -71,8 +75,8 @@ class TreasureHuntOverviewTests(unittest.TestCase):
 
 class TreasureHuntOverviewWiringTests(unittest.TestCase):
     def test_bare_xunbao_is_registered_and_uses_overview(self):
-        source = MAIN_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source = MAIN_SOURCE
+        tree = main_ast()
         handler = next((node for node in ast.walk(tree)
                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                         and node.name == "handle_hunt_overview"), None)

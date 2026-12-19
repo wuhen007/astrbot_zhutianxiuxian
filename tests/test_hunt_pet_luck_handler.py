@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import unittest
-from pathlib import Path
 from types import MethodType, SimpleNamespace
 
 from core.player import PlayerDoc
 from core import treasure_hunt
+from source_analysis import main_ast
 
 
 class _DeterministicRng:
@@ -47,10 +48,9 @@ class _MemoryDb:
 
 
 def _load_handler():
-    root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((root / "main.py").read_text(encoding="utf-8"))
-    method = next(node for node in ast.walk(tree)
-                  if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_hunt_go")
+    method = copy.deepcopy(next(node for node in ast.walk(main_ast())
+                                if isinstance(node, ast.AsyncFunctionDef)
+                                and node.name == "handle_hunt_go"))
     method.decorator_list = []
     for node in ast.walk(method):
         if isinstance(node, ast.ImportFrom) and node.level:

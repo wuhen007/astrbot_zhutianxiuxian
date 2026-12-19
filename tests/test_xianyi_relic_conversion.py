@@ -8,16 +8,16 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import calamity, reincarnation, xiangu, xiangu_baodi
+from source_analysis import main_ast
 
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 
 def load_advance_method():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    fn = next(node for node in ast.walk(tree)
-              if isinstance(node, ast.AsyncFunctionDef)
-              and node.name == "_advance_unclaimed_relics")
+    fn = copy.deepcopy(next(node for node in ast.walk(main_ast())
+                            if isinstance(node, ast.AsyncFunctionDef)
+                            and node.name == "_advance_unclaimed_relics"))
     fn.decorator_list = []
     for node in ast.walk(fn):
         if isinstance(node, ast.ImportFrom) and node.level == 1:

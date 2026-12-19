@@ -1,10 +1,10 @@
 import ast
-from pathlib import Path
 import unittest
 
 from core import rankings
 from core.equipment import Stats
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 class RankingsTests(unittest.TestCase):
@@ -107,8 +107,7 @@ class RankingsTests(unittest.TestCase):
         self.assertIn("你的名次：第 2 名", text)
 
     def test_legacy_ranking_aliases_are_registered_on_shared_route(self):
-        main_path = Path(__file__).resolve().parents[1] / "main.py"
-        tree = ast.parse(main_path.read_text(encoding="utf-8"))
+        tree = main_ast()
         handler = next(node for node in ast.walk(tree)
                        if isinstance(node, ast.AsyncFunctionDef)
                        and node.name == "handle_legacy_rank")

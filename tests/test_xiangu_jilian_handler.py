@@ -3,6 +3,7 @@ import random as std_random
 import sys
 import time
 import unittest
+import copy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import (dao_heart, memory, trib, xiangu, xiangu_dao,
                   xiangu_tribulation)
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
@@ -37,10 +39,9 @@ class _ImportRewriter(ast.NodeTransformer):
 
 
 def load_jilian_handler():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    handler = next(node for node in ast.walk(tree)
-                   if isinstance(node, ast.AsyncFunctionDef)
-                   and node.name == "handle_xgd_jilian")
+    handler = copy.deepcopy(next(node for node in ast.walk(main_ast())
+                                 if isinstance(node, ast.AsyncFunctionDef)
+                                 and node.name == "handle_xgd_jilian"))
     handler.decorator_list = []
     handler = _ImportRewriter().visit(handler)
     module = ast.Module(body=[

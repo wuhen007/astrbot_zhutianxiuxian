@@ -1,6 +1,7 @@
 """Exercise the real blessing handler and SQLite; AstrBot event delivery is a test double."""
 import ast
 import asyncio
+import copy
 from pathlib import Path
 import sys
 import tempfile
@@ -11,12 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.player import PlayerDoc
 from core import sect_extra as se_mod, sect_deep as sec_mod
 from infra.db import DataBase
+from source_analysis import main_ast
 
 
 def handler_methods():
-    tree = ast.parse((Path(__file__).resolve().parents[1] / 'main.py').read_text(encoding='utf-8'))
+    tree = main_ast()
     names = {'_sec_open', '_sec_flush', 'handle_sec_bless'}
-    nodes = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name in names]
+    nodes = [copy.deepcopy(n) for n in ast.walk(tree)
+             if isinstance(n, ast.AsyncFunctionDef) and n.name in names]
     for node in nodes:
         node.decorator_list = []
     module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), *nodes], type_ignores=[])

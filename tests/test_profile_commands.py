@@ -1,5 +1,6 @@
 import asyncio
 import ast
+import copy
 import tempfile
 import time
 import unittest
@@ -9,6 +10,7 @@ from types import MethodType, SimpleNamespace
 from core import profile
 from core.player import PlayerDoc
 from infra.db import DataBase
+from source_analysis import main_ast
 
 
 class ProfileCommandTests(unittest.TestCase):
@@ -64,10 +66,9 @@ class ProfileCommandTests(unittest.TestCase):
 
 
 def command_handlers():
-    plugin_root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((plugin_root / "main.py").read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"handle_profile_command", "handle_discard_item"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(tree)
                if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     for method in methods:
         method.decorator_list = []

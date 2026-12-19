@@ -6,6 +6,7 @@ from pathlib import Path
 from core import forbidden_event as fe
 from core import plane, xtzb
 from core.player import PlayerDoc
+from source_analysis import main_ast, main_source
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
@@ -344,7 +345,7 @@ class CleansingSealGateTests(unittest.TestCase):
 class ForbiddenEventHandlerWiringTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
+        cls.tree = main_ast()
         cls.assignments = {}
         for node in cls.tree.body:
             if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -420,7 +421,7 @@ class ForbiddenEventHandlerWiringTests(unittest.TestCase):
         self.assertIn("_forbidden_event_tick", self.calls["_era_push_loop"])
         self.assertIn("_dark_world_tick", self.calls["_era_push_loop"])
         tick = self.functions["_forbidden_event_tick"]
-        source = ast.get_source_segment(MAIN_PATH.read_text(encoding="utf-8"), tick)
+        source = ast.get_source_segment(main_source(), tick)
         self.assertIn("lastTickAt", source)
         self.assertIn("0.025", source)
         self.assertIn("0.08", source)
@@ -431,7 +432,7 @@ class ForbiddenEventHandlerWiringTests(unittest.TestCase):
         self.assertIn("create_dao_sighting_event", self.calls["_forbidden_event_tick"])
 
     def test_help_panel_lists_forbidden_commands(self):
-        text = MAIN_PATH.read_text(encoding="utf-8")
+        text = main_source()
         for command in ("CMD_FORBID_CLEANSING", "CMD_FORBID_FIGHT", "CMD_FORBID_DAO",
                         "CMD_FORBID_SEEK", "CMD_FORBID_OPEN_CLEANSING",
                         "CMD_FORBID_OPEN_DAO"):

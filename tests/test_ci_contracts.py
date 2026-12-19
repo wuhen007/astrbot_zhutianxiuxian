@@ -7,6 +7,10 @@ import re
 import unittest
 from pathlib import Path
 
+from run_compatibility_smoke import COMPATIBILITY_TESTS
+from run_quick_gate import QUICK_TESTS
+from source_analysis import main_ast
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,7 +21,7 @@ class RepositoryCiContractTests(unittest.TestCase):
         metadata_match = re.search(r"(?m)^version:\s*([^\s#]+)", metadata)
         self.assertIsNotNone(metadata_match, "metadata.yaml must declare a version")
 
-        tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+        tree = main_ast()
         plugin_versions = []
         for node in tree.body:
             if not isinstance(node, ast.ClassDef) or node.name != "ZhutianPlugin":
@@ -62,6 +66,43 @@ class RepositoryCiContractTests(unittest.TestCase):
         self.assertEqual(sorted(actual, key=lambda item: item.as_posix()), expected)
         self.assertEqual(len(actual), len(set(actual)))
         self.assertTrue(all(shards), "every matrix job must receive test modules")
+
+    def test_quick_gate_is_an_explicit_subset_of_the_full_suite(self):
+        expected = {
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "tests").rglob("test_*.py")
+        }
+        self.assertTrue(QUICK_TESTS)
+        self.assertEqual(len(QUICK_TESTS), len(set(QUICK_TESTS)))
+        self.assertTrue(set(QUICK_TESTS) <= expected)
+        self.assertTrue(set(COMPATIBILITY_TESTS) <= set(QUICK_TESTS))
+
+    def test_pushes_use_the_fast_gate_while_pull_requests_keep_full_suite(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        full_suite = workflow.split("  full-suite:", 1)[1].split("  required-gate:", 1)[0]
+        required_gate = workflow.split("  required-gate:", 1)[1]
+        self.assertIn(
+            "if: github.event_name != 'push' || github.ref == 'refs/heads/main'",
+            full_suite,
+        )
+        self.assertNotIn("needs: quick-gate", full_suite)
+        self.assertIn(
+            "FULL_REQUIRED: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}",
+            required_gate,
+        )
+        self.assertIn("COMPAT_RESULT: ${{ needs.compatibility-smoke.result }}", required_gate)
+        self.assertIn('[[ "$FULL_REQUIRED" == "true" && "$FULL_RESULT" != "success" ]]', required_gate)
+
+    def test_broad_legacy_audit_runs_only_on_schedule_or_manual_dispatch(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        legacy = workflow.split("  legacy-compatibility:", 1)[1].split("  required-gate:", 1)[0]
+        required = workflow.split("  required-gate:", 1)[1]
+        self.assertIn(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+            legacy,
+        )
+        self.assertIn("python tests/legacy_selfcheck.py", legacy)
+        self.assertNotIn("legacy-compatibility", required)
 
     def test_parked_draft_files_are_outside_the_required_test_glob(self):
         parked = sorted((ROOT / "tests").glob("draft_test_*.py"))

@@ -1,4 +1,5 @@
 import ast
+import copy
 import random
 import sys
 import unittest
@@ -11,6 +12,7 @@ from core.combat.engine import Fighter
 from core.combat.loadout import build_fighter
 from core import other_shore_expedition as ex_mod
 from core.player import PlayerDoc
+from source_analysis import main_ast, main_source
 
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
@@ -22,9 +24,9 @@ class _DropRelativeImports(ast.NodeTransformer):
 
 
 def load_fight_helpers():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"_tw_fight_enemy", "_tw_fight_campaign_boss"}
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(tree)
              if isinstance(node, ast.FunctionDef) and node.name in wanted]
     for node in nodes:
         node.decorator_list = []
@@ -62,7 +64,7 @@ class _Host:
 
 class Run1v1WiringTests(unittest.TestCase):
     def test_main_never_passes_fighter_sequences_to_run_1v1(self):
-        source = MAIN_PATH.read_text(encoding="utf-8")
+        source = main_source()
         self.assertNotIn("run_1v1([", source)
 
     def test_true_world_fight_helpers_run_a_real_duel(self):

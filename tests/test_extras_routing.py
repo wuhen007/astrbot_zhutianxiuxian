@@ -9,13 +9,14 @@ import ast
 import unittest
 from pathlib import Path
 
+from source_analysis import main_ast, main_source
+
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 EXTRAS_PATH = Path(__file__).resolve().parents[1] / "core" / "extras.py"
 
 
 def _tree():
-    source = MAIN_PATH.read_text(encoding="utf-8")
-    return source, ast.parse(source)
+    return main_source(), main_ast()
 
 
 def _func(tree, name):

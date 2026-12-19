@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import re
 import tempfile
 import time
@@ -16,6 +17,7 @@ from core import calamity
 from core.player import PlayerDoc
 from infra.db import DataBase
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 CMD_PLAYER_BG_LIST = "#玩家悬赏榜"
 CMD_BG_POST = "#悬赏"
@@ -23,10 +25,9 @@ CMD_BG_HUNT = "#讨伐目标"
 
 
 def load_handlers():
-    root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((root / "main.py").read_text(encoding="utf-8"))
+    tree = main_ast()
     wanted = {"handle_player_bounty_list", "handle_bg_post", "handle_bg_hunt"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(tree)
                if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     assert {m.name for m in methods} == wanted
     for method in methods:

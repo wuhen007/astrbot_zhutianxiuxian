@@ -1,15 +1,13 @@
 import ast
-from pathlib import Path
 import unittest
 
-
-MAIN = Path(__file__).resolve().parents[1] / "main.py"
+from source_analysis import main_ast
 
 
 class SectAddictionHandlerContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+        cls.tree = main_ast()
         cls.handler = next(
             node for node in ast.walk(cls.tree)
             if isinstance(node, ast.AsyncFunctionDef)

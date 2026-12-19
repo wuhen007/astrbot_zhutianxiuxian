@@ -1,22 +1,23 @@
 import ast
 import random
+import copy
 import time
 import unittest
 import asyncio
 from contextlib import asynccontextmanager
-from pathlib import Path
 from types import SimpleNamespace
 
 from core import superdim, calamity, plane
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 def load_deduce_handler(selfdao_module):
-    plugin_root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((plugin_root / "main.py").read_text(encoding="utf-8"))
-    handler = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_sd_deduce"
+    tree = main_ast()
+    handler = copy.deepcopy(
+        next(node for node in ast.walk(tree)
+             if isinstance(node, ast.AsyncFunctionDef)
+             and node.name == "handle_sd_deduce")
     )
     handler.decorator_list = []
     module = ast.Module(body=[

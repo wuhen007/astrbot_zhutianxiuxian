@@ -1,4 +1,5 @@
 import ast
+import copy
 import random
 import re
 import tempfile
@@ -13,6 +14,7 @@ from core.clock import day_key
 from core.player import PlayerDoc
 from infra.db import DataBase
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 
 def load_handlers():
@@ -23,8 +25,8 @@ def load_handlers():
         "_claim_original_faction_salary",
     }
     path = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
+    tree = main_ast()
+    nodes = [copy.deepcopy(node) for node in ast.walk(tree)
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names]
     for node in nodes:
         node.decorator_list = []

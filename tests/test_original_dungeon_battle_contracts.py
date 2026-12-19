@@ -6,14 +6,14 @@ not simulate a complete player command flow.
 
 import ast
 import unittest
-from pathlib import Path
+
+from source_analysis import main_ast
 
 
 class OriginalDungeonBattleHelperDraftTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
-        cls.tree = ast.parse(source)
+        cls.tree = main_ast()
         plugin = next(node for node in cls.tree.body
                       if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin")
         cls.methods = {node.name: node for node in plugin.body

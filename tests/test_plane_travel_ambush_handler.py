@@ -11,15 +11,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import battle, lifespan, plane, plane_encounters, tianjiao
 from core.player import PlayerDoc
-
-
-MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
+from source_analysis import main_ast
 
 
 def load_plane_handlers():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
     wanted = {"_plane_sync", "_plane_travel_ambush"}
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     module = ast.Module(body=[
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
@@ -35,7 +32,7 @@ def load_plane_handlers():
         "time": SimpleNamespace(time=lambda: 100.0),
         "tj_mod": tianjiao,
     }
-    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
     return namespace
 
 
@@ -150,7 +147,7 @@ class PlaneTravelAmbushHandlerTests(unittest.IsolatedAsyncioTestCase):
 
 class PlaneEncounterImportTests(unittest.TestCase):
     def test_plane_encounter_import_does_not_shadow_plane_events(self):
-        tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
+        tree = main_ast()
         aliases = {}
         for node in tree.body:
             if isinstance(node, ast.ImportFrom) and node.module == "core":

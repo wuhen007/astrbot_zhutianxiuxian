@@ -1,10 +1,10 @@
 import ast
 import unittest
-from pathlib import Path
+
+from source_analysis import main_ast
 
 
-PLUGIN = Path(__file__).resolve().parents[1]
-MAIN_TREE = ast.parse((PLUGIN / "main.py").read_text(encoding="utf-8"))
+MAIN_TREE = main_ast()
 
 
 class Issue4RegressionTests(unittest.TestCase):

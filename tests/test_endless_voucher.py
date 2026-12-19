@@ -5,6 +5,7 @@ from pathlib import Path
 
 from core import endless
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -32,7 +33,7 @@ class EndlessVoucherTests(unittest.TestCase):
         self.assertEqual({}, st["abilities"])
 
     def test_voucher_handler_consumes_card_and_sets_flag(self):
-        tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+        tree = main_ast()
         handlers = {node.name: node for node in ast.walk(tree)
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
         src = ast.unparse(handlers["handle_endless_voucher"])

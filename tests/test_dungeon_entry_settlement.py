@@ -9,8 +9,8 @@ import random
 import re
 import sys
 import unittest
-from pathlib import Path
 from collections.abc import Mapping
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import addict, dungeon, xtzb
 from core.player import PlayerDoc
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 
 NOW = 1_000.0
@@ -29,9 +30,7 @@ HANDLERS = {"handle_plane_addiction", "handle_sect_addiction",
 
 
 def _handlers():
-    main = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(main.read_text(encoding="utf-8"))
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(main_ast())
                if isinstance(node, ast.AsyncFunctionDef) and node.name in HANDLERS]
     assert {node.name for node in methods} == HANDLERS
     for method in methods:

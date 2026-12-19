@@ -11,14 +11,14 @@ from unittest.mock import Mock
 
 from core import daotreasure, gongfa_teaching, legacy_import
 from infra.db import DataBase
+from source_analysis import main_ast
 
 
 MAIN = Path(__file__).resolve().parents[1] / "main.py"
 
 
 def load_migration(data_dir, plugin_dir):
-    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
-    method = next(node for node in ast.walk(tree)
+    method = next(node for node in ast.walk(main_ast())
                   if isinstance(node, ast.AsyncFunctionDef)
                   and node.name == "_migrate_original_dao_treasure_state")
     namespace = {

@@ -1,4 +1,5 @@
 import ast
+import copy
 import sys
 import unittest
 from pathlib import Path
@@ -9,17 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import plane
 from core.player import PlayerDoc
 from core.extra_cultivation import SCHEMA_VERSION
-
-
-MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
+from source_analysis import main_ast
 
 
 def load_plane_mark_handler():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    handler = next(
-        node for node in ast.walk(tree)
+    handler = copy.deepcopy(next(
+        node for node in ast.walk(main_ast())
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_plane_mark"
-    )
+    ))
     handler.decorator_list = []
     module = ast.Module(
         body=[
@@ -36,7 +34,7 @@ def load_plane_mark_handler():
         "plane": plane,
         "time": SimpleNamespace(time=lambda: 1_800_000_000),
     }
-    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
     return namespace["handle_plane_mark"]
 
 

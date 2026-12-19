@@ -18,6 +18,10 @@ from unittest.mock import patch
 from core import pet, sect_deep
 from core.command_args import command_tail, parse_name_quantity
 from core.player import PlayerDoc
+from source_analysis import main_ast
+
+
+MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 
 @lru_cache(maxsize=1)
@@ -26,9 +30,7 @@ def _load_handlers():
         "_adm_tail", "_pet_info", "handle_pet_feed", "handle_pet_advance",
         "_sect_grotto_power", "handle_sec_settle",
     }
-    path = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
              and node.name in names]
     for node in nodes:
@@ -55,7 +57,7 @@ def _load_handlers():
               *nodes],
         type_ignores=[],
     )
-    exec(compile(ast.fix_missing_locations(module), str(path), "exec"), env)
+    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), env)
     return env
 
 

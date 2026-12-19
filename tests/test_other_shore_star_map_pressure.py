@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import copy
 import sys
 import time
 import unittest
@@ -11,9 +12,7 @@ from core import other_shore_true_world as tw_mod
 from core import other_shore_world as osw
 from core import yuanshen as ysh_mod
 from core.player import PlayerDoc, realm_entry
-
-MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
-
+from source_analysis import main_ast, main_source
 
 class _DropRelativeImports(ast.NodeTransformer):
     def visit_ImportFrom(self, node):
@@ -21,10 +20,9 @@ class _DropRelativeImports(ast.NodeTransformer):
 
 
 def load_handlers():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
     wanted = {"handle_other_shore_goto", "handle_other_shore_explore",
               "handle_other_shore_anchor"}
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     for node in nodes:
         node.decorator_list = []
@@ -47,7 +45,7 @@ def load_handlers():
         "CMD_OSW_EXPLORE": "#贡献探索",
         "CMD_OSW_ANCHOR": "#建立道标",
     }
-    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
     return namespace
 
 
@@ -226,7 +224,7 @@ class StarMapPressureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded["pressure"], 9)
 
     def test_threat_aliases_and_status_line_exist(self):
-        source = MAIN_PATH.read_text(encoding="utf-8")
+        source = main_source()
         self.assertIn('CMD_OS_THREAT_ALIAS = "#彼岸灾厄"', source)
         self.assertIn('CMD_OS_THREAT_KILL_ALIAS = "#迎战彼岸威胁"', source)
         self.assertIn("alias={CMD_OS_THREAT_ALIAS}", source)

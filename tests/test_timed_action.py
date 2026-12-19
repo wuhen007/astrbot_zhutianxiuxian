@@ -1,11 +1,13 @@
 import unittest
 import ast
+import copy
 import time
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 
 from core import plane, plane_relay, timed_action
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 class TimedActionTests(unittest.TestCase):
@@ -39,9 +41,9 @@ class TimedActionTests(unittest.TestCase):
 
     def test_occupation_timed_action_uses_start_snapshot_multiplier(self):
         plugin_main = Path(__file__).resolve().parents[1] / "main.py"
-        tree = ast.parse(plugin_main.read_text(encoding="utf-8"))
+        tree = main_ast()
         wanted = {"_timed_action_start", "_timed_action_end"}
-        methods = [node for node in ast.walk(tree)
+        methods = [copy.deepcopy(node) for node in ast.walk(tree)
                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                    and node.name in wanted]
         module = ast.Module(body=[

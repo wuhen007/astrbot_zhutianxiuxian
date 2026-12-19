@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from core import secret
+from source_analysis import main_ast, main_source
 
 
 class SecretFeedbackTests(unittest.TestCase):
@@ -27,9 +28,8 @@ class SecretFeedbackTests(unittest.TestCase):
         self.assertIsNone(secret.defeat_notice(ext))
 
     def test_secret_search_command_is_registered_without_the_conflicting_name(self):
-        main_path = Path(__file__).resolve().parents[1] / "main.py"
-        source = main_path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source = main_source()
+        tree = main_ast()
         constants = {
             target.id: ast.literal_eval(node.value)
             for node in tree.body
@@ -72,8 +72,7 @@ class SecretFeedbackTests(unittest.TestCase):
                                         f"含 #寻宝 的正则必须两端锚定，否则会抢占子命令：{pattern.value}")
 
     def test_state_mutating_single_player_handlers_use_the_player_lock(self):
-        main_path = Path(__file__).resolve().parents[1] / "main.py"
-        tree = ast.parse(main_path.read_text(encoding="utf-8"))
+        tree = main_ast()
         plugin = next(node for node in tree.body
                       if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin")
         handlers = {node.name: node for node in plugin.body
@@ -88,8 +87,7 @@ class SecretFeedbackTests(unittest.TestCase):
                                     for dec in handlers[name].decorator_list))
 
     def test_trade_rejects_non_positive_quantity_instead_of_coercing_it(self):
-        main_path = Path(__file__).resolve().parents[1] / "main.py"
-        tree = ast.parse(main_path.read_text(encoding="utf-8"))
+        tree = main_ast()
         plugin = next(node for node in tree.body
                       if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin")
         trade = next(node for node in plugin.body

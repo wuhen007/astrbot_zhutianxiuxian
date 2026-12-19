@@ -1,17 +1,20 @@
 import ast
+import copy
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 from core import plane_events
 from core.player import PlayerDoc
+from source_analysis import main_ast, main_source
 
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
+MAIN_SOURCE = main_source()
 
 
 def plugin_tree():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
+    tree = main_ast()
     plugin = next(node for node in tree.body
                   if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin")
     return tree, plugin
@@ -19,8 +22,9 @@ def plugin_tree():
 
 def bare_handler(name):
     _, plugin = plugin_tree()
-    handler = next(node for node in plugin.body
-                   if isinstance(node, ast.AsyncFunctionDef) and node.name == name)
+    handler = copy.deepcopy(next(node for node in plugin.body
+                                 if isinstance(node, ast.AsyncFunctionDef)
+                                 and node.name == name))
     handler.decorator_list = []
     namespace = {"AstrMessageEvent": object}
     exec(compile(ast.Module(body=[handler], type_ignores=[]), str(MAIN_PATH), "exec"), namespace)

@@ -1,5 +1,6 @@
 import ast
 import random
+import copy
 import sys
 import time
 import unittest
@@ -10,9 +11,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import motou
 from core.player import PlayerDoc
-
-MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
-
+from source_analysis import main_ast
 
 class _DropRelativeImports(ast.NodeTransformer):
     def visit_ImportFrom(self, node):
@@ -20,8 +19,7 @@ class _DropRelativeImports(ast.NodeTransformer):
 
 
 def load_tick(fake_abilities):
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, ast.AsyncFunctionDef) and node.name == "_mojie_tick"]
     for node in nodes:
         node.decorator_list = []
@@ -39,7 +37,7 @@ def load_tick(fake_abilities):
         "uuid": uuid,
         "PlayerDoc": PlayerDoc,
     }
-    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
     return namespace["_mojie_tick"]
 
 

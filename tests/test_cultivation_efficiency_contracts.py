@@ -6,21 +6,21 @@ AstrBot entrypoint or platform-flow test.
 
 import ast
 import asyncio
-from pathlib import Path
+import copy
 import types
 import unittest
 
 from core import (cultivate, daotreasure, gongfa_teaching, linggen, mingge, motou,
                   pet, plane, puppet, sect_deep, xtzb)
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 def extract_helper(name="_cultivation_exp_per_min"):
-    source = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    method = next(node for node in ast.walk(tree)
-                  if isinstance(node, ast.AsyncFunctionDef)
-                  and node.name == name)
+    method = copy.deepcopy(next(
+        node for node in ast.walk(main_ast())
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == name
+    ))
     method.decorator_list = []
     module = ast.Module(body=[ast.ImportFrom(
         module="__future__", names=[ast.alias(name="annotations")], level=0), method], type_ignores=[])

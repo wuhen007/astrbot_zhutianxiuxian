@@ -18,6 +18,8 @@ Some maintained tests still inspect `main.py` source or extract handlers with
 AST. Those are wiring contracts, not full AstrBot or platform-level behavior
 tests; their module documentation identifies that distinction.
 
-`legacy_selfcheck.py` is different from the parked drafts: it executes and
-passes against the current tree, and its pytest wrapper runs it as a broad
-compatibility smoke for modules that do not yet have focused test coverage.
+`legacy_selfcheck.py` is a broad, slow compatibility audit. It runs in the
+scheduled/manual CI workflow, not on every push or pull request. Focused
+`test_*.py` modules remain the required full-suite coverage; update this audit
+when current command contracts change, but do not block normal code review on
+its multi-minute runtime.

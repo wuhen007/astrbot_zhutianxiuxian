@@ -1,4 +1,5 @@
 import ast
+import copy
 import random
 import sys
 import time
@@ -13,6 +14,7 @@ from core.combat.engine import Fighter
 from core.combat.loadout import build_fighter as real_build_fighter
 from core.player import PlayerDoc
 from infra.number_format import format_large_number as _format_game_number
+from source_analysis import main_ast
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
@@ -23,8 +25,7 @@ class _DropRelativeImports(ast.NodeTransformer):
 
 
 def load_dark_fight(captures):
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, ast.AsyncFunctionDef)
              and node.name == "handle_dark_fight"]
     for node in nodes:

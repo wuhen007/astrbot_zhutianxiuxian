@@ -1,5 +1,7 @@
 import random
 import asyncio
+import ast
+import copy
 import unittest
 from pathlib import Path
 import sys
@@ -14,16 +16,16 @@ sys.path.insert(0, str(ROOT))
 from core import activity, calamity, teamboss
 from core.player import PlayerDoc
 from infra.db import DataBase
+from source_analysis import main_ast, main_source
 
 
 def load_four_rune_handler():
-    tree = __import__("ast").parse((ROOT / "main.py").read_text(encoding="utf-8"))
-    node = next(n for n in __import__("ast").walk(tree)
-                if isinstance(n, __import__("ast").AsyncFunctionDef)
-                and n.name == "handle_ac_four_rune_summon")
+    node = copy.deepcopy(next(n for n in ast.walk(main_ast())
+                              if isinstance(n, ast.AsyncFunctionDef)
+                              and n.name == "handle_ac_four_rune_summon"))
     node.decorator_list = []
-    module = __import__("ast").Module(body=[
-        __import__("ast").ImportFrom(module="__future__", names=[__import__("ast").alias(name="annotations")], level=0),
+    module = ast.Module(body=[
+        ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         node,
     ], type_ignores=[])
     env = {
@@ -35,7 +37,7 @@ def load_four_rune_handler():
         "time": __import__("time"),
         "random": random,
     }
-    exec(compile(__import__("ast").fix_missing_locations(module), "main.py:four-rune", "exec"), env)
+    exec(compile(ast.fix_missing_locations(module), "main.py:four-rune", "exec"), env)
     return env["handle_ac_four_rune_summon"]
 
 
@@ -229,7 +231,7 @@ class OriginalAnniversaryParityTests(unittest.TestCase):
         self.assertNotIn("zhenwo_pending", activity.state_of(doc))
 
     def test_awaken_command_remains_registered_for_legacy_launchers(self):
-        source = (ROOT / "main.py").read_text(encoding="utf-8")
+        source = main_source()
         self.assertIn('@filter.command("#奏响往世乐土之章"', source)
         self.assertIn("@filter.command(CMD_AC_ZHENWO", source)
         self.assertIn('async def handle_ac_zhenwo_quantity', source)
@@ -477,7 +479,7 @@ class ReincarnationEconomyParityTests(unittest.TestCase):
 
 class AnniversaryHandlerSourceTests(unittest.TestCase):
     def test_gacha_all_and_zhenwo_followup_handlers_are_real_routes(self):
-        source = (ROOT / "main.py").read_text(encoding="utf-8")
+        source = main_source()
         self.assertIn('async for r in self._ac_finish(event, doc, ac_mod.gacha(', source[source.index('async def handle_ac_gacha_all'):source.index('@filter.command("#奏响往世乐土之章"')])
         self.assertIn('async def handle_ac_zhenwo_advance', source)
         self.assertIn('@filter.regex(r"^#十遣(虎|龙)$")', source)
@@ -623,8 +625,7 @@ class FourRuneHandlerTests(unittest.IsolatedAsyncioTestCase):
 
 class AnniversaryGroupGateTests(unittest.TestCase):
     def test_group_only_handlers_gate_before_player_lookup(self):
-        import ast
-        tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+        tree = main_ast()
         funcs = {n.name: n for n in ast.walk(tree)
                  if isinstance(n, ast.AsyncFunctionDef)}
         for name in ("handle_ac_zn", "handle_ac_ten_dispatch",

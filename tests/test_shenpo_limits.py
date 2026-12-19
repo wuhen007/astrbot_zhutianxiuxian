@@ -1,4 +1,5 @@
 import ast
+import copy
 import unittest
 from functools import cache
 from pathlib import Path
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
@@ -14,15 +16,16 @@ NOW = 1_800_000_000
 
 @cache
 def shenpo_handler_code():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
+    tree = main_ast()
     plugin = next(node for node in tree.body
                   if isinstance(node, ast.ClassDef) and node.name == "ZhutianPlugin")
-    handler = next(node for node in plugin.body
+    handler = copy.deepcopy(next(node for node in plugin.body
                    if isinstance(node, ast.AsyncFunctionDef) and node.name == "_shenpo_round")
+                   )
     constants = [node for node in tree.body if isinstance(node, ast.Assign)
                  and any(isinstance(target, ast.Name) and target.id.startswith("SHENPO_")
                          for target in node.targets)]
-    return compile(ast.Module(body=[*constants, handler], type_ignores=[]), str(MAIN_PATH), "exec")
+    return compile(ast.Module(body=[*copy.deepcopy(constants), handler], type_ignores=[]), str(MAIN_PATH), "exec")
 
 
 def load_shenpo_handler(specs, harm):

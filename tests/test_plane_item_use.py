@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import copy
 import sys
 import unittest
 from pathlib import Path
@@ -10,15 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import items, plane, plane_relay
 from core.command_args import command_tail, parse_name_quantity
 from core.player import PlayerDoc
+from source_analysis import main_ast
 
 
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 
 def load_trade():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
-    fn = next(node for node in ast.walk(tree)
-              if isinstance(node, ast.AsyncFunctionDef) and node.name == "_trade")
+    fn = copy.deepcopy(next(node for node in ast.walk(main_ast())
+                            if isinstance(node, ast.AsyncFunctionDef)
+                            and node.name == "_trade"))
     fn.decorator_list = []
     module = ast.Module(body=[fn], type_ignores=[])
     namespace = {

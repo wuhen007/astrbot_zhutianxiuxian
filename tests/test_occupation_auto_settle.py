@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import copy
 import math
 import random
 import tempfile
@@ -17,6 +18,7 @@ from core import mingge, occupation
 from core import timed_action as timed_action_mod
 from core.player import PlayerDoc
 from infra.db import DataBase
+from source_analysis import main_ast
 
 
 class FakeClock:
@@ -28,8 +30,6 @@ class FakeClock:
 
 
 def load_plugin_methods(clock: FakeClock):
-    root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((root / "main.py").read_text(encoding="utf-8"))
     wanted = {
         "_timed_action_start", "_timed_action_end", "_occupation_deadline",
         "_settle_plant_action", "_settle_mine_action", "_settle_source_action",
@@ -37,7 +37,7 @@ def load_plugin_methods(clock: FakeClock):
         "_source_task_start", "_settle_plant_action", "_settle_mine_action",
         "_occupation_task_finish",
     }
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(main_ast())
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and node.name in wanted]
     assert {m.name for m in methods} == wanted
@@ -45,7 +45,7 @@ def load_plugin_methods(clock: FakeClock):
         method.decorator_list = []
 
     states = None
-    for node in ast.walk(tree):
+    for node in ast.walk(main_ast()):
         if isinstance(node, ast.ClassDef):
             for stmt in node.body:
                 if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1

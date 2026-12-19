@@ -1,4 +1,5 @@
 import ast
+import copy
 import random
 import sys
 import time
@@ -11,14 +12,11 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import authority, calamity, plane, plane_destruction, sacrifice
 from core.player import PlayerDoc
-
-MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
-
+from source_analysis import main_ast
 
 def load_handlers():
-    tree = ast.parse(MAIN_PATH.read_text(encoding="utf-8"))
     wanted = {"_ss_dispatch", "_pd_tick"}
-    nodes = [node for node in ast.walk(tree)
+    nodes = [copy.deepcopy(node) for node in ast.walk(main_ast())
              if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     for node in nodes:
         node.decorator_list = []
@@ -38,7 +36,7 @@ def load_handlers():
         "random": random,
         "_db_transaction_if_needed": _tx_ctx,
     }
-    exec(compile(ast.fix_missing_locations(module), str(MAIN_PATH), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), namespace)
     return namespace
 
 

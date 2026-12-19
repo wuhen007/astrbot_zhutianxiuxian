@@ -140,7 +140,7 @@ class AddictionRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("青冥山", replies[0])
         self.assertIn("addiction", (await self.db.get_player("player-1"))["ext"])
 
-    async def test_each_due_round_and_loss_notify_once_and_keep_rewards(self):
+    async def test_due_rounds_notify_only_once_after_terminal_loss_and_keep_rewards(self):
         rec = self.ordinary_record()
         await self.save(stones=100, exp=5, state="沉迷中", state_start=1000.0,
                         ext={"hp": 100, "addiction": rec})
@@ -148,17 +148,19 @@ class AddictionRegressionTests(unittest.IsolatedAsyncioTestCase):
             terminal, _ = await asyncio.wait_for(
                 self.plugin._settle_ordinary_addiction("player-1", 1061.0), 3)
             self.assertFalse(terminal)
-            self.assertEqual(len(self.notifications), 1)
+            self.assertEqual(len(self.notifications), 0)
             duplicate, _ = await self.plugin._settle_ordinary_addiction("player-1", 1061.0)
             self.assertFalse(duplicate)
-            self.assertEqual(len(self.notifications), 1)
+            self.assertEqual(len(self.notifications), 0)
             terminal, text = await asyncio.wait_for(
                 self.plugin._settle_ordinary_addiction("player-1", 1121.0), 3)
             self.assertTrue(terminal)
             self.assertIn("战败", text)
             await self.plugin._settle_ordinary_addiction("player-1", 2000.0)
-        self.assertEqual(len(self.notifications), 2)
+        self.assertEqual(len(self.notifications), 1)
         self.assertTrue(all(origin["user_id"] == "player-1" for origin, _ in self.notifications))
+        self.assertIn("+20", self.notifications[0][1])
+        self.assertIn("+40", self.notifications[0][1])
         saved = await self.db.get_player("player-1")
         self.assertEqual(saved["stones"], 120)
         self.assertEqual(saved["exp"], 45)
@@ -179,6 +181,10 @@ class AddictionRegressionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(self.main.addict, "simulate_round", side_effect=self.simulate):
             await self.plugin._settle_ordinary_addiction("player-1", 1061.0)
             saved = await self.db.get_player("player-1")
+            self.assertNotIn("addiction_round_notifications_pending", saved["ext"])
+            self.assertEqual(attempts, [], "intermediate rounds must not send notices")
+            await self.plugin._settle_ordinary_addiction("player-1", 1121.0)
+            saved = await self.db.get_player("player-1")
             pending = saved["ext"]["addiction_round_notifications_pending"]
             self.assertEqual(len(pending), 1)
             self.assertEqual(pending[0]["attempts"], 1)
@@ -191,8 +197,8 @@ class AddictionRegressionTests(unittest.IsolatedAsyncioTestCase):
         saved = await self.db.get_player("player-1")
         self.assertEqual(len(attempts), 2)
         self.assertNotIn("addiction_round_notifications_pending", saved["ext"])
-        self.assertEqual(saved["stones"], 110)
-        self.assertEqual(await self.db.get_inventory("player-1"), {"灵草": 1})
+        self.assertEqual(saved["stones"], 120)
+        self.assertEqual(await self.db.get_inventory("player-1"), {"灵草": 2})
 
     async def test_save_failure_rolls_back_round_before_any_notification(self):
         rec = self.ordinary_record()
@@ -206,16 +212,20 @@ class AddictionRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(self.main.addict, "simulate_round", side_effect=self.simulate), \
                 patch.object(self.db, "save_player", side_effect=fail_queued_save):
+            terminal, _ = await self.plugin._settle_ordinary_addiction("player-1", 1061.0)
+            self.assertFalse(terminal)
+            self.assertEqual((await self.db.get_player("player-1"))["stones"], 110)
             with self.assertRaisesRegex(RuntimeError, "injected persistence"):
-                await self.plugin._settle_ordinary_addiction("player-1", 1061.0)
+                await self.plugin._settle_ordinary_addiction("player-1", 1121.0)
         saved = await self.db.get_player("player-1")
-        self.assertEqual(saved["stones"], 100)
-        self.assertEqual(saved["ext"]["addiction"]["settled_count"], 0)
-        self.assertEqual(await self.db.get_inventory("player-1"), {})
+        self.assertEqual(saved["stones"], 110)
+        self.assertEqual(saved["ext"]["addiction"]["settled_count"], 1)
+        self.assertEqual(await self.db.get_inventory("player-1"), {"灵草": 1})
         self.assertEqual(self.notifications, [])
         with patch.object(self.main.addict, "simulate_round", side_effect=self.simulate):
-            await self.plugin._settle_ordinary_addiction("player-1", 1061.0)
-        self.assertEqual((await self.db.get_player("player-1"))["stones"], 110)
+            terminal, _ = await self.plugin._settle_ordinary_addiction("player-1", 1121.0)
+            self.assertTrue(terminal)
+        self.assertEqual((await self.db.get_player("player-1"))["stones"], 120)
         self.assertEqual(len(self.notifications), 1)
 
     async def test_plane_background_then_manual_claim_do_not_repeat_notification_or_rewards(self):

@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import collections
 from pathlib import Path
+
+from source_analysis import main_ast
 import sys
 import unittest
 
@@ -77,8 +79,7 @@ class TestMergeCleanupContracts(unittest.TestCase):
         self.assertTrue(rewards[0]["top"])
 
     def test_main_has_no_duplicate_command_registrations(self) -> None:
-        src = (ROOT / "main.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
+        tree = main_ast()
         consts: dict[str, str] = {}
         for node in tree.body:
             if (

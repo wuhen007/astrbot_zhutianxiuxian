@@ -1,9 +1,11 @@
 import ast
 import asyncio
+from functools import lru_cache
 import random
 import tempfile
 import time
 import unittest
+import copy
 from unittest import mock
 from pathlib import Path
 from types import MethodType, SimpleNamespace
@@ -11,6 +13,7 @@ from types import MethodType, SimpleNamespace
 from core import idle_proxy, tianjiao
 from core.player import PlayerDoc
 from infra.db import DataBase
+from source_analysis import main_ast
 
 
 class ZeroRandom:
@@ -460,14 +463,13 @@ class ProxyAmbushTests(unittest.TestCase):
                          1_700_000_100)
 
 
+@lru_cache(maxsize=1)
 def command_handlers():
-    plugin_root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((plugin_root / "main.py").read_text(encoding="utf-8"))
     wanted = {"handle_condense_spirit", "handle_spirit_proxy",
               "handle_finish_spirit_proxy", "handle_condense_deity",
               "handle_deity_proxy", "handle_finish_deity_proxy",
               "_apply_proxy_ambush"}
-    methods = [node for node in ast.walk(tree)
+    methods = [copy.deepcopy(node) for node in ast.walk(main_ast())
                if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
     for method in methods:
         method.decorator_list = []

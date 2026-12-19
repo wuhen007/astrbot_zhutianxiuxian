@@ -7131,7 +7131,8 @@ async def main():
 
     # ⑨ 通用别名路由（main.py 层，静态校验：注册 + 避开二次节流 + 纳戒转发）
     src51 = open(PLUGIN / "main.py", encoding="utf-8").read()
-    assert '@filter.regex(r"^#(?:我|我的练气)$")' in src51
+    assert '@filter.regex(r"^#我$")' in src51
+    assert '@filter.regex(r"^#(?:我的练气|我的炼气)$")' in src51
     assert '@filter.regex(r"^#背包$")' in src51
     assert "async def _rv_dispatch" in src51 and "async def _sm_dispatch" in src51
     assert src51.count("doc: PlayerDoc | None = None") >= 2, "两个 dispatch 都要支持传入 doc"
@@ -8566,7 +8567,7 @@ async def main():
         _y70 = ys70.ensure(d70)                     # 每世消耗元神值，测试中补满
         _y70["cur"] = 999_999
         ys70.save(d70, _y70)
-        ok70, msg70, _ = sd70.live(d70, era70s, time.time(), _Lucky70())
+        ok70, msg70 = sd70.live(d70, era70s, time.time(), _Lucky70())
         assert ok70, (n, msg70)
     st70 = sd70.state_of(d70)
     assert st70["hongchen"] and st70["life"] == 9, st70
