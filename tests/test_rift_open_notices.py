@@ -242,7 +242,7 @@ class RiftOriginalParityTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(entered, ["rift-player"] * len(handlers))
 
-    async def test_join_checks_exact_coordinate_and_debits_pass_atomically(self):
+    async def test_join_checks_exact_coordinate_first_entry_is_free_and_reentry_debits_pass_atomically(self):
         now = 1_700_000_123.0
         state, opened, _message = self.rift.admin_open({}, now, _Seq(), "仙界")
         await self.db.save_rift(state)
@@ -276,16 +276,34 @@ class RiftOriginalParityTests(unittest.IsolatedAsyncioTestCase):
 
             doc.ext["plane"]["coords"]["仙界"] = {"x": opened["x"], "y": opened["y"]}
             await self.db.save_player(doc.model_dump())
-            no_pass = [reply async for reply in self.host.handle_rift_enter(event)]
-            self.assertTrue(any("巡界玉符" in reply for reply in no_pass), no_pass)
-
-            await self.db.add_items("rift-player", {"巡界玉符": 1})
-            with patch.object(self.main, "_uk_avail", return_value=False):
-                entered = [reply async for reply in self.host.handle_rift_enter(event)]
-            self.assertTrue(any("消耗巡界玉符" in reply for reply in entered))
+            first_entry = [reply async for reply in self.host.handle_rift_enter(event)]
+            self.assertTrue(any("首次免费" in reply for reply in first_entry), first_entry)
         self.assertNotIn("巡界玉符", await self.db.get_inventory("rift-player"))
         saved = self.PlayerDoc(**(await self.db.get_player("rift-player")))
         self.assertEqual(saved.ext["rift"]["id"], opened["id"])
+
+        # A settled expedition may be reopened only with a pass; the old run is kept in history.
+        state = await self.db.get_rift()
+        previous = dict(saved.ext["rift"])
+        previous.update({"status": "cleared", "settled": True})
+        state["rifts"][0]["expeditions"]["rift-player"] = previous
+        saved.ext["rift"] = None
+        saved.ext["rift_last"] = {"id": opened["id"], "status": "cleared"}
+        await self.db.save_rift(state)
+        await self.db.save_player(saved.model_dump())
+
+        with patch.object(self.main.time, "time", return_value=now):
+            no_pass = [reply async for reply in self.host.handle_rift_enter(event)]
+            self.assertTrue(any("再次进入需消耗" in reply for reply in no_pass), no_pass)
+            await self.db.add_items("rift-player", {"巡界玉符": 1})
+            with patch.object(self.main, "_uk_avail", return_value=False):
+                entered = [reply async for reply in self.host.handle_rift_enter(event)]
+        self.assertTrue(any("重入消耗巡界玉符" in reply for reply in entered))
+        self.assertNotIn("巡界玉符", await self.db.get_inventory("rift-player"))
+        saved = self.PlayerDoc(**(await self.db.get_player("rift-player")))
+        self.assertEqual(saved.ext["rift"]["id"], opened["id"])
+        state = await self.db.get_rift()
+        self.assertEqual(len(state["rifts"][0]["expedition_history"]["rift-player"]), 1)
 
     async def test_exchange_controls_are_separate_from_exploration_routes(self):
         now = 1_700_000_123.0

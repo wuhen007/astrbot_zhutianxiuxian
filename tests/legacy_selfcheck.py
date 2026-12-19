@@ -1717,11 +1717,18 @@ async def main():
     plane_mod.state_of(rd)["current"] = r0["plane"]
     plane_mod.state_of(rd)["coords"][r0["plane"]] = {"x": r0["x"], "y": r0["y"]}
     ok, msg = rift_mod.join(g, rd, t0, has_pass=False)
-    assert not ok and "巡界玉符" in msg, msg
+    assert ok and "首次免费" in msg, msg
+    ok, msg = rift_mod.join(g, rd, t0, has_pass=True)
+    assert not ok and "未结算" in msg, msg
+    first_expedition = dict(rd.ext["rift"])
+    first_expedition.update({"status": "cleared", "settled": True})
+    g["rifts"][0]["expeditions"][rd.uid] = first_expedition
+    rd.ext["rift"] = None
+    ok, msg = rift_mod.join(g, rd, t0, has_pass=False)
+    assert not ok and "重入需消耗" in msg, msg
     ok, msg = rift_mod.join(g, rd, t0)
     assert ok and rd.ext["rift"]["status"] == "active", msg
-    ok, msg = rift_mod.join(g, rd, t0)
-    assert not ok, "重复进入应拒绝"
+    assert len(g["rifts"][0]["expedition_history"][rd.uid]) == 1
 
     stats = {"atk": 5_000_000, "defense": 5_000_000, "hp": 10_000_000, "bao": 0.2, "hp_cur": 10_000_000}
     ok, msg = rift_mod.explore(g, rd, "稳阵", stats, _Seq([0.9, 0.0]), t0)
