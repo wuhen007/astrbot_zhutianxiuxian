@@ -351,7 +351,7 @@ def detail_foreign_hunt(doc: Any) -> str:
         3: f"鹤鸣九霄：在后续鹤无双战中取胜并存活（{int(row.get('抵抗鹤鸣', 0) or 0)}/1）。",
         4: f"不朽之血：在鹤无双战中收集仙血 {int(row.get('收集仙血', 0) or 0)}/5。",
         5: f"终极对决：彻底击败鹤无双真身（{int(row.get('击败真身', 0) or 0)}/1）。",
-        6: "跨界归来：原版此阶段无额外需求，提交领取三项纳戒奖励。",
+        6: "跨界归来：当前阶段已完成，可提交领取三项纳戒奖励。",
     }
     return (f"【{TASK_THREE_NAME}】阶段 {stage}/6\n{stages.get(stage, '任务进度异常。')}\n"
             f"挑战入口：#讨伐天骄 鹤无双；阶段结算：#提交支线任务3。")
@@ -413,7 +413,7 @@ def submit_foreign_hunt(doc: Any, now: float | None = None) -> tuple[bool, str, 
             return False, "鹤无双真身尚未被彻底击败。", {}
         doc.exp += 50_000
         row["阶段"] = 6
-        return True, "【终极对决】鹤无双真身伏诛，修为 +50,000；原版归来阶段无额外门槛。", items
+        return True, "【终极对决】鹤无双真身伏诛，修为 +50,000；可提交任务领取归来奖励。", items
     if stage == 6:
         claims = legacy.get(REWARD_CLAIMS_KEY)
         if not isinstance(claims, dict):

@@ -447,7 +447,7 @@ def _settle_original_dungeon_round(doc: Any, row: Mapping[str, Any], action: Map
 
     battle = battle_runner(doc, dict(action), rng)
     if not isinstance(battle, Mapping) or battle.get("winner") not in (0, 1):
-        return False, "原版历练战斗未能判定胜负；行动保留待结算。", {}, {}
+        return False, "历练战斗暂未完成结算，行动状态已保留，请稍后查看。", {}, {}
     battle = dict(battle)
     raw_won = int(battle["winner"]) == 0
     hp_after_battle = battle.get("hp", battle.get("a_hp"))
@@ -688,7 +688,7 @@ def settle_plane_addiction(doc: Any, now: float, rng: Any, *, battle_runner=None
         left = max(0, int(start + interval * total - now))
         return False, f"【{record.get('kind')}·{record.get('place')}】沉迷进行中 {done}/{total} 轮，还需约 {left // 60} 分钟。", {}
     if not callable(battle_runner):
-        return False, "位面沉迷结算需要真实遭遇战回调；行动保留待结算。", {}
+        return False, "位面沉迷战斗暂未完成结算，行动状态已保留，请稍后查看。", {}
 
     row = record.get("row") if isinstance(record.get("row"), Mapping) else {"name": record.get("place")}
     place, kind = str(record.get("place") or row.get("name") or ""), str(record.get("kind") or "")
@@ -785,7 +785,7 @@ def settle_original_expedition(doc: Any, now: float, rng: Any, *, battle_runner=
         doc.ext = ext
         return True, "本场副本已结算，未重复发放。", {}, {"won": False, "event_text": ""}
     if not callable(battle_runner):
-        return False, "原版历练需要真实遭遇战回调；行动保留待结算。", {}, {}
+        return False, "历练战斗暂未完成结算，行动状态已保留，请稍后查看。", {}, {}
 
     def success(actor, _action, battle, snapshot):
         if not callable(victory_callback):
@@ -824,7 +824,7 @@ def settle_original_expedition(doc: Any, now: float, rng: Any, *, battle_runner=
     ext["dungeon_action_receipts"] = action_receipts[-128:]
     _restore_original_expedition_state(doc, ext, settlement_id)
     doc.ext = ext
-    return True, f"【原版历练归来·{'胜利' if result.get('won') else '败北'}】{action.get('place')}：\n{text}", gains, result
+    return True, f"【历练归来·{'胜利' if result.get('won') else '败北'}】{action.get('place')}：\n{text}", gains, result
 
 
 def _restore_original_expedition_state(doc: Any, ext: dict[str, Any], settlement_id: str) -> None:
@@ -1728,7 +1728,7 @@ def original_entry_quote(
         if xiangu_level > max_xiangu:
             return {"ok": False, "reason": f"「{place_name}」仅开放给仙古第 {max_xiangu} 境及以下修士。"}
     if kind == "禁地" and str(row.get("Grade") or "") == "黑暗禁区":
-        return {"ok": False, "reason": "原版黑暗禁区属于当前大事件路线，不通过普通副本入口开放。"}
+        return {"ok": False, "reason": "黑暗禁区需通过当前位面大事件路线参与，不能从普通秘境入口进入。"}
     expected_plane = str(rule.get("plane") or "")
     if expected_plane and plane and expected_plane != plane:
         return {"ok": False, "reason": f"请先穿梭到「{expected_plane}」再进入「{place_name}」。",

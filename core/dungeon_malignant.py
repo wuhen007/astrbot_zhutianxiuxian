@@ -245,7 +245,7 @@ def apply_dungeon_malignant(doc: Any, place: str, now: float, rng: Any,
                                ("mijing", "秘境"), ("xiangu", "仙古"))
             for before, after in (before_after[key],)) + "。")
         if source_wounds != math.floor(stored_wounds):
-            notes.append(f"旧版整数字段判定为道伤 {source_wounds}；移植保留小数道伤 {stored_wounds:g}。")
+            notes.append(f"道伤记录：基础 {source_wounds}，当前累计 {stored_wounds:g}。")
         for route in ("mijing", "xiangu"):
             before, after = before_after[route]
             if before > after and _revoke_breakking(doc, route, now):
@@ -254,7 +254,7 @@ def apply_dungeon_malignant(doc: Any, place: str, now: float, rng: Any,
         if delta:
             notes.append("纳戒折损：" + _damage_text(delta) + "。")
         else:
-            notes.append("纳戒空间震荡，但未损失符合原版分类的物品。")
+            notes.append("纳戒空间震荡，但没有物品损失。")
 
     elif location == "北斗星紫山":
         ext["hp"] = max(0.0, float(ext.get(

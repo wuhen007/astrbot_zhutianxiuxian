@@ -264,7 +264,7 @@ def create_boss(w: dict[str, Any], uid: str, name: str, avg_atk: int,
                 rng: random.Random) -> tuple[bool, str]:
     """管理员 #开启若陀龙王：新建一支团本（原版每次调用都追加，不是单纯开关）。"""
     if int(avg_atk) <= 0:
-        return False, "全服尚无境界达标者，无法为若陀龙王定标（原版此处仍误报成功）。"
+        return False, "全服尚无境界达标者，暂时无法开启若陀龙王团本。"
     bid = int(w.get("next_id") or 1)
     w["next_id"] = bid + 1
     hp = boss_hp(avg_atk, sample_count)
@@ -376,7 +376,7 @@ def leave_boss(w: dict[str, Any], doc: Any, ts: float) -> str:
     s = player_state_of(doc)
     used = [str(x) for x in (s.get("exit_ids") or [])]
     if str(bid) in used:
-        return f"磨损缠身，{bid} 号团本已用掉唯一一次脱身机会（原版此处永久锁死，需管理员 #关闭若陀龙王 重置）。"
+        return f"你已用掉 {bid} 号团本的离队机会；该团本结束后可再加入新的团本。"
     members = [str(x) for x in (team.get("members") or [])]
     members = [x for x in members if x != str(doc.uid)]
     team["members"] = members
@@ -410,7 +410,7 @@ def fight(w: dict[str, Any], doc: Any, stats: Any, cur_hp: int, hp_max: int,
         return f"{bid} 号龙王已被斩，发 #若陀龙王奖励 竞价分配掉落。", []
     left = cd_left(doc, ts)
     if left > 0:
-        return f"元素风暴未散，需调息 {int(left)} 秒（原版 5 分钟进程内存 CD）。", []
+        return f"元素风暴未散，需调息 {int(left)} 秒后再战。", []
     hp_cap = max(1, int(hp_max))
     if int(cur_hp) <= hp_cap * HP_GATE_RATIO:
         return "体力不支：当前气血不足上限一成，先疗伤再来。", []
@@ -590,7 +590,7 @@ def assign(w: dict[str, Any], doc: Any, arg: Any, balances: Mapping[str, int],
         have = int(getattr(doc, "stones", 0) or 0)
     if have < price:
         return (f"中标者 {lot.get('bidder_name') or _name_of(team, buyer)} 灵石不足"
-                f"（需 {_format_game_number(price)}，现有 {_format_game_number(have)}），本移植补的验资拦截（原版直接扣成负数）。"), []
+                f"（需 {_format_game_number(price)}，现有 {_format_game_number(have)}），请补足灵石后再分配。"), []
     share = price // max(1, len(members))
     ops: list[tuple] = [
         ("stones", buyer, -price),
@@ -690,7 +690,6 @@ def system_text(w: Mapping) -> str:
     lines = [
         "---- 若陀龙王 · 全服状态 ----",
         f"系统：{'开启' if w.get('enabled') else '关闭'}｜团本 {len(bosses)} 支（存活 {alive}）｜下一编号 {w.get('next_id')}",
-        "存储：calamity_state['dragon'] 单例 + ext['dragon']（原版为文件 + Redis + 进程内存）",
     ]
     logs = list(w.get("system_log") or [])[-8:]
     lines += (["管理员留痕："] + [f"· {x}" for x in logs]) if logs else ["管理员留痕：暂无"]
@@ -699,32 +698,31 @@ def system_text(w: Mapping) -> str:
 
 def rules_text() -> str:
     return "\n".join([
-        "【若陀龙王 · 团本竞价规则（对齐原版 TeamBoss.js 11 条 rule）】",
-        "1. 两套团本互不相通：本系统是「各自单挑幻影 + 共享血条 + 掉落竞价」；",
-        "   #组队迎战帝尊 / #发起讨伐 属于 W8-D4 的另一套（多人回合），状态不共享。",
+        "【若陀龙王 · 团本竞价规则】",
+        "1. 本团本采用个人挑战共享血条、击杀后竞价分配掉落的方式；",
+        "   迎战帝尊和普通讨伐队伍是其他独立玩法，队伍与战斗进度不共享。",
         f"2. 建团由管理员 #开启若陀龙王 完成，每次新建一支、开团即抽定 {LOOT_COUNT} 件掉落",
-        "   （池子为 GroupBoss.json 的 36 条，不是团本奖励列表.json）。",
+        "   （开团后可在团本面板查看本次掉落）。",
         f"3. 血条 = 平均攻击(境界≥{HP_STAT_GATE}) × 10 × max(达标人数,5) × 5；",
-        "   幻影镜像玩家三维各 ×0.8~1.4，走 1v1，不读怪物表。",
-        "4. 出手折算：胜 = 血条上限×25% + Harm(攻击×85%,幻影防御)×6；",
-        "   负 = 上限×5% + Harm×4。5% 概率胜利时龙王回血上限 50%；",
+        "   幻影会按玩家属性生成；每次由玩家单独挑战。",
+        "4. 出手折算：胜利时会对龙王共享血条造成大量伤害；",
+        "   失败时也会削减部分共享血条。5% 概率胜利时龙王回血上限 50%；",
         "   另 5% 概率败北触发小梦（额外 15% 伤害 + 气血回满）。",
         f"5. 门槛：境界 {REALM_GATE} / 轮回 / 权柄 {AUTH21_GATE} 档三选一；当前气血需高于上限一成；",
-        f"   队伍上限 {MAX_MEMBERS} 人；每次出手 {int(BATTLE_CD)} 秒 CD（原版只在击杀时写、且重启即丢，本移植改为每次写并持久化）。",
+        f"   队伍上限 {MAX_MEMBERS} 人；每次出手 {int(BATTLE_CD)} 秒 CD（冷却在每次出手后记录，重启后仍会保留）。",
         "6. 击杀后开放竞拍：加价不少于 30%，价格填 1 / 0 / 非法 / 缺价一律自动取最低合规价；",
-        "   #若陀龙王分配编号 由团长执行，中标者付款拿货，全队平分 floor(成交价 / 当前人数)；",
+        "   #若陀龙王分配编号 由团长执行，中标者付款拿货，全队平分 按队伍人数平均分配成交灵石；",
         f"   终结者独得「{TERMINATOR_ITEM}」×{TERMINATOR_QTY}。",
         "7. 龙王榜取前 20 名按累计伤害降序，附自己占比；5 件分完团本归档但保留榜单可回看。",
-        "8. 纠偏：帮助 yaml 的 #退出若陀龙王团本$ 多了个 $；#加入讨伐若陀龙王(1,2,3) 只取首个数字；",
-        "   (编号)*(价格) 的 * 是字面分隔符；6 条药园残留 rule 被注释且无实现，不搬；",
-        "   原版退团锁 GardenBossExit 只 set 不 del（永久锁死），本移植改为每团一次机会且关闭时重置；",
-        "   跨服三指令不做；面板「奖励:皮肤」在掉落池中并不存在。",
+        "8. 加入团本请发送「#加入讨伐若陀龙王 编号」，出价请发送「编号*价格」。",
+        "",
+        "退团机会每支团本限用一次；团本结束后可加入新的团本。",
     ])
 
 
 def help_text() -> str:
     return "\n".join([
-        "【若陀龙王 · 竞价团指令一览（原版 11 条 + 帮助/规则/系统 3 条补位）】",
+        "【若陀龙王 · 竞价团指令一览】",
         "#若陀龙王帮助 / #若陀龙王规则　本表 / 完整口径",
         "#若陀龙王团本　列出全部进行中的团本与成员",
         "#加入讨伐若陀龙王编号　入团（5 人上限，无数字默认 1 号）",

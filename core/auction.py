@@ -138,7 +138,9 @@ def _settle(w: dict[str, Any], kind: str, lot: Mapping[str, Any],
         return f"【{label}】{name} 无人出价，流拍{tail}。", ops
     if bidder == "-1":                           # 原版 NPC 得标不扣款不发货
         ops = _refund(lot) if kind == "player" else []
-        return f"【{label}】神秘 NPC 得标（{_format_game_number(price)} {cur}），原版不扣款不发货，拍品作废。", ops
+        return (f"【{label}】神秘 NPC 得标（{_format_game_number(price)} {cur}），"
+                "不扣玩家余额，也不向玩家交付拍品。"
+                f"{'寄售物品已退回卖家。' if ops else '本场官方拍品不发货。'}", ops)
 
     have = (balances.get(bidder) or (0, 0))[1 if kind == "inner" else 0]
     if have < price:                             # defaulted
@@ -320,7 +322,7 @@ def list_item(w: dict[str, Any], doc: Any, inv: Mapping[str, int],
         price = int(parts[1])
         amount = int(parts[2]) if len(parts) > 2 else 1
     except (ValueError, IndexError):
-        return False, "起拍价与数量必须是正整数（原版 convert2integer 只收 1~13 位）。", {}
+        return False, "起拍价与数量必须是正整数，起拍价最多 13 位。", {}
     if price <= 0 or price > 9_999_999_999_999 or amount <= 0:
         return False, "起拍价需在 1~13 位正整数，数量需大于 0。", {}
     if isinstance(w.get("player"), dict):
@@ -328,7 +330,7 @@ def list_item(w: dict[str, Any], doc: Any, inv: Mapping[str, int],
     last = float(w["last_list"].get(str(doc.uid)) or 0)
     if now - last < LIST_CD_SECONDS:
         left = (LIST_CD_SECONDS - (now - last)) / 3600
-        return False, f"【拍卖·上架冷却】上架冷却中，还需 {left:.1f} 小时（原版 24h CD）。", {}
+        return False, f"【拍卖·上架冷却】上架冷却中，还需 {left:.1f} 小时（上架冷却 24 小时）。", {}
     if int(inv.get(name, 0) or 0) < amount:
         return False, f"纳戒里没有足够的「{name}」（需 {amount} 件）。", {}
     if is_restricted(doc, name):
@@ -416,9 +418,9 @@ def switch(w: dict[str, Any], action: str, inner: bool, gid: str,
         groups.add(gid)
         w[gkey] = sorted(groups)
         if inner:
-            detail = "内场拍品将在每日原版时间窗开拍，NPC 每分钟参与竞价。"
+            detail = "内场拍品将在每日 21:10–23:10（北京时间）开拍，NPC 每分钟可能参与竞价。"
         else:
-            detail = ("官方外场拍品将在每日原版时间窗开拍。\n"
+            detail = ("官方外场拍品将在每日 20:10–21:10（北京时间）开拍。\n"
                       "内场不会随外场自动开启；如需开放内场，请另发 #开启星阁内场体系。")
         return True, f"【{label}】已在本群开启。\n{detail}", {}
     if action == "cancel":
@@ -463,24 +465,23 @@ def panel(w: dict[str, Any], kind: str, now: float,
 
 def rules_text() -> str:
     return "\n".join([
-        "【星阁 · 规则】对齐原版 apps/Auction/Auction.js + Auction2.js（16 条 rule）",
+        "【星阁 · 竞价规则】",
         "1. 三场独立：玩家外场（灵石，全服仅 1 场）、星阁官方外场（灵石）、星阁内场（源石）。",
         f"2. 加价 ≥10%（ceil 当前价×{MIN_RAISE}）；留空金额即自动按最低加价出价。",
         f"3. 每场 {int(INTERVAL_SECONDS / 60)} 分钟无人加价即结算，每次出价重置倒计时。",
         f"4. 上架 24h CD、全服仅 1 场玩家外场；私密/唯一产物（神兵卡/至宝/岁云残念）禁售。",
         "5. 成交为「最高价全额得标」，**无手续费**；玩家场卖家收全款，官方场货币由系统回收。",
-        "6. 流拍退物给卖家；竞得者余额不足按违约取消；NPC 得标不扣款不发货（原版行为）。",
+        "6. 流拍时玩家寄售物品退回卖家；竞得者余额不足时交易取消。神秘 NPC 得标不扣玩家余额，也不向玩家交付拍品；玩家寄售物品退回卖家。",
         f"7. 内场验资 {_format_game_number(VERIFY_MIN)} 源石，通过扣 {_format_game_number(VERIFY_COST)} 买断**永久**身份。",
         f"8. 内场 NPC 每分钟有 {int(NPC_CHANCE * 100)}% 概率加价；天骄按个人仇恨档介入外场/内场出价。",
-        "9. 官方外场每日20:10-21:10、内场21:10-23:10（上海时区）开拍；开场错开整点时代/裂界刷新。",
-        "10. 玩家内场（原版 xiuxian:auction2）是死链，未移植；#内场竞价 等同 #星阁内场出价。",
-        "11. 数值不折算：本移植源石坊为百万级量级，与原版内场一致。",
+        "9. 官方外场每日 20:10–21:10、内场 21:10–23:10（北京时间）开拍；两个时段相邻，且与时代推进和裂界刷新错开。",
+        "10. 内场出价可发送 #星阁内场出价 金额；#内场竞价 是同一操作的别名。",
     ])
 
 
 def help_text() -> str:
     return "\n".join([
-        "【星阁 · 竞价拍卖】指令一览（本移植统一用带空格写法）",
+        "【星阁 · 竞价拍卖】指令一览",
         "— 玩家外场 —",
         "#拍卖 物品名*起拍价*数量　寄售（24h CD，全服 1 场）",
         "#查看当前拍卖　看本场 + 惰性结算上一场",
@@ -496,5 +497,5 @@ def help_text() -> str:
         "#开启星阁内场体系 / #取消星阁内场体系 / #关闭星阁内场体系　管理员开关",
         "— 其它 —",
         "#星阁帮助　本页　#星阁规则　完整数值口径",
-        "详见 #星阁规则：无手续费、无撤拍指令、原版靠 cron 结算。",
+        "详情见 #星阁规则。每场连续 2 分钟无人加价后自动结算，玩家寄售不能中途撤拍。",
     ])

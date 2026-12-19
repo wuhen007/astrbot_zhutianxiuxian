@@ -2480,9 +2480,9 @@ def _legacy_title_record(name: str) -> dict:
     known = TITLE_MAP.get(name)
     if known:
         return {**known, "id": "legacy:taizun" if name == "无尽劫境天尊" else f"legacy:{name}",
-                "source": "原版档案称号", "legacy": True}
+                "source": "历史档案称号", "legacy": True}
     return {"id": f"legacy:{name}", "name": name, "atk": 0.0, "hp": 0.0, "def": 0.0,
-            "marks": 0.0, "desc": "原版档案已授予的纪念称号。", "source": "原版档案称号",
+            "marks": 0.0, "desc": "历史档案已授予的纪念称号。", "source": "历史档案称号",
             "legacy": True}
 
 
@@ -2547,7 +2547,7 @@ def titles_text(st: Mapping) -> str:
         lines.append(f"    {t['desc']}（攻防血 +{t['atk']:.0%}｜道痕 +{t['marks']:.0%}）")
     legacy_owned = st.get("legacy_endless_title") in set(st.get("legacy_titles") or [])
     if legacy_owned:
-        lines.append(f"🏆 {st['legacy_endless_title']}（原版档案已授予；单人版不重建组队全服排行来源）")
+        lines.append(f"🏆 {st['legacy_endless_title']}（历史档案称号）")
     lines.append("佩戴：#佩戴称号 名称")
     return "\n".join(lines)
 

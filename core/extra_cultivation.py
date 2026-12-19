@@ -305,7 +305,7 @@ def advance_track(doc: Any, track: str, amount: int = 1) -> int:
     current = level_of(doc, track)
     target = min(MAX_TRACK_LEVEL, current + amount)
     if target == current:
-        raise ValueError(f"{TRACK_NAMES[track]}已达移植数据等级上限 {MAX_TRACK_LEVEL}")
+        raise ValueError(f"{TRACK_NAMES[track]}已达该路线等级上限 {MAX_TRACK_LEVEL}")
     ok, reason = select_track(doc, track)
     if not ok:
         raise ValueError(reason)

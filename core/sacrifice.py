@@ -785,7 +785,7 @@ def planes_text(w: dict) -> str:
 def yongji_text(w: dict) -> str:
     rows = w["yongji"]
     if not rows:
-        return "【永寂名单】空。本移植只登记、不删档；#恢复诸天位面 时归位。"
+        return "【永寂名单】当前为空。位面修复后会重新开放进入。"
     lines = [f"【永寂名单】{len(rows)} 人"]
     for uid, row in list(rows.items())[:20]:
         lines.append(f"· {row.get('name') or uid}（{uid}）　{row.get('plane')}")
@@ -811,21 +811,21 @@ def rules_text() -> str:
     return "\n".join([
         "【诡异大祭 · 规则】",
         f"1. 世界年周期：小祭每 {_format_game_number(SMALL_INTERVAL)} 年、大祭滞后 {_format_game_number(BIG_DELAY)} 年，"
-        f"每场持续 {_format_game_number(ACTIVE_YEARS)} 世界年；本移植纪年按原版 ÷10。",
+        f"每场祭礼持续 {_format_game_number(ACTIVE_YEARS)} 世界年。",
         "2. 小祭：权柄 18/21 起独战 5 位仙帝，敌方攻、防、生命为玩家基值 ×3。",
         "3. 大祭：权柄 17/21 起迎战 10 名敌军；准仙帝战道祖军（×2），仙帝战仙帝军（×3），"
-        "祭道战十大始祖（×5）。17 为本移植沿用相邻仙帝门槛，为原版权柄 20 准仙帝留出一档。",
+        "祭道战由十位始祖参战（每位 ×5）。",
         "4. 首轮大祭按对阵带援军：祭道对始祖由荒天帝、叶天帝以 ×2 属性助战；仙帝对仙帝由狠人、"
         "无始残尸、柳神与叶倾仙虚影以 ×1.5 属性助战。其它轮次没有这批 NPC 援军。",
-        f"5. 尸骸仙帝的原版技能与反制由时间长河战斗规则处理；敌军固定速度 {ENEMY_SPEED}。"
+        f"5. 尸骸仙帝的特殊技能与反制按时间长河战斗规则处理；敌军速度为 {ENEMY_SPEED}。"
         "击杀数、守界结果和贡献伤害来自实际团队战；准仙帝击杀不计仙帝道行。",
         f"6. 击溃敌军且挑战者存活才算守界成功；本轮至少一名守界者成功，诸天免于大祭摧毁。"
         f"全灭始祖后，权柄 {GATE_FINALE}/21 可永久覆灭高原，否则回溯、始祖复归且战绩不落定。",
-        f"7. 战败会按原版随机摧毁 {REWIND_LINE_COUNT}—{REWIND_LINE_COUNT + REWIND_LINE_EXTRA_COUNT - 1} 条时间线，"
+        f"7. 战败会随机摧毁 {REWIND_LINE_COUNT}—{REWIND_LINE_COUNT + REWIND_LINE_EXTRA_COUNT - 1} 条时间线，"
         f"并进入 {DEATHLOCK_SEC // 3600} 小时交互封锁；永恒仙图可按其 {ETERNAL_REWRITE_SECONDS // 86400} 天冷却改命。"
         f"祭道强者遭始祖永祭会进入 {BUBBLE_SECONDS // 60} 分钟空间泡影，之后可挣脱晋入祭道之上。",
         "8. 玩家档与备份文件始终保留；时间线创伤只记入本角色的现有安全状态。",
-        "9. 祭礼时间到期或管理员结算时，若大祭首轮或无人成功守界，按原版结局处理；"
+        "9. 祭礼到期或由管理员结算时，若大祭首轮无人守界成功，将进入覆灭结局；"
         "首轮小祭由荒天帝映照复生低境界角色。",
         "10. 大祭 Boss 活动启动 10 秒后触发首轮位面毁灭，此后每 2,000 世界年最多随机封闭 2 个目标；每场黑暗动乱仅可通过 #救场黑暗动乱 护持 1 个未毁位面。",
     ])

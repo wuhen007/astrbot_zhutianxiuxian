@@ -311,7 +311,7 @@ def start(doc: Any, job: str, seed: int | None = None) -> tuple[bool, str]:
     job = (job or "").strip()
     profession = next((p for p in PROFESSIONS if job in (p["name"], p["id"])), None)
     if job and profession is None:
-        return False, "用法：#开启无尽轮回（原版每次随机职业）"
+        return False, "用法：#开启无尽轮回（每次开启都会随机生成职业）。"
     initial = state_of(doc)
     base.save(doc, initial)
     ok, text = base.start(doc, "老兵")

@@ -404,7 +404,7 @@ def create(doc: PlayerDoc, typ: str, name: str, now: float | None = None,
     if not ok:
         return False, why, {}
     if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
-        return False, "开创大道需凝神静修——当前正有行动在身（原版为 30 分钟修仙状态）。"
+        return False, "开创大道需凝神静修 30 分钟；当前正在其他行动中，请结束后再试。"
     if _pay_potential(doc, 200):
         return False, "开创需仙道潜力 200 点。"
     err = _pay_exp_xq(doc, CREATE_COST)

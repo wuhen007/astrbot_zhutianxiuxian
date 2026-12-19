@@ -446,7 +446,7 @@ def buy_and_cut(
         if now - last_ts < cd_hours * 3600:
             left = cd_hours * 3600 - (now - last_ts)
             return (False, f"{garden}刚切过一块，需 {int(left // 3600)} 时 "
-                           f"{int(left % 3600 // 60)} 分后才能再购（原版 20 小时冷却）。", y, {})
+                           f"{int(left % 3600 // 60)} 分后才能再购（冷却 20 小时）。", y, {})
     used = int(d["count"].get(garden, 0))
     if used >= cfg["dailyLimit"]:
         return False, f"{garden}今日已切 {used} 块（限额 {cfg['dailyLimit']} 块，明日再来）。", y, {}

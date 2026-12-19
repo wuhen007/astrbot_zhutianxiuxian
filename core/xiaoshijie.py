@@ -69,9 +69,9 @@ WORKSHOP_MAX = 6
 WORKSHOP_OUTPUT_MULTIPLIERS = (1.0, 1.2, 1.4, 1.7, 2.0, 2.5)
 WORKSHOPS: dict[str, dict[str, Any]] = {
     "灵田": {"desc": "成熟作物收获 +8%/级", "base_cost": 3_000_000},
-    "丹房": {"desc": "炼丹加成（预留，未接线）", "base_cost": 5_000_000},
-    "器阁": {"desc": "锻造加成（预留，未接线）", "base_cost": 5_000_000},
-    "符台": {"desc": "制符加成（预留，未接线）", "base_cost": 4_000_000},
+    "丹房": {"desc": "用于安排仙宠协助炼丹，目前不提供产量加成。", "base_cost": 5_000_000},
+    "器阁": {"desc": "用于安排仙宠协助锻造，目前不提供产量加成。", "base_cost": 5_000_000},
+    "符台": {"desc": "用于安排仙宠协助制符，目前不提供产量加成。", "base_cost": 4_000_000},
     "矿脉": {"desc": "灵矿产出 +10%/级", "base_cost": 4_000_000},
 }
 WORKSHOP_NAME = "世界石"
@@ -484,7 +484,7 @@ def plant(world: Mapping[str, Any], seed: str) -> tuple[bool, str, dict[str, Any
     lv = int(w.get("level", 1))
     cap = _world_fields_capacity(w)
     if cap is None:
-        return False, "大道界没有可继承的原版药田容量规则，暂不能新增栽种；现有药田仍可收获。", dict(world)
+        return False, "大道界暂不支持新增栽种；已有作物仍可收获。", dict(world)
     fields = advance_crops(w, time.time())
     if len(fields) >= cap:
         return False, f"药田已满（{len(fields)}/{cap}），演化小世界可扩田。", dict(world)
@@ -564,9 +564,9 @@ def view(world: Mapping[str, Any], exp: int, shanhe_bonus: bool = False,
         f"分身挂机：{'开启' if w.get('avatar') else '未开启（#将分身化入小世界，需 100 万修为，当前 ' + str(exp) + '）'}",
     ]
     if field_capacity is None:
-        lines.append("大道界没有可继承的原版药田容量规则，暂不支持新增栽种。")
+        lines.append("大道界暂不支持新增栽种；已有作物仍可收获。")
     if cfg is None and field_capacity is None:
-        lines.append("大道界没有可继承的原版药田容量规则，暂不支持新增栽种。")
+        lines.append("大道界暂不支持新增栽种；已有作物仍可收获。")
     if w["env"]:
         lines.append("特殊环境：" + "、".join(w["env"]))
     if w["temple"].get("built"):

@@ -356,6 +356,7 @@ def text(doc: PlayerDoc) -> str:
         lines.append(f"· 附加 {i}【{e.get('name')}】{'⚠负面' if e.get('isNegative') else ''}")
     lines.append(f"改命：#改命（{_format_game_number(REROLL_COST)} 灵石）｜拓碑：#命宫拓碑（{SLOT_ITEM}×1）"
                  f"｜抽词条：#抽取命格词条（{EXTRACT_ITEM}×1）")
+    lines.append("空的附加槽先用 #抽取命格词条 填入；已存在的槽位可用「#消耗轮回命签*槽位*次数」批量重抽。")
     return "\n".join(lines)
 
 
@@ -377,7 +378,7 @@ def _fmt_effects(m: Mapping) -> str:
 
 def batch_reroll(doc: PlayerDoc, content: Any, rng: random.Random,
                  requested: int, count: int) -> tuple[bool, str]:
-    """#消耗轮回命签*序号*次数：批量重抽只统计分布、不改动命格；
+    """逐次生成独立候选；玩家按编号择一保留或放弃本批结果。
     结果暂存 ext["mingge_pending"]，待 #选择轮回命签 / #保留轮回命签 抉择。
     消耗道具由 handler 扣。"""
     if isinstance(doc.ext.get("mingge_pending"), dict):
@@ -386,8 +387,14 @@ def batch_reroll(doc: PlayerDoc, content: Any, rng: random.Random,
     fates = _fates_of(doc)
     if not fates:
         return False, "你尚无命格（开仙途后自动判定）。"
-    if not 1 <= requested <= len(fates):
-        return False, f"命格词条序号应为 1 至 {len(fates)}。"
+    slot_count = slots_of(doc)
+    if not 1 <= requested <= slot_count:
+        return False, f"命格槽序号应为 1 至 {slot_count}。"
+    if requested > len(fates):
+        return False, (
+            f"第{requested}命格槽目前为空。请先发送「#抽取命格词条」填入空槽；"
+            "附加命格建立后，才能使用轮回命签批量重抽。"
+        )
     pool_table = _table(content)
     if not pool_table:
         return False, "命格天机暂不可测（词条表缺失）。"
@@ -399,45 +406,41 @@ def batch_reroll(doc: PlayerDoc, content: Any, rng: random.Random,
             and str(e.get("id") or e.get("name")) not in occupied]
     if not pool:
         return False, "命格表中没有可替换的未占用词条。"
-    # 批量重抽只统计每种命格出现次数，抽样范围必须使用上面的未占用池。
-    tally: dict[str, dict] = {}
+    # 逐次保留抽签结果和顺序；同名结果也占用独立编号。
+    candidates: list[dict] = []
     for _ in range(count):
         got = _roll_pool(pool, rng)
         if not got:
             return False, "命格天机暂不可测（没有可抽取的词条）。"
-        key = str(got.get("id") or got.get("name"))
-        entry = tally.setdefault(key, {"mingge": got, "count": 0})
-        entry["count"] += 1
-    candidates = sorted(tally.values(),
-                        key=lambda c: (-int(c["mingge"].get("rarity", 1) or 1),
-                                       -c["count"]))
+        candidates.append({
+            "name": got.get("name"),
+            "id": got.get("id"),
+            "count": 1,
+            "isNegative": bool(got.get("isNegative")),
+            "rarity": int(got.get("rarity", 1) or 1),
+            "fate": dict(got),
+        })
     doc.ext["mingge_pending"] = {
         "seq": requested, "count": count,
-        "candidates": [{"name": c["mingge"].get("name"),
-                        "id": c["mingge"].get("id"),
-                        "count": c["count"],
-                        "isNegative": bool(c["mingge"].get("isNegative")),
-                        "rarity": int(c["mingge"].get("rarity", 1) or 1),
-                        "fate": dict(c["mingge"])}
-                       for c in candidates],
+        "candidates": candidates,
         "old_name": str(fates[requested - 1].get("name") or "无名命格"),
         "old_id": fates[requested - 1].get("id"),
     }
     list_text = "\n".join(
-        f"{i}. {c['mingge'].get('name')}"
-        f"（{'稀有度' + str(c['mingge'].get('rarity', 1))}"
-        f"{'·厄' if c['mingge'].get('isNegative') else ''}）×{c['count']}"
-        + (f"\n    {_fmt_effects(c['mingge'])}" if c["mingge"].get("effects") else "")
-        for i, c in enumerate(candidates, 1))
+        f"{i}. {c['fate'].get('name')}"
+        f"（稀有度{c['fate'].get('rarity', 1)}"
+        f"{'·厄' if c['fate'].get('isNegative') else ''}）"
+        + (f"｜{_fmt_effects(c['fate'])}" if c["fate"].get("effects") else "")
+        for i, c in enumerate(candidates, 1)
+    )
     return True, ("\n".join([
         "【轮回命签·批量重抽】",
         f"对第{requested}命格【{fates[requested - 1].get('name')}】重抽了 {count} 次"
         f"（消耗轮回命签 {count} 枚）。", "",
-        "本次抽中命格分布：",
+        "本次每次抽取的候选（相同命格也分别编号）：",
         list_text, "",
-        "请抉择（命签已消耗，二选一）：",
-        "· #选择轮回命签*序号 保留重抽结果中你想要的那条",
-        "· #保留轮回命签 保留现有命格不变"]))
+        "请发送「#选择轮回命签*序号」保留对应候选，或发送「#保留轮回命签」放弃全部候选。",
+        "命签已消耗；候选较多时可直接输入任意编号。"]))
 
 
 def choose_batch(doc: PlayerDoc, content: Any, pick: int, era_index: int | None = None) -> tuple[bool, str]:

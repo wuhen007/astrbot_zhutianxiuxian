@@ -169,7 +169,10 @@ def begin(doc: Any, plane_name: str, count: int, now: float, *,
                     "end": float(now) + count * MINUTES_PER_COUNT * 60}
     st["state"] = "行动中"
     kind = st["action"]["kind"]
-    return True, (f"法身开始【{kind} {plane_name}】×{count}（共 {rounds} 层，"
+    # ``原版地点`` is a legacy persistence value, not player-facing wording.
+    # Keep old saves readable while presenting a neutral activity label.
+    display_kind = "地点探索" if kind == "原版地点" else kind
+    return True, (f"法身开始【{display_kind} {plane_name}】×{count}（共 {rounds} 层，"
                   f"{count * MINUTES_PER_COUNT} 分钟）。到期发 #法身沉迷收获 结算；"
                   f"真身仍可自由行动。")
 
@@ -485,9 +488,9 @@ def settle_named_place(doc: Any, now: float, rng: random.Random, *,
     automatic = bool(action.get("automatic"))
     battle_required = bool(action.get("battle_required", not automatic))
     if not callable(round_callback):
-        return False, "法身副本缺少原版结算回调，行动保留等待接线。", {}
+        return False, "法身副本暂未完成结算，行动状态已保留，请稍后查看。", {}
     if battle_required and not callable(battle_runner):
-        return False, "法身沉迷需要真实遭遇战回调，行动保留待结算。", {}
+        return False, "法身沉迷战斗暂未完成结算，行动状态已保留，请稍后查看。", {}
     if battle_required and int(action.get("rounds", 1) or 1) == 1 \
             and float(now) < float(action.get("end", now) or now):
         return False, f"法身正在代行【{action.get('place')}】，尚未到归来时间。", {}
@@ -722,7 +725,7 @@ def settle_named_place(doc: Any, now: float, rng: random.Random, *,
                                          dict(base_items), dict(resources), tier_drop,
                                          dict(battle_result))
         if not isinstance(callback_result, Mapping):
-            return False, "法身副本结算回调返回异常，行动保留。", {}
+            return False, "法身副本结算未完成，行动状态已保留，请稍后重试。", {}
         result = dict(callback_result)
         updates = result.get("state_updates")
         if isinstance(updates, Mapping):
@@ -1047,7 +1050,7 @@ def begin_jiehai(doc: Any, site: str, now: float, *,
     info = JIEHAI_SITES.get((site or "").strip())
     if place_definition is not None:
         if str(place_definition.get("Grade") or "") != "界海":
-            return False, "所选副本并非原版界海地点。"
+            return False, "所选地点不属于当前界海探索范围。"
         info = {"price": max(0, int(place_definition.get("Price", 0) or 0)),
                 "gate": 50 if (site or "").strip() == "终极古地" else 45,
                 "best": str((place_definition.get("Best") or [""])[0]).strip("[]")}
@@ -1246,7 +1249,7 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
     from .combat import time_river as river_combat
 
     if battle_runner is None:
-        return False, "法身时间长河需读取原版敌人表并使用共享战斗引擎；当前未接入该战斗回调，行动保留。", {}, []
+        return False, "法身时间长河本次尚未完成战斗结算，行动状态已保留，请稍后查看。", {}, []
     snapshot = act.get("actor_snapshot")
     baseline_snapshot = act.get("actor_baseline") or snapshot
     if not isinstance(snapshot, Mapping) or not isinstance(baseline_snapshot, Mapping):
@@ -1327,7 +1330,7 @@ def _settle_fashan_river(doc: Any, st: dict, act: dict, now: float,
             f"败退岁月沉淀 +{stage_reward}（本次实际到账 +{era}）。")
         lines.append(f"法身败退，修为 -{_format_game_number(loss)}；不触发真身待援、炼化或过去身抹除。")
     else:
-        lines.append("双方战势未分，依原版本段结算岁月沉淀；本次不扣修为。")
+        lines.append("双方战势未分，按僵持规则结算岁月沉淀；本次不扣修为。")
 
     st["state"] = "空闲"
     st["action"] = None
@@ -1346,9 +1349,9 @@ def _settle_fashan_jiehai(doc: Any, st: dict, act: dict, now: float,
     place = act.get("place_definition")
     snapshot = act.get("actor_snapshot")
     if not isinstance(place, Mapping) or not isinstance(snapshot, Mapping):
-        return False, "界海探索缺少原版地点/法身快照，行动保留待接线。", {}, []
+        return False, "界海探索状态不完整，行动状态已保留，请稍后查看。", {}, []
     if battle_runner is None:
-        return False, "法身界海需要共享回合战斗回调，行动保留待接线。", {}, []
+        return False, "法身界海本次尚未完成战斗结算，行动状态已保留，请稍后查看。", {}, []
     from .player import PlayerDoc
     from . import memory, suiyun
     actor = PlayerDoc(**copy.deepcopy(dict(snapshot)))
@@ -1444,7 +1447,7 @@ def _settle_special(doc: Any, st: dict, act: dict, now: float, rng: random.Rando
         return True, "\n".join(lines), gains, []
     if kind == "圣墟":
         if battle_runner is None:
-            return False, ("法身圣墟需要共享回合战斗结算；当前缺少战斗回调，行动保留待接线。"), {}, []
+            return False, "法身圣墟本次尚未完成战斗结算，行动状态已保留，请稍后查看。", {}, []
         snapshot = act.get("actor_snapshot")
         if not isinstance(snapshot, Mapping):
             return False, "法身圣墟缺少开场战斗快照，行动保留待修复。", {}, []

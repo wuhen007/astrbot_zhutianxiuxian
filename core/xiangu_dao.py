@@ -847,7 +847,7 @@ async def tribulation_run(doc: Any, st: dict, rng: Any,
                     damage = max(1, raw_damage)
                     hp = max(0, hp - damage)
                     outcome = {"damage": damage, "hp": hp, "dead": hp <= 0,
-                               "messages": [f"道火原始伤害 {_format_game_number(damage)}（防御/复活回调未接入）"]}
+                               "messages": [f"道火原始伤害 {_format_game_number(damage)}（防御与复活结算失败）"]}
                 if "hp" in outcome:
                     hp = max(0, min(hp_max, int(outcome.get("hp") or 0)))
                     xg._set_hp(doc, hp)

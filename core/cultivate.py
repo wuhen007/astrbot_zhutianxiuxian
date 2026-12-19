@@ -564,7 +564,7 @@ def physique_text(doc: PlayerDoc, table: list[dict]) -> str:
                      f"｜成功率 ≥{success_rate}%")
     else:
         lines.append("已至炼体顶点。")
-    lines.append(f"突破：#炼体突破（原版语义：血气支付，失败气血逆冲）")
+    lines.append("突破：#炼体突破（消耗血气；失败时可能遭受气血逆冲）")
     return "\n".join(lines)
 
 

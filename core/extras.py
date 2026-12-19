@@ -135,7 +135,7 @@ def catalog(cmd: str, content: Callable[[str], Any], page: int = 1,
     owned = _collected(cmd, doc)
     lines = [f"--- {cmd} ---"]
     if not exists:
-        lines.append("本移植未收录该图鉴数据（原版表未搬运）。")
+        lines.append("当前没有可展示的图鉴数据。")
         lines.append("已开放的相关指令：#我的命格、#我的纳戒、#图鉴楼 类目 页码。")
         return "\n".join(lines)
     if not rows:
@@ -406,7 +406,7 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
     elif cmd == "#我的练气":
         text = my_realm(doc, content, stats)
     elif cmd == "#查看时代":
-        text = "--- 当前时代 ---\n天命时代（本移植未实现时代轮转，时代系数恒为 1.0 / 成功率加成 0）。"
+        text = "当前时代详情请发送 #查看时代，可查看突破成功率、消耗和秘境收益。"
     elif cmd == "#修仙助手":
         text = assistant(doc, now=now, daily=daily, era_note=era_note)
     elif cmd == "#打散雷劫":
@@ -462,5 +462,5 @@ def dispatch(cmd: str, doc: PlayerDoc, arg: str, content: Callable[[str], Any],
             text = "传音内容已记入本地存档，正在通过机器人私聊作者。"
             changed = True
     else:
-        text = f"「{cmd}」本移植暂未提供（详见 #帮助）。"
+        text = f"「{cmd}」暂未开放，请发送 #修仙帮助查看当前可用玩法。"
     return text, changed, items

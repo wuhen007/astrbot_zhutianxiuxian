@@ -17,13 +17,24 @@ PER_PAGE = 12
 def _effect_brief(item: Mapping) -> str:
     """物品关键效果简述（有数值效果字段时展示）。"""
     keys = (
-        ("exp", "修为"), ("xueqi", "血气"), ("HP", "血量"), ("linggen", "灵根洗炼"),
-        ("HPp", "回血比例"), ("biguan", "闭关"), ("gailv", "仙缘"), ("lianshen", "炼神"),
+        ("exp", "修为"), ("xueqi", "血气"), ("linggen", "灵根洗炼"),
+        ("biguan", "闭关"), ("gailv", "仙缘"), ("lianshen", "炼神"),
         ("potential", "潜力"), ("heart", "心神"), ("wudao", "悟道"), ("xingyun", "幸运"),
         ("yuanshen", "元神"), ("shouyuan", "寿元"), ("heartMax", "心神上限"),
         ("insight", "功法感悟"), ("daoxin", "道心"),
     )
     parts = []
+    try:
+        hp = float(item.get("HP") or 0)
+        hp_ratio = float(item.get("HPp") or 0)
+    except (TypeError, ValueError, OverflowError):
+        hp, hp_ratio = 0.0, 0.0
+    if hp > 1 and 0 < hp_ratio <= 1:
+        parts.append(f"回血 max({int(hp)}, 最大气血×{hp_ratio:.0%})")
+    elif hp > 1:
+        parts.append(f"血量+{int(hp)}")
+    elif 0 < hp_ratio <= 1:
+        parts.append(f"回血最大气血×{hp_ratio:.0%}")
     for k, label in keys:
         v = item.get(k)
         if v in (None, 0, "", 0.0):
@@ -39,6 +50,26 @@ def _effect_brief(item: Mapping) -> str:
 
 def item_purpose(item: Mapping) -> str:
     """Use the item's own explanation/effect fields; never invent an undocumented effect."""
+    name = str(item.get("name") or "")
+    if name == "定灵珠":
+        return ("探灵道具：仅当灵根尚未显露时，使用后显露当前灵根；"
+                "灵根已显露时不能重复使用。")
+    if name == "破境丹":
+        return ("突破丹药：每次实际的练气或炼体突破尝试使成功率增加 10 个百分点，"
+                "并消耗 1 颗；一键突破按实际尝试次数消耗。")
+    if name == "还春丹":
+        try:
+            hp = max(0, int(float(item.get("HP") or 0)))
+            hp_ratio = max(0.0, float(item.get("HPp") or 0))
+        except (TypeError, ValueError, OverflowError):
+            hp, hp_ratio = 0, 0.0
+        if hp > 0 and 0 < hp_ratio <= 1:
+            return (f"每颗回复量取 {hp} 点与最大气血×{hp_ratio:.0%} 中的较大值，"
+                    "且不超过当前缺失气血。")
+    if name == "世界石":
+        return ("用于开辟、演化小世界和升级小世界工坊；也用于建造败天神殿、"
+                "孕育仙骨及已接入的合成配方。各玩法所需数量和前置不同。")
+
     description = str(item.get("desc") or item.get("description") or "").strip()
     if description:
         return description
@@ -66,6 +97,46 @@ def item_usage(
         yuanshen = float(item.get("yuanshen") or 0)
     except (TypeError, ValueError, OverflowError):
         yuanshen = 0.0
+
+    if name == "定灵珠":
+        return ("探灵：灵根尚未显露时发送 #使用 定灵珠 1。"
+                "已显露灵根不能重复使用；一次使用一颗。")
+    if name == "破境丹":
+        return ("自动生效：发送 #突破、#炼体突破 或对应的一键突破指令；"
+                "每次实际突破尝试消耗 1 颗，成功率 +10 个百分点。不要用 #使用 直接服用。")
+    if name == "还春丹":
+        return "服用：#使用 还春丹 1。回复量以该丹药效果说明为准。"
+    if name == "世界石":
+        uses = [
+            "开辟小世界：#开辟小世界 世界名（成仙后，首次开辟消耗 1 颗）",
+            "演化已有小世界：#演化小世界（按目标等级消耗材料）",
+            "升级小世界工坊：#升级小世界工坊 工坊名",
+            "建造败天神殿：#建立败天神殿（需小世界、源石×20,000、世界石×15）",
+            "孕育仙骨：#孕育仙骨（需五行涅槃法、生命本源满、仙王残魂×3）",
+        ]
+
+        def append_recipe_use(rows: Sequence[Mapping], label: str, command: str) -> None:
+            for recipe in rows:
+                if not isinstance(recipe, Mapping):
+                    continue
+                if not any(isinstance(material, Mapping)
+                           and str(material.get("name") or "") == name
+                           for material in recipe.get("materials") or []):
+                    continue
+                recipe_name = str(recipe.get("name") or "")
+                if not recipe_name:
+                    continue
+                # 时光令 uses its own evaluated recipe state; the generic synthesis
+                # command cannot see that state, so only expose its real handler.
+                if recipe_name == "时光令":
+                    uses.append("炼器配方：#参悟时光令配方 后发送 #合成时光令 1")
+                else:
+                    uses.append(f"{label}「{recipe_name}」：{command} {recipe_name} 1")
+
+        append_recipe_use(recipes, "炼丹", "#炼丹")
+        append_recipe_use(forge_recipes, "锻造", "#锻造")
+        append_recipe_use(synthesis_recipes, "合成", "#合成")
+        return "材料用途：" + "；".join(dict.fromkeys(uses))
 
     if item_class == "装备":
         return f"穿戴：#装备 {name}。"

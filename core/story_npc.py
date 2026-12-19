@@ -935,7 +935,7 @@ def hei_panel(s: dict) -> str:
     if not c or not c.get("met"):
         return ("--- 剧情人物·黑皇 ---\n"
                 "你尚未遇见黑皇。\n线索：深入秘境【太古战场】第 5 层。\n"
-                "（原版为位面副本 3% 概率，本插件改为固定层首遇）")
+                "在太古战场第 5 层有机会首次遇见。")
     favor = int(c.get("favor", 0) or 0)
     lines = [
         "--- 剧情人物·黑皇 ---",

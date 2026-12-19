@@ -207,7 +207,7 @@ def achievement_text(player: Any, catalog: Sequence[Mapping], equipment: Any = N
     if scan["new_items"]:
         lines.insert(1, "本次新解锁：" + "、".join(str(item.get("name")) for item in scan["new_items"]))
     lines.append("")
-    lines.append("原版成就表未配置领奖奖励，解锁记录会自动保存。")
+    lines.append("成就解锁记录会自动保存；当前成就没有额外领取奖励。")
     return "\n".join(lines), scan
 
 def scan_achievements(

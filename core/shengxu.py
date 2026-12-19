@@ -949,7 +949,7 @@ def dungeons_text(doc: Any) -> str:
         tiers = reward_tiers_of(d)
         tier_text = "｜".join(f"{tier}档：" + "、".join(f"{name}×{amount}" for name, amount in pool)
                               for tier, pool in tiers.items())
-        lines.append(f"  额外奖励池：{tier_text}（按原版 one/two/three 级联抽取）")
+        lines.append(f"  额外奖励池：{tier_text}（先判定高级奖励，再依次判定中级与普通奖励）")
     lines.append("「#探索圣墟 名称」一次｜「#沉迷圣墟 名称*次数」连探（上限 12 次）")
     return "\n".join(lines)
 

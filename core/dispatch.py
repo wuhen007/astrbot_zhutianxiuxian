@@ -171,6 +171,6 @@ def help_text(doc: Any, dungeon: Mapping[str, Any] | None) -> str:
     return "\n".join(("【势力弟子派遣】", f"身份：{faction}{position}",
                       f"可派遣：{WORKER_NAMES[faction]}",
                       f"大千世界：每次{MINUTES_PER_COUNT}分钟，{cost['灵石']}灵石、1张打工券、1把秘境之匙",
-                      f"最多{MAX_COUNT}次；按每次3次原版副本掉落抽取。", "",
+                      f"最多{MAX_COUNT}次；每次按副本掉落抽取3次。", "",
                       "派遣：#派遣势力弟子大千世界*次数", "状态：#势力弟子状态",
                       "领取：#领取势力弟子收获", "召回：#召回势力弟子"))

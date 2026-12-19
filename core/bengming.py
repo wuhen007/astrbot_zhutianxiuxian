@@ -461,7 +461,7 @@ def quench(doc: Any, part: str, mat: str, count: int, inv: Mapping[str, int],
                f"异象：{summary}\n"
                f"淬炼值 +{_format_game_number(gained)}（{_format_game_number(d['quench'])}/{_format_game_number(nxt)}）｜"
                f"三维提升至 {_format_game_number(int(d['atk']))}/{_format_game_number(int(d['def']))}/{_format_game_number(int(d['hp']))}\n"
-               f"（数值按原版 ÷1000 折算进实际战力）",
+               "本命强化属性已按当前战力规则生效。",
                {mat: -used})
 
 
@@ -1008,7 +1008,7 @@ def rules_text() -> str:
         "7) 形态：仅武器可 #化剑为鞘（攻 ×0.4 / 防 ×1.6）与 #化鞘为剑，可逆、无 CD。",
         "8) 终极强化：成功率 = 1 − 品质档×0.045 − 已成功次数×0.012，升华后重置计数；"
         "失败攒残响，满 4 触发天工回响。",
-        "9) 数值按原版 ÷1000 折算；五维法则折算为固定三维。全系统无 CD（与原版一致）。",
+        "9) 五维法则会折算为固定三维；全系统无冷却时间。",
     ])
 
 

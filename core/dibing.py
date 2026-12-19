@@ -141,7 +141,7 @@ def inscribe(d: Mapping, text: str, realm_index: int) -> tuple[bool, str, dict]:
     if stage < 4:
         return False, f"「{w['name']}」尚是{STAGES[stage]}，需至【圣兵】方可承载铭文。", w
     if int(realm_index) < INSCRIBE_REALM:
-        return False, f"【帝兵·境界不足】刻写铭文需第 {INSCRIBE_REALM + 1} 境以上（原版圣人王门槛）。", w
+        return False, f"【帝兵·境界不足】刻写铭文需第 {INSCRIBE_REALM + 1} 境以上。", w
     if int(w.get("inscribed_stage", -1)) >= stage:
         return False, f"本阶（{STAGES[stage]}）已刻过铭文，雷劫进阶后可再刻。", w
     marks = list(w.get("inscriptions") or [])

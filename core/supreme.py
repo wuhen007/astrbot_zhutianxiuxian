@@ -382,7 +382,7 @@ def double_pupil(doc: Any, inv: Mapping[str, Any] | None) -> tuple[bool, str, di
     from . import extra_cultivation
     tracks = extra_cultivation.levels_of(doc)
     if max(tracks["mijing"], tracks["xiangu"]) < PUPIL_REALM + 1:
-        return _no(f"重瞳开天需第 {PUPIL_REALM + 1} 境以上（原版遮天/仙古第六境）。")
+        return _no(f"重瞳开天需达到遮天或仙古第 {PUPIL_REALM + 1} 境。")
     if not _has(inv, PUPIL_COST):
         return _no("重瞳开天需【重瞳本源】×1（秘境「大荒重瞳者」遭遇产出）。")
     st["pupil"] = True
@@ -457,7 +457,7 @@ def rules_text() -> str:
         "进阶整体替换灵根（四维/效率/法球/生命本源全部重算）。",
         "2. 试炼：#斩骨涅槃 开「失骨涅槃」9 胜；#舍骨入血 开「血肉铭骨」4 胜。"
         "每次 #至尊试炼 打一场，败不损胜场、无 CD、无惩罚，进度永久保留。",
-        "3. 阶段 2 时 #斩骨 自动转 #舍骨入血；#斩骨涅槃 恒走斩骨线（原版复用规则）。",
+        "3. 阶段 2 时 #斩骨 自动转为 #舍骨入血；#斩骨涅槃 始终推进斩骨线。",
         "4. 宝术：#参悟至尊骨 →《上苍之手》；#参悟涅槃至尊骨 →《轮回宝术》；"
         "两术齐备自动合成《轮回天罚》，三者进功法栏并命中战斗技能池。",
         "5. 支线：#孕育仙骨（五行涅槃法 + 生命本源满 + 仙王残魂×3 + 世界石×1）、"

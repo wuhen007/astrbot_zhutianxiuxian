@@ -254,6 +254,7 @@ def talent_desc(t: dict) -> str:
 # 指令名以原项目（诸天万界修仙）为准，均带 # 前缀
 CMD_START = "#踏入仙途"
 CMD_STATUS = "#修仙状态"
+CMD_ARCHIVE = "#修仙存档"
 CMD_HELP = "#修仙帮助"
 CMD_UPDATE_NOTES = "#更新内容"
 CMD_SIGN = "#修仙签到"
@@ -337,7 +338,7 @@ EXTRA_ALIASES = {
     "#修仙管理", "#宗门管理", "#师徒帮助", "#小世界帮助",
     "#职业帮助", "#诸天帮助", "#活动帮助", "#无尽轮回帮助",
     "#灵根帮助", "#查看日志", "#传音给作者",
-    "#命格图鉴", "#合成图鉴", "#兑换码图鉴", "#成就图鉴",
+    "#命格图鉴", "#合成图鉴", "#成就图鉴",
     "#位面天骄图鉴", "#更新公告",
     "#修仙游玩说明", "#修仙引导", "#开始修仙", "#怎么玩修仙", "#传音状态",
     "#练气境界", "#炼体境界",
@@ -725,8 +726,8 @@ CMD_AD_INIT_NO = "#取消诸天初始化"
 CMD_AD_NOTIFY = "#同步公告群"
 CMD_AD_NOTIFY_VIEW = "#查看公告群"
 CMD_AD_DIFFICULTY = "#选择难度"
-CMD_AD_IMPORT_LEGACY = "#预检原版存档"
-CMD_AD_IMPORT_LEGACY_OK = "#确认导入原版存档"
+CMD_AD_IMPORT_LEGACY = "#预检历史存档"
+CMD_AD_IMPORT_LEGACY_OK = "#确认导入历史存档"
 # ---- W8-F2 时间线权柄（原版 WorldlineAuthority.js 8 条 rule，其中 3 条是状态别名）----
 CMD_WL = "#时间线权能"
 CMD_WL_ALIAS = "#古史状态"
@@ -4269,6 +4270,26 @@ class ZhutianPlugin(Star):
                 return
         yield event.plain_result(text)
 
+    @filter.command(CMD_ARCHIVE, "查看当前使用的角色存档")
+    async def handle_archive(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc = await self._find_player(event)
+        if not doc:
+            yield event.plain_result(
+                f"当前账号还没有角色存档，请先发送「{CMD_START}」踏入仙途。"
+            )
+            return
+        current = realm_entry(doc, self.content.table(doc.realm_table))
+        physique = cultivate.physique_entry(
+            doc, self.content.table("Level/炼体境界"))
+        yield event.plain_result(
+            "【当前修仙存档】\n"
+            f"道号：{doc.name or '无名道友'}\n"
+            f"境界：{current.get('level', '未知')}｜炼体：{physique.get('level', '凡体')}\n"
+            "当前会话已关联到此角色存档。"
+        )
+
     def _furn_item(self, name: str):
         """W8-C4：优先查锻造材料九维表，再回退全局物品索引。"""
         return self._furn_mats.get(str(name)) or self.item_index.get(str(name))
@@ -4587,6 +4608,35 @@ class ZhutianPlugin(Star):
                 raise
         return settled_count
 
+    def _equipment_display_rows(self, doc: PlayerDoc) -> list[dict[str, str]]:
+        """Build the same ratio/fixed-value labels for both equipment views."""
+        equipped = doc.ext.get("equipment") or {}
+        enhancements = doc.ext.get("enh") or {}
+        rows: list[dict[str, str]] = []
+        for slot in equipment.SLOTS:
+            raw_name = equipped.get(slot)
+            if not raw_name:
+                rows.append({"slot": slot, "name": "", "meta": "", "enh": ""})
+                continue
+            name = str(raw_name)
+            item = self._item_card(doc, name) or {}
+            parts: list[str] = []
+            for key, label in (("atk", "攻"), ("def", "防"), ("HP", "血"), ("bao", "暴")):
+                fixed, ratio = equipment._split(item.get(key))
+                if fixed:
+                    amount = _format_game_number(int(fixed))
+                    parts.append(f"{label}{'+' if fixed > 0 else ''}{amount}")
+                elif ratio:
+                    parts.append(f"{label}+{ratio:.0%}")
+            level = int(enhancements.get(slot, 0) or 0)
+            rows.append({
+                "slot": slot,
+                "name": name,
+                "meta": " ".join(parts) if parts else "无加成",
+                "enh": f"+{level}" if level else "",
+            })
+        return rows
+
     async def _status_text(self, doc: PlayerDoc) -> tuple[str, dict]:
         # shortcut: 纯文本面板，M1 面板出图时接 Jinja2+Playwright，此处接口保持返回 str
         table = self.content.table(doc.realm_table)
@@ -4603,23 +4653,7 @@ class ZhutianPlugin(Star):
             power_txt = f"{power / 1e4:.1f} 万"
         else:
             power_txt = f"{power:.0f}"
-        equips = []
-        enh = doc.ext.get("enh") or {}
-        for slot, name in (doc.ext.get("equipment") or {}).items():
-            item = self.item_index.get(name) or {}
-            parts = []
-            for key, label in (("atk", "攻"), ("def", "防"), ("HP", "血"), ("bao", "暴")):
-                f_, r_ = equipment._split(item.get(key))
-                if f_:
-                    parts.append(f"{label}+{_format_game_number(int(f_))}")
-                elif r_:
-                    parts.append(f"{label}+{r_:.0%}")
-            lv = int((enh.get(slot, 0) or 0))
-            equips.append({
-                "slot": slot, "name": name,
-                "meta": " ".join(parts) if parts else "无加成",
-                "enh": f"+{lv}" if lv else "",
-            })
+        equips = [row for row in self._equipment_display_rows(doc) if row["name"]]
         endSt = endless.state_of(doc)
         legacy_source = doc.ext.get("legacy_source") or {}
         if not isinstance(legacy_source, dict):
@@ -5867,7 +5901,7 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(updated.model_dump())
         yield event.plain_result(message)
 
-    @filter.command(CMD_SYNTH_ITEM, "依原版配方合成物品")
+    @filter.command(CMD_SYNTH_ITEM, "按配方合成物品")
     @_serialized_player_command
     async def handle_synthesize_item(self, event: AstrMessageEvent):
         async for result in self._synthesize_recipe(event, "", 1):
@@ -6345,25 +6379,23 @@ class ZhutianPlugin(Star):
         )
 
     def _equip_text(self, doc: PlayerDoc) -> str:
-        cur = doc.ext.get("equipment") or {}
+        rows = self._equipment_display_rows(doc)
         st = self._stats(doc)
         lines = ["--- 已穿装备 ---"]
-        if not cur:
+        if not any(row["name"] for row in rows):
             lines.append("（尚未穿戴任何装备，#装备 名字 进行穿戴）")
-        for slot in equipment.SLOTS:
-            name = cur.get(slot)
-            if not name:
-                lines.append(f"· {slot}：（空）")
+        for row in rows:
+            if not row["name"]:
+                lines.append(f"· {row['slot']}：（空）")
                 continue
-            item = self._item_card(doc, str(name)) or {}
             lines.append(
-                f"· {slot}：{name}"
-                f"（攻 {item.get('atk', 0)} · 防 {item.get('def', 0)} · 血 {item.get('HP', 0)}"
-                + (f" · 暴击 {item.get('bao', 0):.0%}" if item.get("bao") else "")
-                + "）"
+                f"· {row['slot']}：{row['name']}{row['enh']}（{row['meta']}）"
             )
-        lines.append(f"合计：攻击 {st.atk} · 防御 {st.defense} · 血量 {st.hp}"
-                     + (f" · 暴击 {st.bao:.0%}" if st.bao else ""))
+        lines.append(
+            f"合计：攻击 {_format_game_number(st.atk)} · "
+            f"防御 {_format_game_number(st.defense)} · 血量 {_format_game_number(st.hp)}"
+            + (f" · 暴击 {st.bao:.0%}" if st.bao else "")
+        )
         return "\n".join(lines)
 
     @filter.command(CMD_MY_EQUIP, "查看已穿装备")
@@ -6666,7 +6698,7 @@ class ZhutianPlugin(Star):
             await self._duel_detach(duel)
         return "\n".join(logs[-12:])
 
-    @filter.command(CMD_DUEL, "斗法：还原版多回合技能对局")
+    @filter.command(CMD_DUEL, "斗法：多回合技能对局")
     @_serialized_player_command
     async def handle_duel(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -8442,7 +8474,7 @@ class ZhutianPlugin(Star):
         from .core.combat.loadout import build_fighter
         enemy_raw = action.get("enemy") if isinstance(action.get("enemy"), dict) else {}
         if not enemy_raw:
-            raise ValueError("原版副本遭遇快照缺失")
+            raise ValueError("副本敌人数据缺失")
         stats = self._stats(doc)
         hp, hp_max = self._hp_pair(doc)
         player = build_fighter(doc, doc.name or "道友", stats.atk, stats.defense,
@@ -9729,7 +9761,7 @@ class ZhutianPlugin(Star):
                      (self.content.table("item/副本/时间长河列表") or [])
                      if isinstance(row, dict) and row.get("name")}
         if not templates:
-            yield event.plain_result("时间长河原版敌人表未加载，法身行动保留待结算。")
+            yield event.plain_result("时间长河敌人数据暂不可用，法身行动已保留待结算。")
             return
 
         def build_player(uid, player_doc):
@@ -9919,7 +9951,7 @@ class ZhutianPlugin(Star):
                      (self.content.table("item/副本/时间长河列表") or [])
                      if isinstance(row, dict) and row.get("name")}
         if not templates:
-            return False, "时间长河原版敌人表未加载，法身行动保留待结算。"
+            return False, "时间长河敌人数据未加载，法身行动保留待结算。"
 
         def build_player(uid, player_doc):
             player_stats = self._stats(player_doc)
@@ -10538,7 +10570,7 @@ class ZhutianPlugin(Star):
                     doc.stones += killer_bonus
                     await self.db.save_player(doc.model_dump())
                     settlement_notice = (
-                        f"【全服公告】妖王被 {name} 讨伐成功！\n奖池 {_format_game_number(b['reward'])} 灵石按原版贡献规则分配：\n"
+                        f"【全服公告】妖王被 {name} 讨伐成功！\n奖池 {_format_game_number(b['reward'])} 灵石按参战贡献分配：\n"
                         + "\n".join(paid[:8])
                         + (f"\n其余参战者各得 {_format_game_number(boss.WORLD_CONTRIBUTION_FLOOR)} 灵石。" if len(shares) > 20 else "")
                         + f"\n击杀者额外获得 {_format_game_number(killer_bonus)} 灵石；妖王将在 24 小时后刷新。")
@@ -13497,20 +13529,21 @@ class ZhutianPlugin(Star):
     def _adm_deny(self) -> str:
         return "此权柄唯管理员可执。"
 
-    @filter.command(CMD_AD_IMPORT_LEGACY, "预检原版玩家与纳戒 JSON 存档")
+    @filter.command(CMD_AD_IMPORT_LEGACY, "预检历史角色与纳戒存档",
+                    alias={"#预检原版存档"})
     async def handle_ad_import_legacy(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         if not event.is_admin:
-            yield event.plain_result("原版存档导入仅限机器人管理员。")
+            yield event.plain_result("历史存档导入仅限机器人管理员。")
             return
         source = str(self.config.get("LEGACY_IMPORT_DIR", "") or "").strip()
         if not source:
-            yield event.plain_result("请先在插件配置 LEGACY_IMPORT_DIR 填写原版 resources/data 目录。")
+            yield event.plain_result("请先在插件配置 LEGACY_IMPORT_DIR 填写历史角色数据目录。")
             return
         report = legacy_mod.preflight(Path(source).expanduser())
         self._legacy_import_report = report if report.get("ready") else None
-        lines = ["--- 原版存档预检 ---", f"目录：{report['source']}",
+        lines = ["--- 历史存档预检 ---", f"目录：{report['source']}",
                  f"玩家：{len(report['players'])} 人｜文件哈希：{len(report['source_sha256'])} 个"]
         lines.extend(f"错误：{x}" for x in report["errors"][:8])
         lines.extend(f"提示：{x}" for x in report["warnings"][:8])
@@ -13520,12 +13553,13 @@ class ZhutianPlugin(Star):
             lines.append("预检未通过，未导入任何数据。")
         yield event.plain_result("\n".join(lines))
 
-    @filter.command(CMD_AD_IMPORT_LEGACY_OK, "确认导入预检通过的原版存档")
+    @filter.command(CMD_AD_IMPORT_LEGACY_OK, "确认导入预检通过的历史存档",
+                    alias={"#确认导入原版存档"})
     async def handle_ad_import_legacy_ok(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         if not event.is_admin:
-            yield event.plain_result("原版存档导入仅限机器人管理员。")
+            yield event.plain_result("历史存档导入仅限机器人管理员。")
             return
         report = self._legacy_import_report
         if not report or not report.get("ready"):
@@ -13536,7 +13570,7 @@ class ZhutianPlugin(Star):
             fresh = legacy_mod.preflight(report["source"])
             if fresh.get("source_sha256") != report.get("source_sha256") or not fresh.get("ready"):
                 self._legacy_import_report = None
-                yield event.plain_result("原版存档自预检后发生变化或校验失败；请重新预检。")
+                yield event.plain_result("历史存档自预检后发生变化或校验失败；请重新预检。")
                 return
             result = await legacy_mod.import_report(
                 self.db, fresh, world_lock=self._xt_world_lock)
@@ -13556,12 +13590,12 @@ class ZhutianPlugin(Star):
         self._dynamic_battle_skills = ow_mod.dynamic_battle_skill_index(imported_state)
         self._dynamic_battle_skill_rows = ow_mod.dynamic_battle_skill_rows(imported_state)
         await self._adm_note(
-            event, f"原版存档导入：新增 {result['imported']} 人，跳过 {result['skipped']} 人，"
+            event, f"历史存档导入：新增 {result['imported']} 人，跳过 {result['skipped']} 人，"
             f"动态功法 {result['dynamic_gongfa']} 部")
         yield event.plain_result(
             f"导入完成：新增 {result['imported']} 人，跳过已存在 {result['skipped']} 人；"
             f"公开动态装备 {result['custom_equipment']} 件、动态功法 {result['dynamic_gongfa']} 部。"
-            "原版文件未修改。")
+            "来源文件未修改。")
 
     @staticmethod
     def _adm_tail(event: AstrMessageEvent) -> str:
@@ -13584,7 +13618,7 @@ class ZhutianPlugin(Star):
         m = re.search(r"-?\d+", cls._adm_tail(event))
         return int(m.group()) if m else default
 
-    @filter.command(CMD_AD_RELIEVE, "解除进行中的行动（原版语义，非解封封禁）")
+    @filter.command(CMD_AD_RELIEVE, "结算玩家进行中的行动（不是解封封禁）")
     async def handle_ad_relieve(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -17799,7 +17833,7 @@ class ZhutianPlugin(Star):
         if not row:
             return (None, None, None, None, '', '宗门数据异常，可发「#退出宗门」后重新投师。')
         if master_only and row['master_uid'] != doc.uid:
-            return (None, None, None, None, '', '此令唯宗主可执（本移植未开放副宗主/长老职位）。')
+            return (None, None, None, None, '', '此令仅限宗主执行。')
         cal = await self.db.get_calamity()
         s = sec_mod.state_of(cal, name)
         _ok, msg, delta = sec_mod.operate(s, row['fund'], row['level'], time.time())
@@ -18350,11 +18384,17 @@ class ZhutianPlugin(Star):
             }, self.panel_dir)
             if png:
                 yield event.image_result(str(png))
+                navigation = self._catalog_navigation_result(event)
+                if navigation is not None:
+                    yield navigation
                 return
         async for r in self._smart(event, prefix + "\n".join(
                 tdb_mod.shop_lines(self._tdb_rows(), score,
                                    now)), "天地堂"):
             yield r
+        navigation = self._catalog_navigation_result(event)
+        if navigation is not None:
+            yield navigation
 
     @_serialized_tiandibang_command()
     @filter.command(CMD_TDB_BUY, "积分兑换")
@@ -18381,7 +18421,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         if not self._adm_ok(event):
-            yield event.plain_result("此令唯超级管理员可执（原版 isMaster / Master 名单）。")
+            yield event.plain_result("此操作仅限机器人超级管理员。")
             return
         _doc, s, cal, prefix, err = await self._tdb_open(event)
         if err:
@@ -18397,7 +18437,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         if not self._adm_ok(event):
-            yield event.plain_result("此令唯超级管理员可执（原版 isMaster / Master 名单）。")
+            yield event.plain_result("此操作仅限机器人超级管理员。")
             return
         _doc, s, cal, prefix, err = await self._tdb_open(event)
         if err:
@@ -18851,7 +18891,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         if not self._adm_ok(event):
-            yield event.plain_result("此令唯超级管理员可执（原版 isMaster / Master 名单）。")
+            yield event.plain_result("此操作仅限机器人超级管理员。")
             return
         _doc, ev, ps, cal, wy, prefix, err = await self._rev_open(event)
         if err:
@@ -23886,7 +23926,7 @@ class ZhutianPlugin(Star):
                 return f'你不在{expected}，无法领取该势力俸禄。'
             amount, actual_name, position = faction.original_daily_salary(state, uid)
             if not actual_name or amount <= 0:
-                return '你当前没有可领取的原版势力俸禄。'
+                return '你当前没有可领取的势力俸禄。'
             if self._faction_reward_claimed_today(doc, now):
                 return '今日势力俸禄或宝库奖励已领取，明日再来。'
             if not await self.db.claim_daily_action(uid, 'faction_reward', day_key(now), now):
@@ -29371,10 +29411,16 @@ class ZhutianPlugin(Star):
         d.ext["explore"] = {"place": sess.place, "floor": 0, "stones": 0, "items": {}, "log": [],
                             "factor": sess.factor, "dungeon": sess.dungeon}
         await self.db.save_player(d.model_dump())
-        yield event.plain_result(
+        text = (
             f"道友降临「{name}」。{desc}\n"
             f"发「{CMD_SEARCH}」寻宝，发「{CMD_FLEE}」携带收获撤离。"
         )
+        row = _uk_row([
+            _uk_btn("page.cmd", "秘境寻宝", a1=CMD_SEARCH),
+            _uk_btn("page.cmd", "逃离秘境", a1=CMD_FLEE),
+        ], fallback=f"{CMD_SEARCH} / {CMD_FLEE}", timeout=600)
+        result = self._kb(event, text, row) if row is not None else None
+        yield result if result is not None else event.plain_result(text)
 
     # ---- 寻宝地点（原版 5 类目：挖矿/砍树/种植/钓鱼/特殊）----
 
@@ -32041,6 +32087,23 @@ class ZhutianPlugin(Star):
     })
     SHOP_STYLE_CATALOG_PAGE_SIZE = 45
 
+    CATALOG_NAVIGATION = (
+        ("丹药楼", "#丹药楼"), ("装备楼", "#装备楼"), ("功法楼", "#功法楼"),
+        ("道具楼", "#道具楼"), ("锻造材料楼", "#锻造材料楼"), ("天地堂", CMD_TDB_SHOP),
+    )
+
+    def _catalog_navigation_result(self, event: AstrMessageEvent):
+        rows = []
+        for offset in range(0, len(self.CATALOG_NAVIGATION), 3):
+            batch = self.CATALOG_NAVIGATION[offset:offset + 3]
+            row = _uk_row(
+                [_uk_btn("page.cmd", label, a1=command) for label, command in batch],
+                fallback=" / ".join(command for _label, command in batch),
+            )
+            if row is not None:
+                rows.append(row)
+        return self._kb(event, "图鉴快捷入口", *rows) if rows else None
+
     async def _catalog_view(self, event: AstrMessageEvent, table: str, title: str, cmd: str, page: int):
         items = self.content.table(table)
         if not isinstance(items, list) or not items:
@@ -32071,6 +32134,9 @@ class ZhutianPlugin(Star):
                 }, self.panel_dir)
                 if png:
                     yield event.image_result(str(png))
+                    navigation = self._catalog_navigation_result(event)
+                    if navigation is not None:
+                        yield navigation
                     return
             lines = [f"--- {title}（共 {len(items)} 条｜第 {curp}/{pages} 页）---"]
             for item in cur:
@@ -32082,6 +32148,9 @@ class ZhutianPlugin(Star):
             if curp < pages:
                 lines.append(f"翻页：{cmd} {curp + 1}")
             yield event.plain_result("\n".join(lines))
+            navigation = self._catalog_navigation_result(event)
+            if navigation is not None:
+                yield navigation
             return
         cur, pages, curp = catalog.catalog_page(items, page or 1)
         lines = [f"--- {title}（共 {len(items)} 条｜第 {curp}/{pages} 页）---"]
@@ -33882,7 +33951,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         if (arg or "").strip():
-            yield event.plain_result(f"{CMD_SY_PANEL} 不接受参数（原版严格匹配），"
+            yield event.plain_result(f"{CMD_SY_PANEL} 不接受参数，"
                                      "查阶段表请发「#岁云五阶」。")
             return
         doc, err = await self._require_player(event)
@@ -34425,7 +34494,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(
                 f"【破王成帝·帝劫启】{doc.name or doc.uid} 引动 30 道大道枷锁。\n"
                 f"路线：{bk_mod.ROUTES[route]['name']}｜已支付修为 {_format_game_number(exp_cost)}、血气 {_format_game_number(blood_cost)}。\n"
-                "聊天适配省略原版每道 30 秒等待；每五道保存一次进度，进程重启后可继续。")
+                "每五道保存一次进度，进程重启后可继续。")
 
         d = doc.model_copy(deep=True)
         attempt = dict(d.ext.get("break_king_attempt") or attempt or {})
@@ -34778,7 +34847,7 @@ class ZhutianPlugin(Star):
                     yield event.plain_result("【因果压制·帝路难行】先用 #纪元消债解除压制；本次未扣费。")
                     return
                 if receipt.get("status") != "passed":
-                    yield event.plain_result("【仙王绝巅·帝路未过】原版要求先完成人体秘境路线 #破王成帝劫；本次没有扣费。")
+                    yield event.plain_result("【仙王绝巅·帝路未过】请先完成人体秘境路线 #破王成帝劫；本次没有扣费。")
                     return
                 # Older character snapshots may have the passed receipt without the level projection.
                 updated = doc.model_copy(deep=True)
@@ -34789,7 +34858,7 @@ class ZhutianPlugin(Star):
                 return
             if level == 20:
                 if receipt.get("status") != "passed":
-                    yield event.plain_result("【准仙帝承载·帝劫未过】原版要求先完成人体秘境路线 #破王成帝劫；本次没有扣费。")
+                    yield event.plain_result("【准仙帝承载·帝劫未过】请先完成人体秘境路线 #破王成帝劫；本次没有扣费。")
                     return
                 system = selfdao_mod.state_of(doc)
                 system_route = str(system.get("route") or "").strip()
@@ -34814,7 +34883,7 @@ class ZhutianPlugin(Star):
                 from .core import fashan as fashan_mod
                 era_cost = fashan_mod.spend_era(updated, 100)
                 notes = [f"纪元积累 -{era_cost}" if era_cost
-                         else "纪元积累不足，未扣突破费（原版此处扣 100）"]
+                         else "纪元积累不足 100 点，未扣突破费。"]
                 condensed, cond_note = fashan_mod.condense_breakthrough(updated, time.time())
                 if condensed:
                     notes.append(cond_note)
@@ -34826,7 +34895,7 @@ class ZhutianPlugin(Star):
                 return
             # Do not let unsupported human-secret stages fall through to the unrelated ordinary re-proving workflow.
             yield event.plain_result(
-                f"人体秘境第 {level} 境的原版专属突破结算尚未恢复；为避免误触路尽重证，本次未扣资源。")
+                f"人体秘境第 {level} 境的极境突破暂未开放；为避免错误推进，本次未扣资源。")
             return
         result = dz_mod.reprove(doc)
         async for r in self._dz_finish(event, doc, result, "路尽重证"):
@@ -35021,7 +35090,7 @@ class ZhutianPlugin(Star):
             events.append({"kind": "wave", "route": f"第{target}道仙气", "stage": 1,
                            "wave": wave_no, "damage": damage, "note": note})
         if not events:
-            yield event.plain_result("仙气试炼缺少原版波次配置；本次没有扣费。")
+            yield event.plain_result("仙气试炼当前没有可用的劫关；本次没有扣费。")
             return
         success = False
         async for outcome in self._xiangu_wave_sequence(event, updated, events):
@@ -35097,7 +35166,7 @@ class ZhutianPlugin(Star):
             era_factor=era_factor,
             dao_heart_multiplier=1 + (1 - heart / dao_heart_mod.MAXIMUM) * 0.8)
         if not events:
-            yield event.plain_result("当前仙古极境缺少原版劫关配置；本次未扣资源。")
+            yield event.plain_result("当前仙古极境暂未开放；本次未扣资源。")
             return
         success = False
         async for outcome in self._xiangu_wave_sequence(event, updated, events, era_factor):
@@ -35138,7 +35207,7 @@ class ZhutianPlugin(Star):
         level = extra_mod.level_of(doc, "xiangu")
         now = time.time()
         if level < 8:
-            yield event.plain_result(f"仙古第 {level} 境的极境与突破阶段尚未完整移植；本次未扣费。")
+            yield event.plain_result(f"仙古第 {level} 境的极境与突破阶段暂未开放；本次未扣费。")
             return
         passed_breakking = False
         if level == 20:
@@ -35232,12 +35301,12 @@ class ZhutianPlugin(Star):
         if passed_breakking:
             trial = {"supported": True, "success": True, "hp": int(stats.hp), "waves": 0,
                      "result": {"target_level_id": 21, "path": "已通过路线专属破王成帝劫"},
-                     "log": ["路线专属破王成帝劫凭据已核验，按原版承接准仙帝，不重复战斗。"],
+                    "log": ["路线专属破王成帝劫凭据已核验，承接准仙帝阶段，不重复战斗。"],
                      "damage_model": "prior_break_king_receipt"}
         elif level == 10:
             trial = {"supported": True, "success": True, "hp": int(stats.hp), "waves": 0,
                      "result": tribulation_mod.result_metadata(from_level=level),
-                     "log": ["原版天神阶段自然晋阶，不降雷劫。"],
+                     "log": ["天神阶段自然晋阶，不触发雷劫。"],
                      "damage_model": "no_tribulation"}
         else:
             events = tribulation_mod.wave_events(
@@ -35246,7 +35315,7 @@ class ZhutianPlugin(Star):
                 theoretical_attack=theoretical_attack, era_factor=era_factor,
                 dao_heart_multiplier=heart_multiplier)
             if not events:
-                yield event.plain_result("当前阶段缺少原版劫关配置，本次未扣资源。")
+                yield event.plain_result("当前阶段暂未开放劫关，本次未扣资源。")
                 return
             wave_success = False
             wave_logs: list[str] = []
@@ -35345,7 +35414,11 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import extra_cultivation as extra_mod
-        if extra_mod.selected_track(doc) == "xiangu":
+        selected_track = extra_mod.selected_track(doc)
+        legacy_xiangu_route = (
+            selected_track is None and doc.realm_index >= dz_mod.REALM_CAP
+        )
+        if selected_track == "xiangu" or legacy_xiangu_route:
             level = extra_mod.level_of(doc, "xiangu")
             st = xgm_mod.state_of(doc)
             if level == 8:
@@ -35367,6 +35440,20 @@ class ZhutianPlugin(Star):
                 async for response in self._xiangu_route_charge(event, doc):
                     yield response
                 return
+            # Older saves can have the main realm capped without a persisted
+            # route marker.  They still belong to the Xiangu progression; let
+            # the route handler return the stage-specific prerequisite instead
+            # of falling through to the ordinary realm cap message.
+            async for response in self._xiangu_route_charge(event, doc):
+                yield response
+            return
+        if selected_track in ("mijing", "huafen") and doc.realm_index >= dz_mod.REALM_CAP:
+            label = extra_mod.TRACK_NAMES.get(selected_track, selected_track)
+            yield event.plain_result(
+                f"主境已至【无境】，当前修炼路线为「{label}」。"
+                "该路线的极境进度未满足继续冲关条件；本次没有扣除资源。"
+            )
+            return
         inv = await self.db.get_inventory(doc.uid)
         result = dz_mod.charge(doc, inv, time.time(), random.Random(), extreme=True)
         async for r in self._dz_finish(event, doc, result, "极境冲关"):
@@ -36296,7 +36383,7 @@ class ZhutianPlugin(Star):
                 exhaustive=True), "疯狂召唤"):
             yield r
 
-    @filter.command("#一键召唤爱莉希雅", "原版一键消耗全部爱莉希雅召唤次数")
+    @filter.command("#一键召唤爱莉希雅", "消耗全部爱莉希雅召唤次数")
     @_serialized_player_command
     async def handle_ac_gacha_all(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36408,7 +36495,7 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result(ac_mod.panel(doc))
 
-    @filter.command(CMD_RS_START, "开启无尽轮回：原版八种职业")
+    @filter.command(CMD_RS_START, "开启无尽轮回：选择八种职业之一")
     @_serialized_player_command
     async def handle_rs_start(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -38684,7 +38771,7 @@ class ZhutianPlugin(Star):
                 except (TypeError, ValueError, OverflowError):
                     continue
             if not attacks:
-                yield event.plain_result("没有境界达到原版定标门槛的玩家，召唤失败。四种字符已保留。")
+                yield event.plain_result("没有玩家达到召唤所需境界，召唤失败。四种字符已保留。")
                 return
             average = dr_mod.four_rune_average_attack(attacks)
             drop_pool = self.content.table("item/GroupBoss") or []
@@ -43666,34 +43753,43 @@ class ZhutianPlugin(Star):
                             await self.db.remove_item(doc.uid, n, -q)
         yield event.plain_result(msg)
 
-    @filter.command(CMD_MG_BATCH, "消耗轮回命签*序号*次数（批量重抽统计分布）")
-    async def handle_mg_batch(self, event: AstrMessageEvent, arg: str = ""):
+    @filter.regex(r"^#消耗轮回命签(?:\s.*|[＊*×].*|$)")
+    async def handle_mg_batch(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        nums = re.findall(r"\d+", (arg or "").strip())
+        raw = command_tail(self._msg_of(event), (CMD_MG_BATCH,)).strip()
+        normalized = raw.lstrip("＊*×").strip()
+        pair = re.fullmatch(r"(\d+)\s*(?:[＊*×]|\s+)\s*(\d+)", normalized)
+        single = re.fullmatch(r"\d+", normalized)
         inv = await self.db.get_inventory(doc.uid)
         have = int((inv or {}).get(mingge.EXTRACT_ITEM, 0) or 0)
-        if len(nums) >= 2:
-            seq, count = int(nums[0]), int(nums[1])
-        elif len(nums) == 1:
+        if pair:
+            seq, count = int(pair.group(1)), int(pair.group(2))
+        elif single:
+            value = int(normalized)
             # 单参：#切换重抽命格 已设目标 → 视作次数；否则视作序号（次数 1）
             seq_default = int(doc.ext.get("mingge_reroll_seq", 0) or 0)
             if seq_default:
-                seq, count = seq_default, int(nums[0])
+                seq, count = seq_default, value
             else:
-                seq, count = int(nums[0]), 1
+                seq, count = value, 1
         else:
             seq_default = int(doc.ext.get("mingge_reroll_seq", 0) or 0)
-            if not seq_default:
+            if raw or not seq_default:
                 yield event.plain_result(
-                    "用法：#消耗轮回命签*序号*次数（如 #消耗轮回命签*1*50）；"
-                    "或先用 #切换重抽命格 序号 设默认目标。")
+                    "用法：#消耗轮回命签*槽位*次数 或 #消耗轮回命签 槽位 次数。"
+                    "单个数字表示槽位（抽 1 次），也可先用 #切换重抽命格 槽位。")
                 return
             seq, count = seq_default, 1
+        if count < 1 or count > mingge.REROLL_MAX_COUNT:
+            yield event.plain_result(
+                f"每次抽取数量须为 1 至 {mingge.REROLL_MAX_COUNT}。"
+            )
+            return
         if have < count:
             yield event.plain_result(f"你的【轮回命签】不足，需要 {count} 枚，当前仅 {have} 枚。")
             return
@@ -43705,19 +43801,32 @@ class ZhutianPlugin(Star):
             async with self.db.transaction():
                 await self.db.save_player(doc.model_dump())
                 await self.db.remove_item(doc.uid, mingge.EXTRACT_ITEM, count)
-        # W33-fix：分布正文+候选按钮合并单条 MD（QQ 原生 MD 单 \n 不换行，kb_result 内 md_text 处理）
+        else:
+            yield event.plain_result(msg)
+            return
         pend = doc.ext.get("mingge_pending") or {}
-        cands = (pend.get("candidates") or [])[:5]
+        cands = pend.get("candidates") or []
         if ok and cands:
-            btns = [_uk_btn("mg.pick", f"{i}.{c.get('name')}", a1=i, uid=doc.uid)
-                    for i, c in enumerate(cands, 1)]
-            btns.append(_uk_btn("mg.keep", "🚫保留现有", uid=doc.uid, style="danger"))
-            rows_ = [_uk_row(btns[:5], fallback="#选择轮回命签*序号", timeout=600)]
-            if btns[5:]:
-                rows_.append(_uk_row(btns[5:], fallback="#保留轮回命签", timeout=600))
+            rows_ = []
+            for offset in range(0, min(len(cands), 15), 3):
+                buttons = [
+                    _uk_btn("page.cmd", f"{i}.{candidate.get('name')}",
+                            a1=f"#选择轮回命签*{i}")
+                    for i, candidate in enumerate(cands[offset:offset + 3], offset + 1)
+                ]
+                rows_.append(_uk_row(
+                    buttons,
+                    fallback=" / ".join(f"#选择轮回命签*{i}"
+                                        for i in range(offset + 1, offset + len(buttons) + 1)),
+                    timeout=600))
+            rows_.append(_uk_row(
+                [_uk_btn("page.cmd", "保留现有命格", a1=CMD_MG_KEEP, style="danger")],
+                fallback="#保留轮回命签", timeout=600))
             res = self._kb(event, msg, *[r for r in rows_ if r is not None])
             if res:
                 yield res
+            else:
+                yield event.plain_result(msg)
         elif ok:
             yield event.plain_result(msg)
 
@@ -43802,11 +43911,20 @@ class ZhutianPlugin(Star):
             async for result in self.handle_ac_zhenwo_quantity(event, "2"):
                 yield result
             return
+        # These two button commands carry dynamic arguments and therefore cannot
+        # live in the static table below.  Keep them on the same route as a
+        # manually sent command so QQ/WebChat page.cmd buttons behave identically.
+        mingge_pick = re.fullmatch(r"#选择轮回命签\*(\d+)", cmd)
+        if mingge_pick:
+            async for result in self.handle_mg_choose(event):
+                yield result
+            return
         table = {
             "#奏响往世乐土之章": ("handle_ac_zhenwo", ""),
             CMD_AC_ZHENWO: ("handle_ac_zhenwo_advance", ""),
             CMD_START: ("handle_start", ""),
             CMD_STATUS: ("handle_status", ""),
+            CMD_ARCHIVE: ("handle_archive", ""),
             CMD_SIGN: ("handle_sign", ""),
             f"{CMD_CLOSED} 120分钟": ("handle_closed", "120分钟"),
             CMD_OPEN: ("handle_open", ""),
@@ -43827,6 +43945,14 @@ class ZhutianPlugin(Star):
             CMD_MY_EQUIP: ("handle_my_equip", ""),
             CMD_SECRET: ("handle_secret", ""),
             CMD_SEARCH: ("handle_search", ""),
+            CMD_FLEE: ("handle_flee", ""),
+            CMD_MG_KEEP: ("handle_mg_keep", ""),
+            "#丹药楼": ("handle_lou_danyao", "1"),
+            "#装备楼": ("handle_lou_zhuangbei", "1"),
+            "#功法楼": ("handle_lou_gongfa", "1"),
+            "#道具楼": ("handle_lou_daoju", "1"),
+            "#锻造材料楼": ("handle_lou_duanzaocailiao", "1"),
+            CMD_TDB_SHOP: ("handle_tdb_shop", ""),
             CMD_TIANDAO: ("handle_tiandao", ""),
             CMD_DAOFA_GIFT: ("handle_daofa_gift", ""),
             CMD_FISH_SIGN: ("handle_fish_sign", ""),

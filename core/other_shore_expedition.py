@@ -1559,7 +1559,7 @@ def advance(doc: Any, now: float, rng: Any, battle_cb: Any = None,
             return False, (f"最终阶段需挑战区域首领【{campaign['boss']['name']}】："
                            f"#推进彼岸战役 将触发决战（请确保状态最佳）。")
         if battle_cb is None:
-            return False, "战斗回调缺失。"
+            return False, "战斗暂不可用，请稍后重试。"
         if not reservation_token:
             return False, "区域战斗尚未取得跨进程预留，请重试。"
         tier_idx = min(3, campaign["order"] + 1)
@@ -1667,7 +1667,7 @@ def boss_fight(doc: Any, now: float, battle_cb: Any) -> tuple[bool, str]:
     if run.get("status") != "waiting_boss":
         return False, "当前阶段不是区域首领决战（先 #推进彼岸战役 完成前序阶段）。"
     if battle_cb is None:
-        return False, "战斗回调缺失。"
+        return False, "战斗暂不可用，请稍后重试。"
     boss = campaign["boss"]
     won, hp_after = battle_cb(boss)
     if not won:

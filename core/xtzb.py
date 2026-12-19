@@ -656,14 +656,14 @@ def rules_text() -> str:
         f"· 共 {len(CATALOG)} 件；本体三维各 +{_format_game_number(FLAT_ALL)}、暴击 +{BAO_FLAT:.0%}（逐装备槽累计）。",
         "· 一人同时只执掌 1 件；全服本体唯一（owners 单键），重复择主只能得 7 日投影（属性为 0）。",
         "· 获取：参与「#观摩灵宝」或「#至宝择主」加入位面坐标上的 24 小时公开争夺；冠军得本体、次席与第三名得七日投影。",
-        "· 权柄统一网关：执掌校验 → CD（原版毫秒，本移植秒）→ 落库。",
+        "· 使用权柄前会检查执掌资格与冷却时间。",
         "· 蓄势权柄（开天 / 剑阵 / 镇世 / 太初一斩 / 无量护身 / 星辰护界 / 演化诸天 / 阴阳逆转…）"
-        f"生效 {GUARD_WINDOW // 3600} 小时，窗口内所有战斗共享增益；原版「待用」无清理也无过期。",
+        f"蓄势效果持续 {GUARD_WINDOW // 3600} 小时，期间所有战斗共享增益。",
         "· 世界级：#人皇敕令（全服 24h）、#收摄山河（全服投影）、#合成永恒仙图（全服唯一）。"
-        "原版无「每纪元 N 次」计数器、无全服公告，只有 CD + flag + 记录数组。",
+        "权柄使用受冷却时间限制，公开事件的通知以活动消息为准。",
         "· 永恒仙图：九宝齐聚 + 界核×9 / 宇宙核心×1 / 鸿蒙道火×90，孕育后由器主 #合成永恒仙图 成形。",
-        "· #图中巡游 是原版目录孤儿（有 CD key 无指令），本移植不提供。",
-        "· 不注册第三轨：执掌至宝不改变境界权威（原版 realmAuthority 不含至宝）。",
+        "· #图中巡游 暂未开放。",
+        "· 执掌至宝可获得对应权柄效果，但不会直接提升修炼境界。",
     ])
 
 
@@ -1110,7 +1110,7 @@ def transfer(doc: Any, target_uid: str, name: str, world: dict[str, Any],
     if key in ETERNAL_COMPONENTS:
         e = world.get("eternal")
         if isinstance(e, dict) and e.get("status") in ("gestating", "formed"):
-            return _no("九宝已参与永恒仙图孕育 / 成形，原版禁止此时移交。")
+            return _no("九宝正在参与永恒仙图孕育或已经成形，当前不能移交。")
     t_st = state_of(target_doc, now)
     # 目标若只持有同名七日投影，允许「升级为本体」；仅本体重复才拒绝
     if t_st.get("current") == key and key not in t_st.get("projection", {}):
@@ -1324,7 +1324,7 @@ def invite_landscape(doc: Any, world: dict[str, Any], target: str,
     if not target:
         return _no("请 @ 一位道友共享山河投影。")
     if len(st.get("landscape_invite") or []) >= 2:
-        return _no("山河投影最多邀请 2 人（原版 ≤2）。")
+        return _no("山河投影最多邀请 2 位道友。")
     st.setdefault("landscape_invite", []).append(target)
     save(doc, st)
     for x in world.get("landscapes", []):
@@ -1738,7 +1738,7 @@ def switch_taiji(doc: Any, world: Mapping[str, Any], arg: str,
     save(doc, st)
     return _ok(f"【切换太极 · {phase}相】" +
                ("吸血 +25%（阳相）" if phase == "阳" else "化伤反击 +30%（阴相）") +
-               "｜原版此指令无 CD。")
+               "。")
 
 
 def creation_spring(doc: Any, world: Mapping[str, Any],
@@ -1814,7 +1814,7 @@ def temper_spirit(doc: Any, world: Mapping[str, Any],
     st["temper"] = int(st.get("temper", 0) or 0) + 1
     _mark_cd(st, "万劫淬神", now)
     save(doc, st)
-    return _ok(f"【万劫淬神】第 {st['temper']} 次：{txt}｜渡劫伤害再 -2%（原版次数不限）。")
+    return _ok(f"【万劫淬神】第 {st['temper']} 次：{txt}｜渡劫伤害再 -2%。")
 
 
 # ── 永恒仙图 ───────────────────────────────────────────────────────────────

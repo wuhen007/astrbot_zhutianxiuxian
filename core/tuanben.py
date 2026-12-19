@@ -436,14 +436,14 @@ def draw_loot(pool: Sequence[Mapping], rng: random.Random, count: int) -> dict[s
 
 
 def loot_text(pool: Sequence[Mapping]) -> str:
-    lines = [f"--- 团本奖励一览（{len(pool)} 组，原版 1:1）---"]
+    lines = [f"--- 团本奖励一览（{len(pool)} 组）---"]
     for i, row in enumerate(pool[:18], 1):
         lines.append(f"· {row.get('name')} ×{int(row.get('数量', 1) or 1)}"
                      f"（稀有度 {int(row.get('稀有度', 1) or 1)}）")
     if len(pool) > 18:
         lines.append(f"…… 其余 {len(pool) - 18} 组略")
     lines.append("普通团本：仙帝 8 组 / 其它 4 组，每人等额随机、不按贡献。")
-    lines.append("帝尊：不计奖励、不占 CD（原版口径）。")
+    lines.append("帝尊：不计奖励、不占 CD。")
     return "\n".join(lines)
 
 
@@ -461,7 +461,7 @@ def mojun_settle(
         return False, msg, {}
     n = int(rounds)
     if n <= 0 or n > BATCH_LIMIT:
-        return False, f"轮数需在 1~{BATCH_LIMIT} 之间（原版 batch > 999 拒绝）。", {}
+        return False, f"轮数需在 1~{BATCH_LIMIT} 之间。", {}
     free = weekly_left(w, uid, ts)
     if free <= 0:
         return False, f"本周 {WEEKLY_LIMIT} 次额度已用尽，下周一（北京时间 0 点）重置。", {}
@@ -504,7 +504,7 @@ def shutdown(w: dict[str, Any], ts: float) -> str:
     n = len(w["emperor_codes"])
     w["emperor_codes"] = []
     note(w, f"关闭所有讨伐（清 {n} 支帝尊队标记）", ts)
-    return f"已清除 {n} 支帝尊队标记；接线层会关闭全部招募中 / 讨伐中的队伍。"
+    return f"已清除 {n} 支帝尊队标记，并关闭全部招募中或讨伐中的队伍。"
 
 
 def awareness_switch(w: dict[str, Any], mode: str, ts: float) -> str:
@@ -522,7 +522,7 @@ def revive_emperor(w: dict[str, Any], ts: float) -> str:
     w["defeated_at"] = 0.0
     w["awareness"] = "reclaim"
     note(w, "复苏帝尊（回滚永久击杀）", ts)
-    return "帝尊复苏，感知重开（emperor_defeated / defeated_at / awareness 三处同清）。"
+    return "帝尊已复苏，感知重新开启，可以再次组队迎战。"
 
 
 # ------------------------------------------------------------------ 文本
@@ -565,19 +565,19 @@ def system_text(w: Mapping) -> str:
 
 def rules_text() -> str:
     return "\n".join([
-        "--- 迎战帝尊规则（原版取证口径）---",
+        "--- 迎战帝尊规则---",
         f"· 门槛：大帝权柄 {EMPEROR_GATE_21} 档；感知 reclaim 可直接开，confront 需遮天位面未毁。",
         f"· 队伍上限 {MAX_MEMBERS} 人、下限 1 人；队伍码 6 位数字，{TEAM_TTL // 3600}h 逾期自动解散。",
         "· 帝尊线：不计奖励、不占 24h CD；败则道伤 +5 并沉眠 2h，胜则帝尊感知归寂（唯一回滚 #复苏帝尊）。",
         f"· 战斗：真实多人行动条（Boss 按仇恨点名、每 5 大回合群体秘术），上限 {RAID_ROUNDS} 回合。",
         f"· 二阶段：者字秘·极尽，Boss 首次被打空时满血复活且三维 ×{PHASE_MULT:g}。",
         "· 玩家复活：按已学且装备的生机技能顺序逐项尝试；技能未触发会继续尝试后续技能，普通技能成功后本场不再复活。者字秘未圆满可复活 1 次并恢复 100%，圆满后可复活 2 次（100%/55%）。",
-        "· 伤害榜：原版 tuanben 不落伤害账本，本移植补 DPS 账本 + 战报（借鉴 TeamBoss 的 GardenRecord）。",
-        f"· 普通讨伐 CD 24h（原版奖励文案误写 16h）；{MOJUN} 不吃 24h，改令牌 + 自然周 {WEEKLY_LIMIT} 次。",
+        "· 战斗会记录伤害榜和战报；击杀后按当前玩法规则结算。",
+        f"· 普通讨伐冷却 24 小时；{MOJUN} 使用专属令牌，每个自然周最多结算 {WEEKLY_LIMIT} 次。",
         f"· 魔君批量结算：#结算魔君奖励*N（# 可省，N ≤ {BATCH_LIMIT}），每轮 {_format_game_number(MOJUN_STONES)} 灵石 + 5 组奖励。",
-        "· 不做：跨服三指令（#发布跨服团本 / #跨服团本列表 / #化身跨服加入团本）。",
-        "· 本批不做：若陀龙王竞价团（TeamBoss 11 条）→ 已在 W8-D5 的 core/teamboss.py 单独落地；两套状态模型不兼容，勿混用。",
-        "· 原版死链不搬：KilledTime / Reward / Boss_time / list_num / now_time / over_time / checkDateUpdate。",
+        "",
+        "· 迎战帝尊和若陀龙王竞价团是独立玩法，队伍与战斗进度互不共享。",
+        "",
     ])
 
 
@@ -593,7 +593,7 @@ def help_text() -> str:
         "#帝尊状态 / #团本系统状态　个人门槛沉眠 / 全服开关",
         "#团本伤害榜 [队伍码] / #团本战报　DPS 与最近 10 场",
         "#魔君周常 / #结算魔君奖励*N　周额度 / 批量结算（N ≤ 999）",
-        "#团本奖励一览　41 组原版奖励池",
+        "#团本奖励一览　查看团本可获得的奖励",
         "管理员：#开启团本系统 / #关闭团本系统 / #重置所有讨伐CD / #关闭所有讨伐",
         "管理员：#帝尊感知 reclaim|confront / #复苏帝尊（回滚永久击杀）",
         "⚠️ 帝尊线无奖励、无 24h CD；普通团本仍走 #创建讨伐队伍 / #讨伐出手 / #结算团本奖励。",

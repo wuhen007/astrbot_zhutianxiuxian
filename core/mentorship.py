@@ -137,9 +137,9 @@ def task_text(doc: PlayerDoc, master: PlayerDoc, hp: int | None = None) -> str:
     realm = max(0, int(doc.realm_index)) + 1
     body = max(0, int(doc.physique_index)) + 1
     active = ("已完成" if tasks[0] == 2 else
-              f"未完成（当前 {realm}，需达到原版境界等级 {rule['realm']}）",
+              f"未完成（当前 {realm}，需达到境界等级 {rule['realm']}）",
               "已完成" if tasks[1] == 2 else
-              f"未完成（当前 {body}，需达到原版炼体等级 {rule['physique']}）",
+              f"未完成（当前 {body}，需达到炼体等级 {rule['physique']}）",
               "已完成" if tasks[2] == 2 else f"未完成（{rule['task']}）")
     return (f"--- 师徒任务·阶段 {stage}/5 ---\n"
             f"1. 练气等级 ≥{rule['realm']}：{active[0]}\n"
