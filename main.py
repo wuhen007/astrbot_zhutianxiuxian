@@ -17015,7 +17015,8 @@ class ZhutianPlugin(Star):
             return
         y = yuanshi.system_of(doc)
         requested_garden = str(garden or "").strip()
-        g = (requested_garden or yuanshi.market_state(y, time.time()).get("active_garden") or "外园").strip()
+        # 不带档位时总是从外园开始，不沿用上次查看的石园；可再用按钮切换。
+        g = (requested_garden or "外园").strip()
         if g not in yuanshi.GARDENS:
             yield event.plain_result(f"可选档位：{'、'.join(yuanshi.GARDENS)}（默认外园）。")
             return
@@ -17072,15 +17073,12 @@ class ZhutianPlugin(Star):
             "price_unit": yuanshi.GARDENS[g]["currency"], "rows": rows,
             "hint_text": "勘石：#勘石 序号 · 购买：#购石 序号 · 购买后选择 #一刀切 / #层层剥石 / #封源切法",
         }, fallback)
-        if requested_garden:
-            controls = [(f"勘石{i}", f"{CMD_STONE_INSPECT} {i} {g}") for i in range(1, 6)]
-            controls.extend((f"购石{i}", f"{CMD_STONE_BUY} {i} {g}") for i in range(1, 6))
-            controls.append(("源术对决", CMD_SOURCE_DUEL))
-            title = f"【源石坊·{g}·操作】"
-        else:
-            controls = [(garden_name, f"{CMD_STONE_MARKET} {garden_name}")
-                        for garden_name in yuanshi.GARDENS]
-            title = "【源石坊·选择石园】"
+        controls = [(f"勘石{i}", f"{CMD_STONE_INSPECT} {i} {g}") for i in range(1, 6)]
+        controls.extend((f"购石{i}", f"{CMD_STONE_BUY} {i} {g}") for i in range(1, 6))
+        controls.append(("源术对决", CMD_SOURCE_DUEL))
+        controls.extend((f"切换{garden_name}", f"{CMD_STONE_MARKET} {garden_name}")
+                        for garden_name in yuanshi.GARDENS if garden_name != g)
+        title = f"【源石坊·{g}·操作】"
         next_result = self._source_stone_controls(event, controls, title)
         if next_result is not None:
             yield next_result
@@ -20132,6 +20130,18 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d.model_dump())
         async for r in self._smart(event, msg, "无尽劫境"):
             yield r
+        if callable(getattr(self, "_kb", None)):
+            next_row = _uk_row(
+                [_uk_btn("page.cmd", "查看劫途星图", a1=CMD_ENDLESS_MAP)],
+                fallback=CMD_ENDLESS_MAP,
+                timeout=600,
+            )
+            if next_row is not None:
+                yield self._kb_next(
+                    event, "【无尽劫境·下一步】", next_row,
+                    f"下一步：{CMD_ENDLESS_MAP}")
+            else:
+                yield event.plain_result(f"下一步：{CMD_ENDLESS_MAP}")
 
     @filter.command(CMD_ENDLESS_MAP, "劫途星图")
     async def handle_endless_map(self, event: AstrMessageEvent):
@@ -21785,11 +21795,23 @@ class ZhutianPlugin(Star):
         # W34 铺开：已知位面穿梭按钮（≤25 上限内，B10——坐标仍需自由输入）
         known = list(plane.known_of(plane.state_of(doc)) or [])
         if known:
-            btns = [_uk_btn("pl.go", f"✈️ {p}", a1=p, uid=doc.uid)
-                    for p in known[:5]]
-            row = _uk_row(btns, fallback=f"{CMD_PLANE_TRAVEL} 位面名", timeout=600)
-            yield self._kb_next(event, "【诸天星路·穿梭已记忆位面】", row,
-                                f"穿梭：{CMD_PLANE_TRAVEL} 位面名")
+            rows = []
+            for start in range(0, len(known[:25]), 3):
+                places = known[start:start + 3]
+                row = _uk_row(
+                    [_uk_btn("pl.go", f"✈ {place}", a1=place, uid=doc.uid)
+                     for place in places],
+                    fallback=" / ".join(f"{CMD_PLANE_TRAVEL} {place}" for place in places),
+                    timeout=600,
+                )
+                if row is not None:
+                    rows.append(row)
+            title = "【诸天星路·穿梭已记忆位面】点击填入指令并发送。"
+            result = self._kb(event, title, *rows) if rows else None
+            if result is not None and _uk_avail():
+                result.use_markdown(True)
+            yield result if result is not None else event.plain_result(
+                f"穿梭：{CMD_PLANE_TRAVEL} 位面名")
 
     @filter.command(CMD_PLANE_CLUE, "求购位面线索")
     async def handle_plane_clue(self, event: AstrMessageEvent, name: str = ""):
@@ -27672,7 +27694,7 @@ class ZhutianPlugin(Star):
             return
         from .core import bingzi_legacy as bz_mod
         world = await self._bz_open(event)
-        changed, tick_msg = bz_mod.maybe_tick(world, time.time())
+        changed, tick_msg = await self._bz_maybe_tick(world, time.time())
         if changed:
             await self.db.save_calamity(world)
         st = bz_mod.world_of(world)
@@ -27728,6 +27750,37 @@ class ZhutianPlugin(Star):
         from .core import calamity as cal_mod
         return cal_mod.ensure(await self.db.get_calamity())
 
+    async def _bz_maybe_tick(self, world: dict, now: float):
+        """结算时按原版规则跳过已掌握兵字秘的魁首候选。"""
+        from .core import bingzi_legacy as bz_mod
+        active = next((row for row in reversed(bz_mod.world_of(world)["events"])
+                       if row.get("status") == "active"), None)
+        if not active or now < float(active.get("expires_at") or 0):
+            return bz_mod.maybe_tick(world, now)
+
+        # 原版 SecretPlace.settleBingziLegacyRewards 会按排名依次查档，
+        # 已学会兵字秘或已不存在的账号不再占魁首资格。
+        eligible: set[str] = set()
+        participants = active.get("participants") or {}
+        for uid, participant in participants.items():
+            if not isinstance(participant, Mapping) or not participant.get("completed_at"):
+                continue
+            player_uid = str(uid)
+            raw = await self.db.get_player(player_uid)
+            if not raw:
+                continue
+            player = PlayerDoc(**raw)
+            learned = player.ext.get("gongfa") or []
+            if isinstance(learned, str):
+                learned_names = {learned}
+            elif isinstance(learned, (list, tuple, set)):
+                learned_names = {str(name) for name in learned}
+            else:
+                learned_names = set()
+            if bz_mod.TECHNIQUE not in learned_names:
+                eligible.add(player_uid)
+        return bz_mod.maybe_tick(world, now, eligible)
+
     def _bz_response(self, event: AstrMessageEvent, text: str,
                      actions: list[tuple[str, str]]):
         buttons = [_uk_btn("page.cmd", label, a1=command)
@@ -27748,7 +27801,7 @@ class ZhutianPlugin(Star):
             return
         from .core import bingzi_legacy as bz_mod
         world = await self._bz_open(event)
-        changed, _t = bz_mod.maybe_tick(world, time.time())
+        changed, _t = await self._bz_maybe_tick(world, time.time())
         ok, msg = bz_mod.trace_cai_clan(world, doc.uid, doc.name)
         if ok or changed:
             await self.db.save_calamity(world)
@@ -27855,10 +27908,11 @@ class ZhutianPlugin(Star):
             return
         from .core import bingzi_legacy as bz_mod
         world = await self._bz_open(event)
-        changed, tick_msg = bz_mod.maybe_tick(world, time.time())
+        now = time.time()
+        changed, tick_msg = await self._bz_maybe_tick(world, now)
         if changed:
             await self.db.save_calamity(world)
-        winner, ranks = bz_mod.rankings(world)
+        winner, ranks = bz_mod.rankings(world, now=now)
         if not ranks:
             await self.db.save_calamity(world)
             yield self._bz_response(event, "诸天尚无秦门兵字秘传承记录。",
@@ -44123,6 +44177,7 @@ class ZhutianPlugin(Star):
             CMD_STONE_CUT_SEALED: ("handle_stone_cut_sealed", ""),
             CMD_STONE_CONTINUE: ("handle_stone_continue", ""),
             CMD_STONE_BUYBACK: ("handle_stone_buyback", ""),
+            CMD_ENDLESS_MAP: ("handle_endless_map", ""),
             "#丹药楼": ("handle_lou_danyao", "1"),
             "#装备楼": ("handle_lou_zhuangbei", "1"),
             "#功法楼": ("handle_lou_gongfa", "1"),

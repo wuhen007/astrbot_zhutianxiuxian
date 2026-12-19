@@ -58,13 +58,14 @@ def _latest(st: Mapping) -> dict | None:
     return events[-1] if events else None
 
 
-def maybe_tick(world: Mapping, now: float) -> tuple[bool, str]:
+def maybe_tick(world: Mapping, now: float,
+               winner_eligible_uids: set[str] | None = None) -> tuple[bool, str]:
     """惰性推进：到期结算；结算超过 3 天则开启新一届。返回 (是否有变化, 提示)。"""
     st = world_of(world)
     events = st["events"]
     act = _active(st)
     if act and now >= float(act.get("expires_at") or 0):
-        settle(act, now)
+        settle(act, now, winner_eligible_uids)
         save_world(world, st)
         return True, "【秦门兵图·显化已终】本届兵字秘传承已结算，#兵字秘榜 查看排名。"
     if not act:
@@ -107,13 +108,17 @@ def _rank(participants: Mapping) -> list[dict]:
     return rows
 
 
-def settle(ev: dict, now: float) -> None:
+def settle(ev: dict, now: float,
+           winner_eligible_uids: set[str] | None = None) -> None:
     if ev.get("status") == "settled":
         return
     ev["status"] = "settled"
     ev["settled_at"] = float(now)
     ev["rankings"] = _rank(ev.get("participants"))
-    winner = next((r for r in ev["rankings"] if r.get("completed_at")), None)
+    winner = next((r for r in ev["rankings"]
+                   if r.get("completed_at")
+                   and (winner_eligible_uids is None
+                        or str(r.get("uid") or "") in winner_eligible_uids)), None)
     ev["winner"] = {"uid": winner["uid"], "name": winner["name"],
                     "weapon": winner.get("weapon") or ""} if winner else None
 
@@ -242,10 +247,10 @@ def declare_weapon(world: Mapping, uid: str, weapon: str,
                   f"参悟分：{p['score']}｜事件结束时按完成度、参悟分与完成时间择主。")
 
 
-def rankings(world: Mapping) -> tuple[dict | None, list[dict]]:
+def rankings(world: Mapping, now: float | None = None) -> tuple[dict | None, list[dict]]:
     """#兵字秘榜：先惰性结算，返回 (魁首, 排名表)。"""
     st = world_of(world)
-    now = time.time()
+    now = time.time() if now is None else float(now)
     ev = _active(st)
     if ev and now >= float(ev.get("expires_at") or 0):
         settle(ev, now)
