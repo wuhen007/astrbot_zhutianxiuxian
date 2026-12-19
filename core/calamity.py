@@ -22,7 +22,7 @@ import random
 from collections.abc import Mapping
 from typing import Any
 
-from .battle import Unit, spar_full, speed_of, initial_action_bar
+from .battle import Unit, spar_full, spar_full_result, speed_of, initial_action_bar
 
 MAX_ACTIVE = 100
 PAGE_REQUIREMENT = 10
@@ -333,7 +333,8 @@ def battle_calamity(doc: Any, entity: dict, stats: Mapping,
                max(1, int(entity["hp"])), float(entity.get("bao") or 0),
                speed=int(entity.get("speed", entity.get("速度", 100))),
                crit_damage=entity.get("crit_damage", entity.get("暴击伤害")))
-    winner, log, a_hp, b_hp = spar_full(me, foe, rng)
+    battle = spar_full_result(me, foe, rng, preserve_hp_on_timeout=True)
+    winner, log, a_hp, b_hp = battle.as_tuple()
     won = winner == 0
     before = int(entity["hp"])
     entity["hp"] = 0 if won else max(1, int(b_hp or 1))
@@ -347,7 +348,8 @@ def battle_calamity(doc: Any, entity: dict, stats: Mapping,
         "won": won,
         "log": list(log),
         "damage": max(0, before - int(entity["hp"])),
-        "a_hp": max(1, int(a_hp or 1)) if won else 1,
+        "timed_out": battle.timed_out,
+        "a_hp": max(1, int(a_hp or 1)) if won or battle.timed_out else 1,
     }
 
 

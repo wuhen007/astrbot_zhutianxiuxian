@@ -63,10 +63,11 @@ class Fighter:
 
 @dataclass
 class BattleResult:
-    winner: int | None          # 0=A，1=B，None=平局
+    winner: int | None          # 0=A，1=B，None=平局或未决
     log: list[str]
     a_hp: int
     b_hp: int
+    timed_out: bool = False
 
     def as_tuple(self) -> tuple[int | None, list[str], int, int]:
         return self.winner, self.log, self.a_hp, self.b_hp
@@ -711,9 +712,9 @@ def _next_action(sides: list[Fighter], bars: list[int], advance_limit: int) -> t
 def run_1v1(
     a: Fighter, b: Fighter, rng: random.Random,
     max_rounds: int = DEFAULT_MAX_ROUNDS, skip_first: tuple[int, ...] = (),
-    *, opening_log: Sequence[str] = (),
+    *, opening_log: Sequence[str] = (), preserve_hp_on_timeout: bool = False,
 ) -> BattleResult:
-    """按原版速度行动条驱动；满 100 次行动时按双方剩余绝对气血裁决。"""
+    """按速度行动条驱动；超限默认裁决，可选保留双方气血并返回未决。"""
     sides = [a, b]
     hp = [max(0, a.hp), max(0, b.hp)]
     if not all(hp):
@@ -896,7 +897,11 @@ def run_1v1(
         timed_out = True
 
     if winner is None and timed_out:
-        if action_limit < DEFAULT_MAX_ROUNDS:
+        if preserve_hp_on_timeout:
+            log.append(
+                f"战局已达{action_limit}回合上限，本次讨伐未决，双方保留当前气血。"
+            )
+        elif action_limit < DEFAULT_MAX_ROUNDS:
             ratio_a = hp[0] / a.hp if a.hp > 0 else 0.0
             ratio_b = hp[1] / b.hp if b.hp > 0 else 0.0
             if abs(ratio_a - ratio_b) >= 1e-9:
@@ -915,7 +920,7 @@ def run_1v1(
                 hp[0] = hp[1] = 0
                 log.append("双方战至力竭，平局收场！")
     a.hp, b.hp = hp
-    return BattleResult(winner, log, hp[0], hp[1])
+    return BattleResult(winner, log, hp[0], hp[1], timed_out=timed_out)
 
 
 @dataclass

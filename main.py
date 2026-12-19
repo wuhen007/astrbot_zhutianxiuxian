@@ -22535,7 +22535,7 @@ class ZhutianPlugin(Star):
             lines = [
                 "【域外灾厄简报】",
                 f"灾厄：{entity['name']}（{entity.get('type') or '域外灾厄'}）",
-                f"结果：{'伏诛' if res['won'] else '败退'}",
+                f"结果：{'伏诛' if res['won'] else '僵持未决' if res.get('timed_out') else '败退'}",
                 f"交手：{rounds} 回合｜本次造成 {_format_game_number(res['damage'])} 伤害",
                 f"战况：{last_action}",
             ]
@@ -22571,7 +22571,13 @@ class ZhutianPlugin(Star):
                     f"自身气血：{_format_game_number(int(doc.ext.get('hp', 1) or 1))}"
                     f"｜目标剩余：{_format_game_number(int(entity.get('hp', 0) or 0))}"
                     f"/{_format_game_number(int(entity.get('max_hp', 0) or 0))}")
-                lines.append("调息 15 分钟后可再来磨血。")
+                if res.get("timed_out"):
+                    lines.append(
+                        "本次达到行动上限，战斗未决；双方保留当前气血，不发放击杀奖励。"
+                        "调息 15 分钟后可继续讨伐。"
+                    )
+                else:
+                    lines.append("调息 15 分钟后可再来磨血。")
             await self.db.save_player(doc.model_dump())
             if items:
                 await self.db.add_items(doc.uid, items)

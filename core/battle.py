@@ -173,11 +173,11 @@ def attack_harm(atk: int | float, defense: int | float, rng: random.Random,
     return int(damage * rolled), rolled > 1.0
 
 
-def spar_full(
+def spar_full_result(
     a: Unit, b: Unit, rng: random.Random, max_rounds: int = MAX_ROUNDS,
-    skip_first: tuple[int, ...] = (),
-) -> tuple[int | None, list[str], int, int]:
-    """同 spar，另返回双方剩余血量 (winner, log, a_hp_left, b_hp_left)。
+    skip_first: tuple[int, ...] = (), *, preserve_hp_on_timeout: bool = False,
+):
+    """与 spar 相同，但返回完整战斗结果对象，包含未决超时标记。
 
     `run_1v1` 按原版 5000 点行动条和速度选择出手；新效果（护盾/反噬/汲取/技能）
     请使用 `combat.run_1v1` 与 `Fighter.effects`。
@@ -186,7 +186,18 @@ def spar_full(
     from .combat import Fighter, run_1v1
 
     fa, fb = Fighter.from_unit(a), Fighter.from_unit(b)
-    return run_1v1(fa, fb, rng, max_rounds=max_rounds, skip_first=skip_first).as_tuple()
+    return run_1v1(
+        fa, fb, rng, max_rounds=max_rounds, skip_first=skip_first,
+        preserve_hp_on_timeout=preserve_hp_on_timeout,
+    )
+
+
+def spar_full(
+    a: Unit, b: Unit, rng: random.Random, max_rounds: int = MAX_ROUNDS,
+    skip_first: tuple[int, ...] = (),
+) -> tuple[int | None, list[str], int, int]:
+    """同 spar，另返回双方剩余血量 (winner, log, a_hp_left, b_hp_left)。"""
+    return spar_full_result(a, b, rng, max_rounds, skip_first).as_tuple()
 
 
 def spar(
