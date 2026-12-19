@@ -64,6 +64,7 @@ TIANMO_LEGACY_TYPE = "tianmoHuashengLegacy"
 EVENT_NAMES: dict[str, str] = {
     "treasureAppear": "先天灵宝出世",
     "merchantVisit": "云游商人降临",
+    "sectWar": "圣地大战",
     "prodigyRise": "天骄崛起",
     "forbiddenZone": "禁区异动",
     "worldChange": "天地异变",
@@ -325,13 +326,14 @@ def spawn_text(e: Mapping) -> str:
             "白须仙翁": "#白须仙翁",
             "黑衣神秘人": "#黑衣神秘人",
             "绝美仙子": "#求取 问道签",
-        }.get(name, "#诸天大事件")
+        }.get(name, "#位面大事件")
+        merchant_action = "求取红尘仙缘签" if name == "绝美仙子" else "查看限时货单"
         return ("【神秘来客·云游商人】\n"
                 f"{e['plane']} › {e['location']}（{e['x']}, {e['y']}）传来消息：\n"
                 f"{name}悄然现身。{merchant.get('desc') or ''}\n"
                 f"「{merchant.get('special') or '带来诸天奇珍'}」\n"
                 f"赶路方式：#前往 {e['x']},{e['y']}\n"
-                f"抵达后发送「{shop_command}」查看限时货单；事件持续 24 小时。")
+                f"抵达后发送「{shop_command}」{merchant_action}；事件持续 24 小时。")
     if str(e.get("type")) == TIANMO_LEGACY_TYPE:
         return ("【万化天魔传承·万相魔冢】\n"
                 f"{e['plane']} › {e['location']}（{e['x']}, {e['y']}）裂开一道贯穿诸天的魔隙。\n"
@@ -347,7 +349,7 @@ def spawn_text(e: Mapping) -> str:
                 "事件持续 24 小时；完成三种不同试炼并立下道心，结束后按公开评分择主。")
     return (f"【位面大事件 · {EVENT_NAMES.get(str(e['type']), '未知事件')}】\n"
             f"异象现于 {e['plane']} › {e['location']}（{e['x']}, {e['y']}）。\n"
-            f"抵达精确坐标后发送「#参与位面大事件」，可发「#诸天大事件」查看全部。")
+            f"抵达精确坐标后发送「#参与位面大事件」，可发「#位面大事件」查看全部。")
 
 
 def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
@@ -473,7 +475,7 @@ def join(ev: dict, uid: str, name: str, doc: Any, now: float) -> tuple[bool, str
     prune(ev, now)
     live = [e for e in ev["active"] if float(e.get("expires_at") or 0) > now]
     if not live:
-        return False, "当前诸天平静，暂无可参与的位面大事件。可发「#诸天大事件」查看记录。", 0
+        return False, "当前诸天平静，暂无可参与的位面大事件。可发「#位面大事件」查看记录。", 0
     reached = [e for e in live if reach(doc, e)]
     if not reached:
         spots = "；".join(f"{e['plane']} › {e['location']}（{e['x']}, {e['y']}）" for e in live[:3])
@@ -496,8 +498,9 @@ def join(ev: dict, uid: str, name: str, doc: Any, now: float) -> tuple[bool, str
     if merchant is not None:
         name = str((merchant.get("merchant") or {}).get("name") or "云游商人")
         command = {"矮胖道人": "#矮胖道人", "白须仙翁": "#白须仙翁",
-                   "黑衣神秘人": "#黑衣神秘人", "绝美仙子": "#求取 问道签"}.get(name, "#诸天大事件")
-        return False, f"你已抵达{name}所在之地，请发送「{command}」查看限时货单。", 0
+                   "黑衣神秘人": "#黑衣神秘人", "绝美仙子": "#求取 问道签"}.get(name, "#位面大事件")
+        action = "求取问道签" if name == "绝美仙子" else "查看限时货单"
+        return False, f"你已抵达{name}所在之地，请发送「{command}」{action}。", 0
     generic = [e for e in reached if str(e.get("type")) != TIANMO_LEGACY_TYPE]
     if not generic:
         return False, "万相魔冢需通过专属试炼获取传承，请发送「#进入万相魔冢」，不可使用通用参与奖励。", 0
@@ -522,26 +525,116 @@ def _left_text(e: Mapping, now: float) -> str:
     return f"{mins // 60} 小时 {mins % 60} 分" if mins >= 60 else f"{mins} 分钟"
 
 
+def _event_guide(e: Mapping) -> tuple[str, str]:
+    """Return a player-facing event introduction and its implemented commands."""
+    kind = str(e.get("type") or "")
+    if kind == "treasureAppear":
+        name = treasure_name_of(e) or "先天至宝"
+        return (
+            f"先天至宝【{name}】现世，限时开启公开择主；完成不同试炼并立下道心，事件结束后按评分决定归属。",
+            "先发「#观摩灵宝」查看试炼，再发「#夺宝」参与择主。",
+        )
+    if kind == "merchantVisit":
+        merchant = e.get("merchant") if isinstance(e.get("merchant"), Mapping) else {}
+        name = str(merchant.get("name") or "云游商人")
+        commands = {
+            "矮胖道人": "#矮胖道人",
+            "白须仙翁": "#白须仙翁",
+            "黑衣神秘人": "#黑衣神秘人",
+            "绝美仙子": "#求取 问道签",
+        }
+        action = "求取红尘仙缘签" if name == "绝美仙子" else "查看限时货单"
+        special = str(merchant.get("special") or "带来限时商品或专属服务")
+        desc = str(merchant.get("desc") or "云游商人悄然现身")
+        return (
+            f"{name}限时现身：{desc}；{special}。这是商人交易或服务事件，不使用通用参与领奖指令。",
+            f"抵达后发送「{commands.get(name, '#位面大事件')}」{action}。",
+        )
+    if kind == "sectWar":
+        war = e.get("war") if isinstance(e.get("war"), Mapping) else {}
+        sides = war.get("sides") if isinstance(war.get("sides"), Mapping) else {}
+        attacker = sides.get("attacker") if isinstance(sides.get("attacker"), Mapping) else {}
+        defender = sides.get("defender") if isinstance(sides.get("defender"), Mapping) else {}
+        phase = str(war.get("phase") or "神源龙脉争夺")
+        if war.get("mode") == "frontier":
+            intro = "禁区外缘联军集结，目标是稳定裂缝、救出被困修士并摧毁血祭古坛。"
+            join_command = "#圣战站队 联军/中立"
+        else:
+            names = "与".join(str(side.get("name") or "圣地") for side in (attacker, defender))
+            intro = f"{names}围绕神源、矿权和帝阵控制权展开大战；战场行动会影响战局与最终决议。"
+            join_command = "#圣战站队 攻方/守方/中立"
+        return (
+            f"{phase}：{intro}",
+            f"用「#圣战详情」查看战况；发送「{join_command}」加入阵营，再用「#战场行动 行动名」参与。还可投入战资、调查战端并提交战场决议；普通机缘可另用「#参与位面大事件」领取。",
+        )
+    if kind == TIANMO_LEGACY_TYPE:
+        return (
+            "万相魔冢开启天魔传承试炼，只有极道天魔可进入；战胜由自身魔念凝成的万灵怨胎，方可获得传承。",
+            "抵达后发送「#进入万相魔冢」接受试炼。",
+        )
+    if kind == "bingziLegacy":
+        return (
+            "秦门兵图显化，追查蔡族旧事、跟踪月灵公主、辨认石山并以自身之器承接兵道经文；完整传承择优授予，其余参与者可得残卷。",
+            "抵达后发送「#秦门兵图」查看步骤并继续传承。",
+        )
+
+    introductions = {
+        "prodigyRise": "天骄在此地崛起，诸天修士可前来见证并从论道争锋中获得机缘。",
+        "forbiddenZone": "禁区异动引发大道征兆；前往异象源点记录变化，切勿把本事件当作禁区副本入口。",
+        "worldChange": "天地法则随时代变化显现异象；抵达源点可亲历本次天地变化并领取机缘。",
+        "mysteriousRuins": "神秘遗迹现世，前往遗迹坐标进行初步探查并领取机缘。",
+        "coordinateClue": "古老石壁显露残缺星纹；抵达后参与本次事件，可获得修为与血气机缘。",
+        "wenxianClue": "问仙古碑显化，碑上道纹蕴含问仙线索；抵达后参与本次事件，可获得修为与血气机缘。",
+        "emperorLegacy": "大帝传承在此地现世；抵达坐标后参与本次事件，领取相应机缘。",
+    }
+    return (
+        introductions.get(kind, "抵达异象源点，参与本次位面大事件并领取机缘。"),
+        "抵达精确坐标后发送「#参与位面大事件」；普通事件每人每场限参与一次。",
+    )
+
+
+def _event_participant_count(e: Mapping) -> int:
+    participants = {str(uid) for uid in (e.get("participants") or [])}
+    if str(e.get("type") or "") == "sectWar":
+        war = e.get("war") if isinstance(e.get("war"), Mapping) else {}
+        war_participants = war.get("participants") or {}
+        if isinstance(war_participants, Mapping):
+            participants.update(str(uid) for uid in war_participants)
+    if str(e.get("type") or "") == "merchantVisit":
+        participants.update(str(uid) for uid in (e.get("service_uids") or []))
+        for item in (e.get("stock") or []):
+            if isinstance(item, Mapping) and item.get("soldTo"):
+                participants.add(str(item["soldTo"]))
+    return len(participants)
+
+
 def board_lines(ev: dict, now: float, world_year: int, era_name: str = "") -> list[str]:
     prune(ev, now)
-    lines = ["【位面大事件】", f"诸天纪年 {world_year} 年" + (f"｜{era_name}" if era_name else ""),
-             "--- 当前事件 ---"]
+    lines = [
+        "【位面大事件】",
+        f"诸天纪年 {world_year} 年" + (f"｜{era_name}" if era_name else ""),
+        "【玩法介绍】",
+        "时代演化会引发限时异象；事件一般持续 24 小时，同时最多出现 3 个。",
+        "跨位面时先发「#穿梭 位面名」，抵达后发「#抵达」；进入目标位面后用「#前往 x,y」赶到事件坐标。",
+        "到达坐标后，按每条事件下方的参与方式操作。普通事件用「#参与位面大事件」领取修为与等额血气，每人每场一次；灵宝、商人、圣地大战、秦门兵图和万相魔冢使用专属玩法。",
+        "--- 当前事件 ---",
+    ]
     if not ev["active"]:
         lines.append("当前诸天平静，暂无正在发生的大事件。")
     for e in ev["active"]:
-        lines.append(f"· {EVENT_NAMES.get(str(e['type']), '未知事件')}｜"
-                     f"{e['plane']} › {e['location']}（{e['x']}, {e['y']}）")
-        command = ("#进入万相魔冢" if str(e.get("type")) == TIANMO_LEGACY_TYPE
-                   else "#夺宝" if str(e.get("type")) == "treasureAppear"
-                   else "#参与位面大事件")
-        lines.append(f"  剩余 {_left_text(e, now)}｜已参与 {len(e.get('participants') or [])} 人"
-                     f"｜「{command}」")
+        intro, method = _event_guide(e)
+        lines.append(f"· {EVENT_NAMES.get(str(e.get('type')), '未知事件')}｜"
+                     f"{e.get('plane', '未知位面')} › {e.get('location', '未知地点')}"
+                     f"（{e.get('x', '?')}, {e.get('y', '?')}）")
+        lines.append(f"  事件内容：{intro}")
+        lines.append(f"  剩余 {_left_text(e, now)}｜已参与 {_event_participant_count(e)} 人")
+        lines.append(f"  参与方式：{method}")
     lines.append("--- 最近记录 ---")
     if not ev["history"]:
         lines.append("暂无大事件记录。")
     for e in list(reversed(ev["history"]))[:10]:
         lines.append(f"· {EVENT_NAMES.get(str(e['type']), '未知事件')}｜{e['plane']} › {e['location']}"
-                     f"｜纪年 {e.get('world_year', 0)} 年｜{len(e.get('participants') or [])} 人")
+                     f"｜纪年 {e.get('world_year', 0)} 年｜{_event_participant_count(e)} 人")
     lines.append("--- 统计 ---")
     stats = ev.get("stats") or {}
     lines.append("累计触发 " + str(sum(int(v) for v in stats.values())) + " 次｜"
@@ -678,20 +771,20 @@ def history_lines(ev: dict, limit: int = 20) -> list[str]:
     return ["【大事件记录】"] + [
         f"· 纪年 {e.get('world_year', 0)} 年｜{EVENT_NAMES.get(str(e['type']), '未知事件')}"
         f"｜{e.get('plane')} › {e.get('location')}（{e.get('x')}, {e.get('y')}）"
-        f"｜参与 {len(e.get('participants') or [])} 人" for e in rows]
+        f"｜参与 {_event_participant_count(e)} 人" for e in rows]
 
 
 def rules_text() -> str:
-    return ("纪元每推进 2000 诸天年有一次 0.35 概率引动异象；同时最多 3 个活跃事件，"
-            "每个持续 24 小时，历史保留 100 条。事件类型按当前时代加权，"
-            "同类型不重复出现。参与需先到达事件所在位面的精确坐标（「#前往 x,y」），"
-            "再发「#参与位面大事件」，每人每事件一次，"
-            "奖励修为与等额血气：max(1 万, (境界+炼体+秘境×2+2)×5000)。"
-            "超管可发「#引发位面大事件」强制触发、「#清除位面大事件 确认」清场。")
+    return ("位面大事件随时代推进而出现：每 2000 诸天年进行一次触发判定，触发概率为 35%；"
+            "同一时间最多有 3 个事件，每个持续 24 小时，记录保留最近 100 条。"
+            "先用「#穿梭 位面名」前往目标位面并「#抵达」，再用「#前往 x,y」到达事件坐标。"
+            "普通事件发「#参与位面大事件」，每人每场一次；奖励为修为与等额气血，数额随境界、炼体境界和秘境等阶提升。"
+            "先天灵宝、云游商人、圣地大战、秦门兵图和万相魔冢须使用事件页列出的专属指令。")
 
 
 def help_text() -> str:
-    return "「#诸天大事件」看当前/记录/统计，「#大事件记录」看历史，「#参与位面大事件」领取机缘。"
+    return ("「#位面大事件」或「#诸天大事件」查看事件介绍、前往方式、参与方法、最近记录与统计；"
+            "「#大事件记录」查看最近 20 条历史；普通事件抵达坐标后用「#参与位面大事件」领取机缘。")
 
 
 # ---------------------------------------------------------------- 帝关：状态机
