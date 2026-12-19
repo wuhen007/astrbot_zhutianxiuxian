@@ -12,7 +12,7 @@ shortcut（相对原版，均在本 docstring 登记）：
 - 原 Redis 会话/收据（player_set、撤离锁、结算 receipt）单进程 SQLite 下收敛为
   玩家档 ext["xiangu"] + calamity_state["xiangu"] 单例；唯一机缘/机缘格认领以
   claims 表做全服幂等（等价 receipt 的「applied 即不再发」）。
-- 生命周期 cron（2000 年一查）改为指令入口 + #时代 懒推进，状态存
+- 生命周期由时代后台任务按世界年推进，指令入口负责兜底推进；状态存
   calamity_state["xiangu"]["lifecycle"]，世界年取 era.years_total。
 - 血量类伤害原版为绝对值（亿级），端口量级失真 → 改当前血量百分比制；
   奖励公式保留「2000 + 系数×境界²×随机×乘区」形状，系数 ÷1000。
@@ -1412,20 +1412,40 @@ def lifecycle_of(world: Mapping) -> dict[str, Any]:
     lc = world.get("lifecycle")
     if not isinstance(lc, dict):
         lc = {}
+        if isinstance(world, dict):
+            world["lifecycle"] = lc
     lc.setdefault("stage", "closed")            # closed / preparing / open
     lc.setdefault("prep_end_year", 0)
     lc.setdefault("open_year", 0)
     lc.setdefault("close_year", 0)
     lc.setdefault("next_check_year", 0)
+    lc.setdefault("last_tick_year", -1)
     lc.setdefault("session", "")
-    lc.setdefault("prob", 0.05)
+    # Stored value is the probability used on the previous failed attempt.
+    # The original rule starts at 5% base + 10% first-attempt bonus = 15%.
+    lc.setdefault("prob", 0.0)
     return lc
+
+
+def opening_attempt_probability(lc: Mapping) -> float:
+    try:
+        previous = float(lc.get("prob", 0.0) or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        previous = 0.0
+    if previous <= 0:
+        previous = 0.05
+    return min(1.0, max(0.05, previous) + 0.10)
 
 
 def advance_lifecycle(lc: dict, world_year: int, rng: Callable[[], float]) -> str | None:
     """推进一轮：preparing 到期开秘境；open 到期闭合；closed 到 2000 年里程碑掷概率。
     返回 transition：None / 'preparing' / 'opened' / 'closed'。"""
     year = max(0, int(world_year))
+    last_tick_year = lc.get("last_tick_year", -1)
+    last_tick_year = -1 if last_tick_year is None else int(last_tick_year)
+    if year <= last_tick_year:
+        return None
+    lc["last_tick_year"] = year
     stage = lc.get("stage")
     if stage == "preparing":
         if year < int(lc.get("prep_end_year", 0) or 0):
@@ -1435,24 +1455,27 @@ def advance_lifecycle(lc: dict, world_year: int, rng: Callable[[], float]) -> st
         lc["close_year"] = year + LIFE_OPEN_Y
         lc["next_check_year"] = year + LIFE_REOPEN_COOLDOWN_Y
         lc["session"] = f"xiangu-{year}"
-        lc["prob"] = 0.05
+        lc["prob"] = 0.0
         return "opened"
     if stage == "open":
         if year < int(lc.get("close_year", 0) or 0):
             return None
         lc["stage"] = "closed"
         lc["session"] = ""
+        # Do not roll a new round again in the same world year that just closed.
+        lc["next_check_year"] = year + 1
         return "closed"
     # closed
     if year < int(lc.get("next_check_year", 0) or 0):
         return None
     lc["next_check_year"] = year + LIFE_BLOOM_INTERVAL_Y
-    if rng.random() < float(lc.get("prob", 0.05) or 0.05):
-        lc["prob"] = 0.05
+    attempt_probability = opening_attempt_probability(lc)
+    if rng.random() < attempt_probability:
+        lc["prob"] = 0.0
         lc["stage"] = "preparing"
         lc["prep_end_year"] = year + LIFE_PREPARE_Y
         return "preparing"
-    lc["prob"] = min(1.0, float(lc.get("prob", 0.05) or 0.05) + 0.10)
+    lc["prob"] = attempt_probability
     return None
 
 
@@ -1466,7 +1489,7 @@ def lifecycle_brief(lc: Mapping, world_year: int) -> str:
     if stage == "preparing":
         remain = max(0, int(lc.get("prep_end_year", 0)) - year)
         return f"{icon} 仙古花蕾·现世凝聚（尚需 {remain} 年绽放）"
-    probability = min(1.0, max(0.0, float(lc.get("prob", 0.05) or 0.05)))
+    probability = opening_attempt_probability(lc)
     next_check = max(year, int(lc.get("next_check_year", 0) or 0))
     return (f"{icon} 仙古花蕾·沉寂（气运汇聚中；第 {next_check} 世界年再次判定，"
             f"当前开启概率 {probability:.0%}；每次未开启后提高 10%，最高 100%）")

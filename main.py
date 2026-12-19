@@ -28,7 +28,7 @@ from astrbot.api import AstrBotConfig, logger
 import astrbot.api.message_components as _qq_components
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools, register
-from .ui_kit import btn as _uk_btn, row as _uk_row, kb_result as _uk_kb, own as _uk_own, data_ok as _uk_data, encode_size_ok as _uk_size, available as _uk_avail
+from .ui_kit import btn as _uk_btn, row as _uk_row, kb_result as _uk_kb, own as _uk_own, data_ok as _uk_data, encode_size_ok as _uk_size, available as _uk_avail, md_text as _uk_md_text
 from .core import dispatch as dispatch_mod, wallet as wallet_mod
 
 from .core.player import PlayerDoc, create_player, next_realm_entry, realm_entry
@@ -1952,6 +1952,7 @@ class ZhutianPlugin(Star):
         self._world_boss_lock = asyncio.Lock()
         # 自动巡界与玩家操作共用全服状态锁，避免重复开启、重复结算。
         self._rift_lock = asyncio.Lock()
+        self._xiangu_notice_lock = asyncio.Lock()
         self._boss_spawn_last_try = 0.0
         plugin_data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         legacy_data_dir = plugin_data_dir.parent / 'zhutian'
@@ -2349,7 +2350,8 @@ class ZhutianPlugin(Star):
         await self.db.close()
         await render.shutdown()
 
-    async def _push_to_subscribers(self, category: str, text: str) -> bool:
+    async def _push_to_subscribers(self, category: str, text: str,
+                                   keyboard: Any | None = None) -> bool:
         if not text:
             return False
         from astrbot.api.event import MessageChain
@@ -2369,9 +2371,14 @@ class ZhutianPlugin(Star):
                 continue
             try:
                 self._remember_qq_group_scene(platform_id, gid)
+                chain = [Plain(_uk_md_text(text) if keyboard else text)]
+                if keyboard is not None:
+                    chain.append(keyboard)
+                    message = MessageChain(chain=chain).use_markdown(True)
+                else:
+                    message = MessageChain(chain=chain)
                 await self.context.send_message(
-                    f"{platform_id}:GroupMessage:{gid}",
-                    MessageChain(chain=[Plain(text)]),
+                    f"{platform_id}:GroupMessage:{gid}", message,
                 )
                 delivered = True
             except Exception as e:  # 单群失败不影响其它群（QQ 主动消息有额度限制）
@@ -2799,13 +2806,16 @@ class ZhutianPlugin(Star):
                         first_year = max(0, int(info["new"].get("years_total", 0) or 0)
                                          - int(info["years"]))
                         for tick_index in range(int(info["ticks"])):
+                            tick_year = first_year + (tick_index + 1) * step
                             await self._realm_event_era_tick(
-                                first_year + (tick_index + 1) * step, now,
-                                notify=not quiet)
+                                tick_year, now, notify=not quiet)
+                            await self._xg_world(
+                                world_year=tick_year, notify=False)
                     # 静默时照常推进世界年份和时代状态，只延后群播报。
                     if quiet:
                         continue
                     await self._flush_pending_realm_event_broadcasts()
+                    await self._flush_xiangu_lifecycle_notice()
                     key = era_mod.era_key(st)
                     changed_text = era_mod.push_text(info)
                     crossed = (key != getattr(self, "_last_era_push_key", "") and self._last_era_push_key)
@@ -3438,7 +3448,15 @@ class ZhutianPlugin(Star):
                         "【诸天修仙 · 每日刷新】\n"
                         "#修仙签到 / #获取每日任务 已刷新，道友们今天也别忘了修行。"
                     )
-                    await self._push_to_subscribers("daily", text)
+                    keyboard = None
+                    if _uk_avail():
+                        keyboard = _uk_row(
+                            [_uk_btn("page.cmd", "修仙签到", a1=CMD_SIGN),
+                             _uk_btn("page.cmd", "获取每日任务", a1=CMD_TASK_GET)],
+                            fallback="#修仙签到 / #获取每日任务",
+                            timeout=24 * 60 * 60,
+                        )
+                    await self._push_to_subscribers("daily", text, keyboard)
                 await asyncio.sleep(20)
         except asyncio.CancelledError:
             pass
@@ -22472,14 +22490,19 @@ class ZhutianPlugin(Star):
         if not arg:
             yield event.plain_result("用法：#讨伐域外灾厄 编号（编号见 #域外灾厄）")
             return
+        stats = self._stats(doc)
+        hp_cur, hp_max = self._hp_pair(doc)
+        if hp_cur <= 0:
+            yield event.plain_result(
+                "你重伤倒地，先使用 #打坐疗伤、#疗伤或气血丹药恢复，再来讨伐。"
+            )
+            return
         now = time.time()
         last = float(doc.ext.get("calamity_battle_at") or 0)
         if now - last < calamity.BATTLE_CD_SECONDS:
             left = int(calamity.BATTLE_CD_SECONDS - (now - last)) // 60 + 1
             yield event.plain_result(f"你刚经历一场大战，需调息 {left} 分钟。")
             return
-        stats = self._stats(doc)
-        hp_cur = max(1, int(doc.ext.get("hp") or stats.hp))
         rng = random.Random()
         async with self.db.transaction():
             state = calamity.ensure(await self.db.get_calamity())
@@ -22491,7 +22514,7 @@ class ZhutianPlugin(Star):
                 "atk": stats.atk, "defense": stats.defense, "hp": hp_cur, "bao": stats.bao,
             }, rng, now)
             doc.ext["calamity_battle_at"] = now
-            doc.ext["hp"] = max(1, res["a_hp"]) if not res["won"] else int(stats.hp)
+            doc.ext["hp"] = min(hp_max, max(1, int(res["a_hp"])))
             items: dict[str, int] = {}
             log_lines = [str(line) for line in (res.get("log") or ())
                          if str(line).strip()]
@@ -36622,15 +36645,49 @@ class ZhutianPlugin(Star):
 
     async def _pe_save(self, doc: PlayerDoc, delta: dict | None = None,
                        calamity: dict | None = None):
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            for name, qty in (delta or {}).items():
-                if qty > 0:
-                    await self.db.add_items(doc.uid, {name: qty})
-                elif qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
-            if calamity is not None:
-                await self.db.save_calamity(calamity)
+        async def persist(calamity_doc: dict | None = None):
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+                for name, qty in (delta or {}).items():
+                    if qty > 0:
+                        await self.db.add_items(doc.uid, {name: qty})
+                    elif qty < 0:
+                        await self.db.remove_item(doc.uid, name, -qty)
+                if calamity_doc is not None:
+                    await self.db.save_calamity(calamity_doc)
+
+        if calamity is not None and isinstance(calamity.get("xiangu"), dict):
+            async with self.db.calamity_lock:
+                latest = await self.db.get_calamity()
+                await persist(self._merge_xiangu_lifecycle_snapshot(calamity, latest))
+        else:
+            await persist(calamity)
+
+    @staticmethod
+    def _merge_xiangu_lifecycle_snapshot(snapshot: dict, latest: dict) -> dict:
+        """Keep the newest lifecycle/notice when a gameplay handler saves an older world snapshot."""
+        merged = dict(latest)
+        merged.update(snapshot)
+        incoming_world = snapshot.get("xiangu")
+        latest_world = latest.get("xiangu")
+        if not isinstance(incoming_world, dict):
+            return merged
+        incoming_world = dict(incoming_world)
+        if isinstance(latest_world, Mapping):
+            for key in ("lifecycle", "lifecycle_notice"):
+                if key in latest_world:
+                    incoming_world[key] = copy.deepcopy(latest_world[key])
+                else:
+                    incoming_world.pop(key, None)
+        merged["xiangu"] = incoming_world
+        return merged
+
+    async def _save_xiangu_lifecycle_snapshot(self, snapshot: dict) -> None:
+        async with self.db.calamity_lock:
+            latest = await self.db.get_calamity()
+            merged = self._merge_xiangu_lifecycle_snapshot(snapshot, latest)
+            async with self.db.transaction():
+                await self.db.save_calamity(merged)
 
     _BTN_MSGS: dict = {}          # 按钮点击事件的合成指令串（id(event) → str）
 
@@ -41612,7 +41669,41 @@ class ZhutianPlugin(Star):
 
     # ================================================================ W25：仙古秘境（网格引擎）
 
-    async def _xg_world(self, advance: bool = True):
+    @staticmethod
+    def _xiangu_lifecycle_notice_is_current(world: Mapping, notice: Mapping) -> bool:
+        lc = world.get("lifecycle")
+        if not isinstance(lc, Mapping):
+            return False
+        if str(lc.get("last_transition_id") or "") != str(notice.get("id") or ""):
+            return False
+        return str(lc.get("last_transition") or "") == str(notice.get("stage") or "")
+
+    async def _flush_xiangu_lifecycle_notice(self) -> None:
+        """Send the latest still-current lifecycle transition outside calamity_lock."""
+        async with self._xiangu_notice_lock:
+            async with self.db.calamity_lock:
+                cal = await self.db.get_calamity()
+                world = xgm_mod.world_state(cal)
+                notice = world.get("lifecycle_notice")
+                if not isinstance(notice, Mapping):
+                    return
+                if not self._xiangu_lifecycle_notice_is_current(world, notice):
+                    world.pop("lifecycle_notice", None)
+                    cal["xiangu"] = world
+                    async with self.db.transaction():
+                        await self.db.save_calamity(cal)
+                    return
+                notice = dict(notice)
+                world.pop("lifecycle_notice", None)
+                cal["xiangu"] = world
+                async with self.db.transaction():
+                    await self.db.save_calamity(cal)
+            await self._push_to_subscribers(
+                "game", f"{notice['text']}\n发送 #仙古秘境 查看当前秘境情况。",
+            )
+
+    async def _xg_world(self, advance: bool = True, *, world_year: int | None = None,
+                        notify: bool = True):
         """读全服仙古世界态（calamity_state["xiangu"]）并懒推进生命周期。
 
         返回 (cal, world, note)：note 为生命周期跃迁播报（无则空串）。
@@ -41620,31 +41711,41 @@ class ZhutianPlugin(Star):
         async with self.db.calamity_lock:
             cal = await self.db.get_calamity()
             world = xgm_mod.world_state(cal)
+            before = copy.deepcopy(world)
+            world.setdefault("claims", {})
             note = ""
             if advance:
-                era_st = await self._era_state()
-                year = int(era_st.get("years_total", 0) or 0)
+                if world_year is None:
+                    era_st = await self._era_state()
+                    year = int(era_st.get("years_total", 0) or 0)
+                else:
+                    year = max(0, int(world_year))
                 lc = xgm_mod.lifecycle_of(world)
                 tr = xgm_mod.advance_lifecycle(lc, year, random.Random(f"xiangu:lifecycle:{year}"))
                 if tr:
-                    world["lifecycle"] = lc
                     note = {"preparing": "🌱 仙古花蕾现世，正在凝聚——千年后绽放！",
                             "opened": "🌺 三千道州气运汇聚，仙古花蕾绽放，秘境开启！",
                             "closed": "❄️ 万年一期，仙古秘境重归沉寂。"}.get(tr, "")
-                    # 跃迁当场落库：即使随后被门槛拦下，概率推进/花蕾阶段也不丢
-                    cal["xiangu"] = world
-                    await self.db.save_calamity(cal)
+                    notice_id = {
+                        "preparing": f"preparing:{int(lc.get('prep_end_year', 0) or 0)}",
+                        "opened": f"opened:{lc.get('session') or year}",
+                        "closed": f"closed:{int(lc.get('close_year', 0) or year)}",
+                    }.get(tr, f"{tr}:{year}")
+                    lc["last_transition"] = tr
+                    lc["last_transition_id"] = notice_id
+                    world["lifecycle_notice"] = {
+                        "id": notice_id, "stage": tr, "text": note,
+                    }
                     # 审计 #12：轮次闭合后清理该轮一次性认领（机缘格/NPC 死亡）
                     if tr == "closed" and world.get("lifecycle", {}).get("open_year"):
                         xgm_mod.prune_round_claims(world, f"xiangu-{world['lifecycle']['open_year']}")
-                        await self.db.save_calamity(cal)
-            world.setdefault("claims", {})
             cal["xiangu"] = world
-        if note:
-            await self._push_to_subscribers(
-                "game",
-                f"{note}\n发送 #仙古秘境 查看当前秘境情况。",
-            )
+            if world != before:
+                # Persist probability-only failed rolls and lifecycle initialization as well
+                # as visible phase transitions, before any announcement attempt.
+                await self.db.save_calamity(cal)
+        if notify and not self._night_quiet(time.time()):
+            await self._flush_xiangu_lifecycle_notice()
         return cal, world, note
 
     def _xg_battle_fn(self, doc: PlayerDoc):
@@ -41754,7 +41855,7 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        cal, world, _note = await self._xg_world(advance=False)
+        cal, world, _note = await self._xg_world()
         lc = xgm_mod.lifecycle_of(world)
         st = xgm_mod.state_of(doc)
         era_st = await self._era_state()
@@ -41962,7 +42063,6 @@ class ZhutianPlugin(Star):
         st = xgm_mod.state_of(doc)
         era_st = await self._era_state()
         text = xgm_mod.goal_text(doc, st, lc, int(era_st.get("years_total", 0) or 0))
-        await self.db.save_calamity(cal)
         async for r in self._smart(event, text, "秘境目标"):
             yield r
 
@@ -42361,7 +42461,7 @@ class ZhutianPlugin(Star):
         cal, world, _note = await self._xg_world(advance=False)
         st = xgm_mod.state_of(doc)
         xc_mod.sync_rep_board(world, doc, st)
-        await self.db.save_calamity(cal)
+        await self._save_xiangu_lifecycle_snapshot(cal)
         yield event.plain_result(xc_mod.faction_rank_text(world))
 
     @filter.command(CMD_XGN_OFFER, "献祭道种 [名]（换善良声望+道韵+源石）")
@@ -42491,10 +42591,13 @@ class ZhutianPlugin(Star):
                     text, _ev2 = xc_mod.arena_pvp_apply(doc, me_st, rival_doc, rival_st, world,
                                                         round_id, False, log,
                                                         random.Random(f"{doc.uid}:pvpr:{now_ms}"))
-                async with self.db.transaction():
-                    await self.db.save_player(doc.model_dump())
-                    await self.db.save_player(rival_doc.model_dump())
-                    await self.db.save_calamity(cal)
+                async with self.db.calamity_lock:
+                    latest = await self.db.get_calamity()
+                    merged_cal = self._merge_xiangu_lifecycle_snapshot(cal, latest)
+                    async with self.db.transaction():
+                        await self.db.save_player(doc.model_dump())
+                        await self.db.save_player(rival_doc.model_dump())
+                        await self.db.save_calamity(merged_cal)
         async for r in self._smart(event, text, "秘境对决"):
             yield r
 
@@ -42509,7 +42612,7 @@ class ZhutianPlugin(Star):
         st = xgm_mod.state_of(doc)
         cal, world, _note = await self._xg_world(advance=False)
         xc_mod.register_infamy(world, doc, st)
-        await self.db.save_calamity(cal)
+        await self._save_xiangu_lifecycle_snapshot(cal)
         yield event.plain_result(xc_mod.infamy_text(doc, st))
 
     @filter.command(CMD_XGM_BOUNTY, "秘境悬赏榜（凶名≥50 登榜）")
@@ -42523,7 +42626,7 @@ class ZhutianPlugin(Star):
         st = xgm_mod.state_of(doc)
         cal, world, _note = await self._xg_world(advance=False)
         xc_mod.register_infamy(world, doc, st)
-        await self.db.save_calamity(cal)
+        await self._save_xiangu_lifecycle_snapshot(cal)
         yield event.plain_result(xc_mod.bounty_text(world, doc, st))
 
     @filter.command(CMD_XGM_KRANK, "秘境杀戮榜（全服击杀 Top10）")
@@ -42838,7 +42941,7 @@ class ZhutianPlugin(Star):
             world = xgm_mod.world_state(cal)
             yield event.plain_result(xbd_mod.list_text(world))
             cal["xiangu"] = world
-            await self.db.save_calamity(cal)
+        await self._save_xiangu_lifecycle_snapshot(cal)
 
     @filter.command(CMD_XBD_EXPLORE, "探索仙遗宝地 序号（20 分钟冷却）")
     async def handle_xbd_explore(self, event: AstrMessageEvent, idx: str = ""):
