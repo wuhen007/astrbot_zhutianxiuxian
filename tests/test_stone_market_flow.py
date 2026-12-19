@@ -1,11 +1,55 @@
 import random
 import unittest
 
-from core import yuanshi
+from core import grand_universe, refine_treasure, shangcang, yuanshi
 from core.player import PlayerDoc
 
 
 class StoneMarketFlowTests(unittest.TestCase):
+    def test_legacy_numeric_yuanshi_balance_is_preserved_and_displayed(self):
+        amount = 16_098_390_000
+        doc = PlayerDoc(uid="legacy-yuanshi", ext={"yuanshi": amount})
+
+        wallet = yuanshi.system_of(doc)
+        text = yuanshi.market_text("地字号", [], wallet, 1_800_000_000.0)
+
+        self.assertEqual(wallet["amount"], amount)
+        self.assertIn("源石余额：160.98亿", text)
+
+    def test_existing_yuanshi_market_fields_survive_account_snapshot(self):
+        market = {"date": "2026-12-19", "active_garden": "地字号", "pending": {"phase": "choose"}}
+        doc = PlayerDoc(uid="structured-yuanshi", ext={"yuanshi": {
+            "amount": 16_098_390_000, "market": market, "ledger": [{"source": 100}],
+        }})
+
+        wallet = yuanshi.system_of(doc)
+
+        self.assertEqual(wallet["amount"], 16_098_390_000)
+        self.assertEqual(wallet["market"], market)
+        self.assertEqual(wallet["ledger"], [{"source": 100}])
+        self.assertIsNot(wallet["market"], doc.ext["yuanshi"]["market"])
+
+    def test_other_source_spending_paths_keep_account_dictionary(self):
+        doc = PlayerDoc(uid="legacy-spend", stones=100_000_000,
+                        realm_index=20, exp=20_000_000_000_000,
+                        ext={"yuanshi": 300_000_000, "xueqi": 20_000_000_000_000,
+                             "dibing": {"name": "混沌钟"},
+                             "lingbao_canpian": {"混沌钟": 20},
+                             "grand_universe": {"aura": 1000, "dungeons": []}})
+
+        self.assertEqual(shangcang.have_of(doc)["源石"], 300_000_000)
+        shangcang.pay(doc, {"源石": 10_000_000})
+        self.assertEqual(doc.ext["yuanshi"]["amount"], 290_000_000)
+
+        ok, message = refine_treasure.refine(doc, "混沌钟")
+        self.assertTrue(ok, message)
+        self.assertEqual(doc.ext["yuanshi"]["amount"], 270_000_000)
+
+        ok, message, _ = grand_universe.derive_dungeon(
+            doc, doc.ext["grand_universe"], "新宇宙秘境")
+        self.assertTrue(ok, message)
+        self.assertEqual(doc.ext["yuanshi"]["amount"], 170_000_000)
+
     def test_garden_and_inspection_usage_persist_per_shanghai_day(self):
         now = 1_800_000_000.0
         y = yuanshi.system_of(PlayerDoc(uid="u1", ext={}))

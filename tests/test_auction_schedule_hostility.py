@@ -1,6 +1,7 @@
 import random
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from core import auction
 
@@ -99,6 +100,19 @@ class AuctionScheduleAndHostilityTests(unittest.TestCase):
         self.assertEqual(w["official"]["tianjiaoBidder"], "仇恨者")
         self.assertEqual(w["official"]["tianjiaoCounteredPlayers"], ["42"])
         self.assertEqual(auction.apply_tianjiao_counterbid(w, "official", "仇恨者", "42", rng, 130), (False, 111))
+
+    def test_player_bidder_name_is_saved_and_shown_in_panel(self):
+        world = {"official": {"id": "lot-1", "name": "神药", "start": 100, "price": 100,
+                              "bidder": "0", "bid_ts": 1000}}
+        player = SimpleNamespace(uid="player-1", name="青云客", stones=1000, ext={})
+
+        ok, message, _ = auction.bid(world, player, "official", "", 1100, random.Random(1))
+        panel = auction.panel(world, "official", 1100)
+
+        self.assertTrue(ok, message)
+        self.assertIn("青云客", message)
+        self.assertEqual(world["official"]["bidder_name"], "青云客")
+        self.assertIn("最高：青云客", panel)
 
 
 if __name__ == "__main__":
