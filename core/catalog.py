@@ -259,7 +259,7 @@ def where_to_get(
     extra_sources: Sequence[tuple[str, Any]] = (),
     box_rows: Sequence[Mapping] = (),
 ) -> list[str]:
-    """反查实际接入的物品来源，并把配置了但未接通的盒子奖池单独标明。"""
+    """反查物品来源，并说明包含该物品的可开宝盒奖项档。"""
     outs: list[str] = []
     def add(source: str) -> None:
         if source and source not in outs:
@@ -310,7 +310,7 @@ def where_to_get(
             except (TypeError, ValueError):
                 rate = 0.0
             chance = f"，该奖项档概率约 {rate:.0%}" if rate > 0 else ""
-            add(f"盒子配置奖池：「{box_name}」{chance}（当前通用开盒未接通）")
+            add(f"宝盒「{box_name}」包含该奖励{chance}，档内物品随机抽取")
     return outs or ["暂无已知渠道：可试试 #商店 搜索或向道友收购。"]
 
 

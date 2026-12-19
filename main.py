@@ -25974,7 +25974,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         import re as _re
-        text = (event.get_message_str() or "").replace(" ", "").replace("*", "").strip()
+        text = _re.sub(r"\s+", "", (event.get_message_str() or "").replace("*", "")).lstrip("#")
         pattern = {"cultivate": r"^以(.+)修炼元神$", "refine": r"^以(.+)淬炼元神$",
                    "burst": r"^以(.+)元神爆发$", "guard": r"^以(.+)元神护体$"}[kind]
         m = _re.match(pattern, text)
@@ -25990,7 +25990,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "元神法门"):
             yield r
 
-    @filter.regex(r"^以.+修炼元神$")
+    @filter.regex(r"^#?以.+修炼元神$")
     @_serialized_player_command
     @_yuanshen_ui_response
     async def handle_ys_cultivate(self, event: AstrMessageEvent):
@@ -25999,7 +25999,7 @@ class ZhutianPlugin(Star):
         async for r in self._ys_skill(event, "cultivate"):
             yield r
 
-    @filter.regex(r"^以.+淬炼元神$")
+    @filter.regex(r"^#?以.+淬炼元神$")
     @_serialized_player_command
     @_yuanshen_ui_response
     async def handle_ys_refine(self, event: AstrMessageEvent):
@@ -26008,7 +26008,7 @@ class ZhutianPlugin(Star):
         async for r in self._ys_skill(event, "refine"):
             yield r
 
-    @filter.regex(r"^以.+元神爆发$")
+    @filter.regex(r"^#?以.+元神爆发$")
     @_serialized_player_command
     @_yuanshen_ui_response
     async def handle_ys_burst(self, event: AstrMessageEvent):
@@ -26017,7 +26017,7 @@ class ZhutianPlugin(Star):
         async for r in self._ys_skill(event, "burst"):
             yield r
 
-    @filter.regex(r"^以.+元神护体$")
+    @filter.regex(r"^#?以.+元神护体$")
     @_serialized_player_command
     @_yuanshen_ui_response
     async def handle_ys_guard(self, event: AstrMessageEvent):

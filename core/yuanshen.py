@@ -485,6 +485,9 @@ def _check(doc: Any, skill: str, want: str, now: float) -> tuple[dict | None, st
     if not has_skill(doc, name):
         return None, f"你尚未掌握「{name}」（精神宇宙的功法掉落可得）。"
     if str(cfg.get("type")) != want:
+        if str(cfg.get("type")) == "神游":
+            return None, (f"「{name}」属于神游类法门，不能用于{TYPE_LABEL.get(want, want)}操作；"
+                          "其探索加成会在 #精神宇宙 的神游探索中生效。")
         return None, f"「{name}」是{TYPE_LABEL.get(str(cfg.get('type')), '其他')}法门，请用对应指令。"
     st = ensure(doc)
     left = _cd_left(st, name, now)
