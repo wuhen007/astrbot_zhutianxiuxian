@@ -75,7 +75,8 @@ class RepositoryCiContractTests(unittest.TestCase):
         self.assertTrue(QUICK_TESTS)
         self.assertEqual(len(QUICK_TESTS), len(set(QUICK_TESTS)))
         self.assertTrue(set(QUICK_TESTS) <= expected)
-        self.assertTrue(set(COMPATIBILITY_TESTS) <= set(QUICK_TESTS))
+        self.assertTrue(set(COMPATIBILITY_TESTS) <= expected)
+        self.assertTrue(set(COMPATIBILITY_TESTS).isdisjoint(QUICK_TESTS))
 
     def test_pushes_use_the_fast_gate_while_pull_requests_keep_full_suite(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -93,16 +94,10 @@ class RepositoryCiContractTests(unittest.TestCase):
         self.assertIn("COMPAT_RESULT: ${{ needs.compatibility-smoke.result }}", required_gate)
         self.assertIn('[[ "$FULL_REQUIRED" == "true" && "$FULL_RESULT" != "success" ]]', required_gate)
 
-    def test_broad_legacy_audit_runs_only_on_schedule_or_manual_dispatch(self):
+    def test_legacy_selfcheck_is_manual_only_and_not_a_required_ci_job(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        legacy = workflow.split("  legacy-compatibility:", 1)[1].split("  required-gate:", 1)[0]
-        required = workflow.split("  required-gate:", 1)[1]
-        self.assertIn(
-            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
-            legacy,
-        )
-        self.assertIn("python tests/legacy_selfcheck.py", legacy)
-        self.assertNotIn("legacy-compatibility", required)
+        self.assertNotIn("legacy-compatibility:", workflow)
+        self.assertNotIn("legacy_selfcheck.py", workflow)
 
     def test_parked_draft_files_are_outside_the_required_test_glob(self):
         parked = sorted((ROOT / "tests").glob("draft_test_*.py"))
