@@ -21836,7 +21836,7 @@ class ZhutianPlugin(Star):
             "【巡界司急报·限时裂界】\n"
             f"{plane_name}出现「{name}」！\n"
             f"入口：{location}（坐标 {x},{y}）\n"
-            f"裂界将在 {left} 后闭合。抵达对应位面并到达入口后，消耗巡界玉符发送 #进入裂界。\n"
+            f"裂界将在 {left} 后闭合。抵达对应位面和入口后发送 #进入裂界；每处首次免费，重入消耗巡界玉符。\n"
             "进入后可选择 #裂界稳阵、#裂界寻宝 或 #裂界强攻；越深入收益越高，"
             "失败时仅保留一半战利品。可先用 #巡界签到 领取玉符。"
         )
@@ -21956,7 +21956,7 @@ class ZhutianPlugin(Star):
                 f"「{item.get('name', '裂界')}」位于{item.get('plane', '未知位面')}·"
                 f"{item.get('location', '未知入口')}（{item.get('x', '?')}, {item.get('y', '?')}），剩余 {left}。"
             )
-        lines.append("先前往对应位面并抵达入口坐标，再发送 #进入裂界；进入需消耗巡界玉符。")
+        lines.append("先前往对应位面并抵达入口坐标，再发送 #进入裂界；每处裂界首次免费，重入需巡界玉符。")
         return "\n".join(lines)
 
     async def _rift_controls(self, event, doc: PlayerDoc | None, source: str = ""):
@@ -22055,7 +22055,10 @@ class ZhutianPlugin(Star):
                     "y": int(rift_info.get("y", -1) or 0),
                 }
                 if coords == target_coords:
-                    actions.append(("进入裂界", CMD_RIFT_ENTER))
+                    needs_pass = rift.entry_requires_pass(state, doc, now)
+                    inventory = await self.db.get_inventory(doc.uid) if needs_pass else {}
+                    if not needs_pass or int(inventory.get("巡界玉符", 0) or 0) >= 1:
+                        actions.append(("进入裂界", CMD_RIFT_ENTER))
                 else:
                     actions.append(("前往入口", f"{CMD_PLANE_GO} {target_coords['x']},{target_coords['y']}"))
         sign = rift.sign_state(doc)
@@ -22182,10 +22185,11 @@ class ZhutianPlugin(Star):
             async with self.db.transaction(immediate=True):
                 inventory = await self.db.get_inventory(doc.uid)
                 has_pass = int(inventory.get("巡界玉符", 0) or 0) >= 1
+                requires_pass = rift.entry_requires_pass(g, doc, now)
                 doc_before = doc.model_copy(deep=True)
                 state_before = copy.deepcopy(g)
                 ok, msg = rift.join(g, doc, now, has_pass=has_pass)
-                if ok and not await self.db.remove_item(doc.uid, "巡界玉符", 1):
+                if ok and requires_pass and not await self.db.remove_item(doc.uid, "巡界玉符", 1):
                     # 与状态变化同时回滚内存快照，确保扣券失败绝不获得入场记录。
                     doc = doc_before
                     g = state_before
@@ -32232,7 +32236,23 @@ class ZhutianPlugin(Star):
             f"（{known.get('class', '?')}/{known.get('type', '')}，售 {known.get('出售价', 0)}）"
             if known else "（索引中无此物）"
         )
-        yield event.plain_result(head + "\n" + "\n".join(f"· {s}" for s in sources))
+        lines = [head]
+        if known:
+            purpose = catalog.item_purpose(known)
+            if len(purpose) > 240:
+                purpose = purpose[:237].rstrip() + "…"
+            lines.extend([
+                f"作用：{purpose}",
+                "使用：" + catalog.item_usage(
+                    known,
+                    recipes=self.craftable,
+                    forge_recipes=self.forge_recipes,
+                    synthesis_recipes=self.content.table("item/合成列表") or [],
+                ),
+            ])
+        lines.append("获取渠道：")
+        lines.extend(f"· {source}" for source in sources)
+        yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_IMPERIAL, "帝兵认主")
     async def handle_imperial(self, event: AstrMessageEvent, item_name: str = ""):

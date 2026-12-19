@@ -44,27 +44,27 @@ ERAS: tuple[dict[str, Any], ...] = (
     {
         "name": "神话时代", "icon": "✨",
         "desc": "天地初开，神灵显化。灵药遍地，异兽横行。大道法则清晰可见，凡人亦可感悟天道至理。",
-        "qi_rate": 0.25, "body_rate": 0.10, "qi_cost": 0.4, "body_cost": 0.3,
+        "qi_rate": 0.25, "body_rate": 0.25, "qi_cost": 0.4, "body_cost": 0.4,
     },
     {
         "name": "太古时代", "icon": "⚔️",
         "desc": "神魔大战，万族并起。武道昌盛，血脉之力如江河奔涌。顶级修士可掌阴阳五行，移山填海。",
-        "qi_rate": 0.10, "body_rate": 0.25, "qi_cost": 0.6, "body_cost": 0.5,
+        "qi_rate": 0.10, "body_rate": 0.10, "qi_cost": 0.6, "body_cost": 0.6,
     },
     {
         "name": "天命时代", "icon": "🌌",
         "desc": "天命既明，规则既定。各族鼎立，宗门林立。灵气平稳有序，强者辈出。",
-        "qi_rate": 0.0, "body_rate": 0.0, "qi_cost": 1.0, "body_cost": 0.9,
+        "qi_rate": 0.0, "body_rate": 0.0, "qi_cost": 1.0, "body_cost": 1.0,
     },
     {
         "name": "末法时代", "icon": "🌑",
         "desc": "天道倾斜，灵气枯竭。规则崩坏，修行之途日渐艰难。仙路渐闭，凡人武道崛起。",
-        "qi_rate": -0.10, "body_rate": 0.15, "qi_cost": 1.8, "body_cost": 1.6,
+        "qi_rate": -0.10, "body_rate": -0.10, "qi_cost": 1.8, "body_cost": 1.8,
     },
     {
         "name": "绝灵时代", "icon": "💀",
         "desc": "天地寂灭，灵气断绝。末法终结，万物归凡。曾经的修仙之道已成传说。",
-        "qi_rate": -0.30, "body_rate": -0.35, "qi_cost": 3.0, "body_cost": 2.8,
+        "qi_rate": -0.30, "body_rate": -0.30, "qi_cost": 3.0, "body_cost": 3.0,
     },
 )
 

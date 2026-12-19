@@ -2,7 +2,7 @@
 
 每到 2000 世界年最多开启一处，每日全服最多开启两次，任一时刻仅有一处活动；
 基础开启概率 35%，每次未开累加 15%，上限 80%；裂界持续 4 小时。玩家在裂界所在
-位面、精确入口坐标消耗巡界玉符进入，同一玩家每处裂界只能进入一次。
+位面、精确入口坐标首次免费进入；每处裂界后续重入需消耗巡界玉符。
 """
 
 from __future__ import annotations
@@ -361,6 +361,20 @@ def sign_in(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
     return True, message, rewards
 
 
+def entry_requires_pass(g: Mapping, doc: Any, now: float) -> bool:
+    """同一玩家首次进入每处裂界免费；后续重入需要巡界玉符。"""
+    uid = str(getattr(doc, "uid", "") or "")
+    player_plane = plane.current(plane.state_of(doc))
+    current = current_rift(g, now, player_plane)
+    if not current:
+        return False
+    stored = find_rift(g, str(current.get("id") or "")) or current
+    return (
+        uid in (stored.get("expeditions") or {})
+        or uid in (stored.get("participants") or [])
+    )
+
+
 def join(g: dict, doc: Any, now: float, has_pass: bool = True) -> tuple[bool, str]:
     exp = expedition_of(doc)
     if exp and exp.get("status") == "active":
@@ -376,29 +390,52 @@ def join(g: dict, doc: Any, now: float, has_pass: bool = True) -> tuple[bool, st
     if coord != {"x": int(rift.get("x", -1)), "y": int(rift.get("y", -1))}:
         return False, (f"你尚未抵达裂界入口【{rift['location']}】"
                        f"（{rift['x']},{rift['y']}），请先移动至精确坐标。")
-    if not has_pass:
-        return False, "进入裂界需消耗巡界玉符，可通过 #巡界签到 获得。"
-
     uid = str(getattr(doc, "uid", "") or "")
     rows = _rift_rows(g)
     stored = find_rift(g, str(rift["id"]))
     if stored is None:
         return False, "裂界状态已变化，请重新查看后再进入。"
     expeditions = stored.setdefault("expeditions", {})
-    if uid in expeditions or uid in (stored.get("participants") or []):
-        return False, "本次裂界你已经探索过了，每处裂界仅可进入一次。"
+    previous = expeditions.get(uid)
+    entered_before = uid in expeditions or uid in (stored.get("participants") or [])
+    if isinstance(previous, Mapping) and previous.get("status") == "active":
+        return False, "你在此裂界仍有未结算的远征，先继续探索或撤离。"
+    if entered_before and not has_pass:
+        return False, "你已免费进入过这处裂界；再次进入需消耗 1 张巡界玉符。可通过 #巡界签到 获得。"
+    try:
+        previous_count = max(1, int(previous.get("entry_count", 1) or 1)) \
+            if isinstance(previous, Mapping) else 1
+    except (TypeError, ValueError, OverflowError):
+        previous_count = 1
+    entry_count = previous_count + 1 if entered_before else 1
+
+    if isinstance(previous, Mapping):
+        history = stored.setdefault("expedition_history", {})
+        if not isinstance(history, dict):
+            history = {}
+            stored["expedition_history"] = history
+        player_history = history.get(uid)
+        player_history = player_history if isinstance(player_history, list) else []
+        history[uid] = (player_history + [dict(previous)])[-20:]
     exp = {
         "id": stored["id"], "depth": 0, "loot": 0, "contribution": 0,
         "status": "active", "started_at": float(now), "secured": 0,
-        "settled": False,
+        "settled": False, "entry_count": entry_count,
     }
     expeditions[uid] = dict(exp)
-    stored["participants"] = list(stored.get("participants") or []) + [uid]
+    participants = list(stored.get("participants") or [])
+    if uid not in participants:
+        participants.append(uid)
+    stored["participants"] = participants
     doc.ext["rift"] = exp
     g["rifts"] = rows
     _sync_legacy_rift(g, now)
+    payment_note = (
+        "本次为首次免费进入。" if entry_count == 1
+        else "本次重入消耗巡界玉符×1。"
+    )
     return True, (f"【裂界·{stored['name']}】\n"
-                  f"你抵达【{stored['plane']}·{stored['location']}】并消耗巡界玉符，界壁在身后合拢。\n"
+                  f"你抵达【{stored['plane']}·{stored['location']}】，{payment_note}界壁在身后合拢。\n"
                   f"共 {MAX_DEPTH} 层，可选 #裂界稳阵 / #裂界寻宝 / #裂界强攻；也可 #撤离裂界。")
 
 
@@ -662,4 +699,5 @@ def status_text(g: Mapping, doc: Any, now: float) -> str:
     lines.append(f"界源：{source_of(doc)}")
     lines.append("路线：" + "｜".join(f"{k}（{v['desc']}）" for k, v in ROUTES.items()))
     lines.append("兑换：#界源兑换 名字（" + "、".join(f"{k} {v['cost']}" for k, v in EXCHANGES.items()) + "）")
+    lines.append("入界：每处首次免费；已进入过的裂界再次进入需消耗巡界玉符×1。")
     return "\n".join(lines)
