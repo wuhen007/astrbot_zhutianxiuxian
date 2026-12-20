@@ -2810,13 +2810,15 @@ class ZhutianPlugin(Star):
                         for tick_index in range(int(info["ticks"])):
                             tick_year = first_year + (tick_index + 1) * step
                             await self._realm_event_era_tick(
-                                tick_year, now, notify=not quiet)
+                                tick_year, now, notify=True)
                             await self._xg_world(
                                 world_year=tick_year, notify=False)
-                    # 静默时照常推进世界年份和时代状态，只延后群播报。
+                    # 位面大事件属于已订阅的活动通知，即使处于夜间静默也要及时播报。
+                    await self._flush_pending_realm_event_broadcasts()
+                    await self._bz_tick_and_notify(now)
+                    # 普通时代进度和仙古阶段消息仍遵守夜间静默。
                     if quiet:
                         continue
-                    await self._flush_pending_realm_event_broadcasts()
                     await self._flush_xiangu_lifecycle_notice()
                     key = era_mod.era_key(st)
                     changed_text = era_mod.push_text(info)
@@ -27694,10 +27696,7 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import bingzi_legacy as bz_mod
-        world = await self._bz_open(event)
-        changed, tick_msg = await self._bz_maybe_tick(world, time.time())
-        if changed:
-            await self.db.save_calamity(world)
+        world, _changed, _tick_msg = await self._bz_tick_and_notify(time.time())
         st = bz_mod.world_of(world)
         ev = st["events"][-1] if st["events"] else None
         if not ev:
@@ -27782,6 +27781,55 @@ class ZhutianPlugin(Star):
                 eligible.add(player_uid)
         return bz_mod.maybe_tick(world, now, eligible)
 
+    async def _bz_tick_and_notify(self, now: float):
+        """按分钟推进秦门兵图，并把新开启的一届通知到活动订阅群。"""
+        from .core import calamity as cal_mod, bingzi_legacy as bz_mod
+
+        notice = ""
+        event_id = ""
+        async with self.db.calamity_lock:
+            world = cal_mod.ensure(await self.db.get_calamity())
+            changed, tick_msg = await self._bz_maybe_tick(world, now)
+            state = bz_mod.world_of(world)
+            active = next((row for row in reversed(state["events"])
+                           if row.get("status") == "active"), None)
+            if active:
+                event_id = str(active.get("opened_at") or active.get("expires_at") or "")
+                next_attempt = float(active.get("notice_next_attempt_at") or 0)
+                if not active.get("notice_sent") and now >= next_attempt:
+                    if tick_msg.startswith("【秦门兵图】"):
+                        notice = tick_msg
+                    else:
+                        left = max(1, int((float(active.get("expires_at") or now) - now + 3599) // 3600))
+                        notice = (f"【秦门兵图】秦门兵字秘传承正在进行，剩余约 {left} 小时。"
+                                  "发「#秦门兵图」查看详情并参与。")
+                    attempts = max(0, int(active.get("notice_attempts") or 0)) + 1
+                    active["notice_attempts"] = attempts
+                    active["notice_next_attempt_at"] = now + min(
+                        3600, 30 * (2 ** min(7, attempts - 1)))
+                    bz_mod.save_world(world, state)
+                    changed = True
+            if changed:
+                await self.db.save_calamity(world)
+
+        if notice and await self._push_to_subscribers("game", notice):
+            async with self.db.calamity_lock:
+                latest = cal_mod.ensure(await self.db.get_calamity())
+                state = bz_mod.world_of(latest)
+                active = next((row for row in reversed(state["events"])
+                               if row.get("status") == "active"
+                               and str(row.get("opened_at") or row.get("expires_at") or "") == event_id),
+                              None)
+                if active:
+                    active["notice_sent"] = True
+                    active.pop("notice_attempts", None)
+                    active.pop("notice_next_attempt_at", None)
+                    bz_mod.save_world(latest, state)
+                    await self.db.save_calamity(latest)
+                    world.clear()
+                    world.update(latest)
+        return world, changed, tick_msg
+
     def _bz_response(self, event: AstrMessageEvent, text: str,
                      actions: list[tuple[str, str]]):
         buttons = [_uk_btn("page.cmd", label, a1=command)
@@ -27801,10 +27849,9 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import bingzi_legacy as bz_mod
-        world = await self._bz_open(event)
-        changed, _t = await self._bz_maybe_tick(world, time.time())
+        world, _changed, _t = await self._bz_tick_and_notify(time.time())
         ok, msg = bz_mod.trace_cai_clan(world, doc.uid, doc.name)
-        if ok or changed:
+        if ok:
             await self.db.save_calamity(world)
         yield self._bz_response(event, msg,
                                 [("跟踪月灵公主", CMD_BZ_TRACK), ("查看兵图", CMD_BZ_INFO),
@@ -27908,11 +27955,8 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         from .core import bingzi_legacy as bz_mod
-        world = await self._bz_open(event)
         now = time.time()
-        changed, tick_msg = await self._bz_maybe_tick(world, now)
-        if changed:
-            await self.db.save_calamity(world)
+        world, _changed, _tick_msg = await self._bz_tick_and_notify(now)
         winner, ranks = bz_mod.rankings(world, now=now)
         if not ranks:
             await self.db.save_calamity(world)
@@ -29861,10 +29905,24 @@ class ZhutianPlugin(Star):
                     await self.db.add_daily_secret(doc.uid)
         tail_grow = (f"\n（{grown}秘境 +{bloodline.GRIND_PER_RUN}%，#我的血脉 查看）"
                      if grown else "")
-        yield event.plain_result(
-            f"{flavor}\n第 {sess.floor} 层 · 本次已获 {sess.stones} 灵石 · 气血 {me.hp}/{st.hp}"
-            f"{tail_grow}"
-        )
+        text = (f"{flavor}\n第 {sess.floor} 层 · 本次已获 {sess.stones} 灵石 · 气血 {me.hp}/{st.hp}"
+                f"{tail_grow}")
+        if me.hp <= st.hp * 0.1:
+            actions = [
+                _uk_btn("page.cmd", "一键回血", a1=CMD_BATCH_HEAL),
+                _uk_btn("page.cmd", "打坐疗伤", a1=CMD_MEDITATE_HEAL),
+                _uk_btn("page.cmd", "逃离秘境", a1=CMD_FLEE),
+            ]
+            fallback = f"{CMD_BATCH_HEAL} / {CMD_MEDITATE_HEAL} / {CMD_FLEE}"
+        else:
+            actions = [
+                _uk_btn("page.cmd", "秘境寻宝", a1=CMD_SEARCH),
+                _uk_btn("page.cmd", "逃离秘境", a1=CMD_FLEE),
+            ]
+            fallback = f"{CMD_SEARCH} / {CMD_FLEE}"
+        row = _uk_row(actions, fallback=fallback, timeout=600)
+        result = self._kb(event, text, row) if row is not None else None
+        yield result if result is not None else event.plain_result(text)
 
     @filter.command(CMD_FLEE, "秘境撤离")
     @_serialized_player_command

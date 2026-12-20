@@ -348,7 +348,7 @@ def text(doc: PlayerDoc) -> str:
     slots = slots_of(doc)
     extras = extra_of(doc)
     lines = ["--- 命格 ---",
-             f"命宫：{slots}/{MAX_SLOTS} 槽（主 1 + 附加 {len(extras)}/{max(0, slots - 1)}）",
+             f"命宫：已开启 {slots}/{MAX_SLOTS} 槽（主命格 1 槽，附加命格 {len(extras)}/{max(0, slots - 1)}）",
              f"主命格【{m.get('name')}】（{neg}｜{m.get('category', '')}）",
              str(m.get("desc") or ""),
              f"总效果：{'、'.join(f'{k} {v:g}' if not isinstance(v, bool) else k for k, v in effects_of(doc).items()) or '无'}"]
@@ -356,7 +356,8 @@ def text(doc: PlayerDoc) -> str:
         lines.append(f"· 附加 {i}【{e.get('name')}】{'⚠负面' if e.get('isNegative') else ''}")
     lines.append(f"改命：#改命（{_format_game_number(REROLL_COST)} 灵石）｜拓碑：#命宫拓碑（{SLOT_ITEM}×1）"
                  f"｜抽词条：#抽取命格词条（{EXTRACT_ITEM}×1）")
-    lines.append("空的附加槽先用 #抽取命格词条 填入；已存在的槽位可用「#消耗轮回命签*槽位*次数」批量重抽。")
+    lines.append("空的附加槽先用 #抽取命格词条 填入；已开启且已有命格的槽位可批量重抽。")
+    lines.append("命签格式：#消耗轮回命签 槽位 次数（如 1 5 = 重抽第 1 槽 5 次；槽位 2/3 需先 #命宫拓碑 开启并填入命格）。")
     return "\n".join(lines)
 
 
@@ -389,7 +390,11 @@ def batch_reroll(doc: PlayerDoc, content: Any, rng: random.Random,
         return False, "你尚无命格（开仙途后自动判定）。"
     slot_count = slots_of(doc)
     if not 1 <= requested <= slot_count:
-        return False, f"命格槽序号应为 1 至 {slot_count}。"
+        if 1 <= requested <= MAX_SLOTS:
+            return False, (f"第 {requested} 命格槽尚未开启；当前只开启 {slot_count}/{MAX_SLOTS} 槽。"
+                           f"先发「#命宫拓碑」开启下一槽，再发「#抽取命格词条」填入命格。"
+                           "当前可用「#消耗轮回命签 1 1」重抽第 1 槽。")
+        return False, f"命格槽序号应为 1 至 {slot_count}（最多 {MAX_SLOTS} 槽）。格式：#消耗轮回命签 槽位 次数。"
     if requested > len(fates):
         return False, (
             f"第{requested}命格槽目前为空。请先发送「#抽取命格词条」填入空槽；"

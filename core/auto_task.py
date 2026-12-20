@@ -154,27 +154,58 @@ def _rewards_of(entry: Mapping[str, Any]) -> tuple[str, dict[str, int], int, str
     return name, items, stones, desc
 
 
+def _redeem_display_name(entry: Mapping[str, Any], code: str, desc: str) -> str:
+    for key in ("display_name", "title", "name"):
+        value = str(entry.get(key) or "").strip()
+        if value and (not code or code not in value):
+            return value
+    summary = desc
+    for separator in ("：", ":", "，", ",", "；", ";"):
+        summary = summary.split(separator, 1)[0]
+    summary = summary.strip()
+    if summary and (not code or code not in summary):
+        return summary
+    if "订阅" in desc or "时长卡" in desc:
+        return "订阅时长卡礼包"
+    return "兑换奖励礼包"
+
+
+def _masked_redeem_code(code: str) -> str:
+    code = str(code or "")
+    if len(code) <= 2:
+        return "（已隐藏）"
+    if len(code) <= 5:
+        return code[:1] + "（其余已隐藏）"
+    return code[:2] + "（中间已隐藏）" + code[-2:]
+
+
 def redeem_list(rows: Any) -> str:
     rows = rows if isinstance(rows, list) else []
     lines = ["--- 兑换码图鉴 ---"]
     if not rows:
-        lines.append("（暂无可用兑换码——服主在 data/item/兑换码.json 发布后此处刷新）")
+        lines.append("（暂未发布可用兑换码。）")
     for e in rows:
         if not isinstance(e, dict):
             continue
         name, items, stones, desc = _rewards_of(e)
         code = str(e.get("code") or name)
-        masked = code[:2] + "****" + code[-2:] if len(code) > 5 else code[:2] + "****"
+        label = _redeem_display_name(e, code, desc)
+        masked = _masked_redeem_code(code)
         brief = "、".join(f"{k}×{v}" for k, v in items.items())
         if stones:
-            brief += f"｜灵石×{_format_game_number(stones)}" if brief else f"灵石×{_format_game_number(stones)}"
+            brief += f"、灵石×{_format_game_number(stones)}" if brief else f"灵石×{_format_game_number(stones)}"
         gate = e.get("gate")
+        gate_text = ""
         if gate:
             m_min = int(gate.get("mijing", 0) or 0) if isinstance(gate, dict) else 16
             x_min = int(gate.get("xiangu", 0) or 0) if isinstance(gate, dict) else 14
-            brief += f"｜门槛：秘境≥{m_min} 或 仙古≥{x_min}"
-        lines.append(f"· {name}｜码 {masked}｜{brief or desc or '神秘奖励'}")
-    lines.append("兑换：#兑换码兑换 完整码")
+            gate_text = f"  使用门槛：秘境等阶≥{m_min} 或 仙古等阶≥{x_min}"
+        lines.append(f"· {label}")
+        lines.append(f"  兑换码：{masked}")
+        lines.append(f"  奖励：{brief or desc or '神秘奖励'}")
+        if gate_text:
+            lines.append(gate_text)
+    lines.append("兑换方式：#兑换码兑换 完整兑换码（图鉴会隐藏部分字符）。")
     return "\n".join(lines)
 
 
