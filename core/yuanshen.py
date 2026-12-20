@@ -10,17 +10,14 @@
 - 15 门法门四类用法：`以X修炼元神`（恢复）/ `以X淬炼元神`（提升上限）/
   `以X元神爆发`（战斗增伤 5 分钟）/ `以X元神护体`（战斗减伤 30 分钟）
 - 精神宇宙：`#精神宇宙` / `#神游 位面` / `#观想` / `#抉择 N` / `#深入` / `#归位` / `#神识状态`
-- 内景地修炼：`#内景地修炼 [次数]`（与 W8-B2a 的仓库共用同一块地）
+- 内景地修炼：`#内景地修炼 [次数]`（按原版额外体系等级、主修境界与炼体境界结算）
 
-shortcut（与原版的差异，均已折算而非省略）：
+移植口径（与原版仍有差异的部分）：
 1. 元神原版靠拍卖行/秘境天药海量产出；本移植首次凝练门槛取原版的 1/10（150 万），
    之后仍走 `1500 万 × 凝练次数`。
-2. 内景地修炼原版消耗 `1500万 × 额外体系等级和` 的元神、产出「修为/血气/神识」；
-   本移植改为 `15万 ×（元神等级+1）× 次数`，产出「修为/血气/元神」——本移植没有
-   神识系统，守关战用元神上限兜底（原版公式本身就有 `max(神识, 上限×0.08, …)`）。
-3. 原版「道伤」无对应体系；元神护体改为战斗减伤（`dmg_taken_mult`），爆发改为 `dmg_dealt_mult`。
-4. 神游状态原版存 redis，本移植存 `doc.ext["yuanshen"]["shenyou"]`，离线不丢、无需加锁。
-5. 未做：问道仙宫（心神 ×2 与恢复加速的伪至宝）、文献令进度、命格消耗倍率、往世乐土联动。
+2. 原版「道伤」无对应体系；元神护体改为战斗减伤（`dmg_taken_mult`），爆发改为 `dmg_dealt_mult`。
+3. 神游状态原版存 redis，本移植存 `doc.ext["yuanshen"]["shenyou"]`，离线不丢、无需加锁。
+4. 未做：问道仙宫（心神 ×2 与恢复加速的伪至宝）、文献令进度、往世乐土联动。
 """
 
 from __future__ import annotations
@@ -100,8 +97,8 @@ SKILLS: dict[str, dict] = {
     "神灵斩劫经": {"cd": 480, "type": "爆发", "cost": 0.15, "dmg_boost": 0.25},
     "劫运神拳": {"cd": 600, "type": "爆发", "cost": 0.20, "dmg_boost": 0.30},
     # 防御类：临时减伤
-    "元神盾": {"cd": 360, "type": "防御", "cost": 0.10, "block": 0.5},
-    "九劫雷符": {"cd": 600, "type": "防御", "cost": 0.15, "block": 0.7},
+    "元神盾": {"cd": 360, "type": "防御", "cost": 0.10, "block": 0.35},
+    "九劫雷符": {"cd": 600, "type": "防御", "cost": 0.15, "block": 0.55},
     # 神游类：提升探索效率
     "搜魂大法": {"cd": 300, "type": "神游", "event_bonus": 0.15},
     "花粉蜕变经": {"cd": 480, "type": "神游", "depth_bonus": 1},
@@ -176,8 +173,9 @@ def find_by_id(pid: Any) -> dict | None:
 # ---------------------------------------------------------------- 状态
 
 def ensure(doc: Any) -> dict:
-    """取元神状态（缺失则建默认值），不写回。"""
-    raw = doc.ext.get("yuanshen") if isinstance(doc.ext, Mapping) else None
+    """取元神状态；神识按原版规则从旧档迁移或按练气境界初始化。"""
+    ext = getattr(doc, "ext", {})
+    raw = ext.get("yuanshen") if isinstance(ext, Mapping) else None
     st = dict(raw) if isinstance(raw, Mapping) else {}
     st.setdefault("level", None)
     st.setdefault("cur", 0)
@@ -191,11 +189,34 @@ def ensure(doc: Any) -> dict:
     st.setdefault("buff", None)
     st.setdefault("shield", None)
     st.setdefault("shenyou", None)
+    shenshi = _positive_int(st.get("shenshi"))
+    initialized_shenshi = shenshi is None
+    if shenshi is None:
+        legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+        old_shenshi = legacy.get("神识") if isinstance(legacy, Mapping) else None
+        shenshi = _positive_int(old_shenshi)
+        if shenshi is None:
+            realm_index = max(0, int(getattr(doc, "realm_index", 0) or 0))
+            shenshi = max(1, realm_index + 1) * 50_000
+    st["shenshi"] = shenshi
     heart = st.get("heart") if isinstance(st.get("heart"), Mapping) else {}
     st["heart"] = {"cur": int(heart.get("cur", 0) or 0),
                    "max": int(heart.get("max", 0) or 0),
                    "last": float(heart.get("last", 0) or 0)}
+    if initialized_shenshi and isinstance(ext, dict):
+        # Persist the one-time migration so later realm changes cannot rebase 神识.
+        ext["yuanshen"] = dict(st)
     return st
+
+
+def _positive_int(value: Any) -> int | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return max(1, int(number))
 
 
 def save(doc: Any, st: Mapping) -> None:
@@ -220,6 +241,10 @@ def max_of(doc: Any) -> int:
     return max(0, int(ensure(doc).get("max", 0) or 0))
 
 
+def shenshi_of(doc: Any) -> int:
+    return max(1, int(ensure(doc).get("shenshi", 1) or 1))
+
+
 def add_cur(doc: Any, amount: int) -> int:
     st = ensure(doc)
     cap = max(int(st.get("max", 0) or 0), 0)
@@ -233,6 +258,29 @@ def add_max(doc: Any, amount: int) -> int:
     st["max"] = max(0, int(st.get("max", 0) or 0) + int(amount))
     save(doc, st)
     return int(st["max"])
+
+
+def add_shenshi(doc: Any, amount: int) -> int:
+    st = ensure(doc)
+    st["shenshi"] = max(0, int(st.get("shenshi", 0) or 0) + int(amount))
+    save(doc, st)
+    return int(st["shenshi"])
+
+
+def _direct_player_ratio(doc: Any, key: str) -> float:
+    """Read only direct player fields consumed by the original guardian battle."""
+    ext = getattr(doc, "ext", {})
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    for source in (ext, legacy):
+        if not isinstance(source, Mapping) or key not in source:
+            continue
+        try:
+            value = float(source.get(key) or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(value):
+            return max(0.0, value)
+    return 0.0
 
 
 def learned(doc: Any) -> list[str]:
@@ -678,6 +726,7 @@ def panel(doc: Any, now: float | None = None) -> str:
     lv = level_of(doc)
     lines = ["【🌌精神宇宙｜神识云游】",
              f"元神　{level_name(doc)}｜{_format_game_number(cur_of(doc))} / {_format_game_number(max_of(doc))}",
+             f"神识　{_format_game_number(shenshi_of(doc))}",
              f"心神　{cur} / {cap}｜入场消耗 {heart_cost(doc, HEART_ENTRY)} 点",
              f"心神每 {HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点；主动 #归位 可保全全部收获。",
              "",
@@ -702,7 +751,8 @@ def status_text(doc: Any, now: float | None = None) -> str:
     now = time.time() if now is None else float(now)
     cur, cap = heart_of(doc, now)
     state = journey(doc)
-    head = [f"心神：{cur}/{cap}（每 {HEART_RECOVER_SECONDS // 60} 分钟 +1）"]
+    head = [f"神识：{_format_game_number(shenshi_of(doc))}",
+            f"心神：{cur}/{cap}（每 {HEART_RECOVER_SECONDS // 60} 分钟 +1）"]
     if not state:
         return "\n".join(["你的神识并未云游"] + head + ["使用 #精神宇宙 查看可进入的位面。"])
     place = find_by_id(state.get("place_id")) or {}
@@ -966,19 +1016,22 @@ def guardian_battle(doc: Any, place: Mapping, layer: Mapping, legacy: bool = Fal
             atk_skill, atk_bonus = name, float(cfg["dmg_boost"])
         if str(cfg.get("type")) == "防御" and float(cfg.get("block") or 0) > def_bonus:
             def_skill, def_bonus = name, float(cfg["block"])
-    reduction = min(0.75, def_bonus)
+    attack_bonus = (_direct_player_ratio(doc, "元神伤害加成")
+                    + _direct_player_ratio(doc, "全伤害类型加成") + atk_bonus)
+    reduction = min(0.75, _direct_player_ratio(doc, "元神伤害减免")
+                    + _direct_player_ratio(doc, "全类型减免") + def_bonus)
 
     name = guardian_name(place.get("id"), layer_no, legacy)
     hp = int(max(base * 3, cap * 0.35) * diff)
     atk = int(max(base * 0.18, cap * 0.045) * diff)
     defense = int(base * 0.30 * diff)
-    base_attack = max(cur, cap * 0.08, base * 0.15)
+    base_attack = max(shenshi_of(doc), cap * 0.08, base * 0.15)
     mine = cur
     log: list[str] = []
     for rnd in range(1, 9):
         if hp <= 0 or mine <= 0:
             break
-        dealt = max(1, int(base_attack * (1 + atk_bonus) - defense * 0.20))
+        dealt = max(1, int(base_attack * (1 + attack_bonus) - defense * 0.20))
         if atk_skill == "劫运神拳" and mine <= cap * 0.5:
             dealt = int(dealt * 1.15)
         hp = max(0, hp - dealt)
@@ -1136,51 +1189,118 @@ def settle(doc: Any, forced: bool = False, now: float | None = None,
 
 # ---------------------------------------------------------------- 内景地修炼
 
-INNER_COST_BASE = 150_000          # 单次 15 万 ×（元神等级+1）
-INNER_GAIN_RATE = 2.0              # 成功时修为/血气/元神各 +2×消耗（期望约 1.2 倍回本）
+INNER_COST_BASE = 15_000_000       # 原版：每个额外体系等级 1500 万元神
+INNER_GAIN_BASE = 500_000          # 原版：修为/血气/神识基础奖励
 INNER_BATCH_MAX = 50
 
 
-def inner_cost(doc: Any) -> int:
-    lv = level_of(doc)
-    base = INNER_COST_BASE * ((0 if lv is None else int(lv)) + 1)
+def _extra_level_sum(doc: Any) -> int:
+    from . import extra_cultivation
+
+    levels = extra_cultivation.levels_of(doc)
+    ext = getattr(doc, "ext", {})
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    has_original_xiangu_id = (isinstance(legacy, Mapping)
+                              and any(legacy.get(key) not in (None, "")
+                                      for key in ("xiangulevel_id", "xianggulevel_id")))
+    xiangu_level = max(1, int(levels.get("xiangu", 1) or 1))
+    # Python's Xiangu projection is one level higher than the original ID;
+    # imported original IDs are already exact and must not be shifted.
+    if not has_original_xiangu_id:
+        xiangu_level = max(1, xiangu_level - 1)
+    return max(1, max(1, int(levels.get("mijing", 1) or 1)) + xiangu_level
+               + max(1, int(levels.get("huafen", 1) or 1)) - 1)
+
+
+def inner_cost(doc: Any, now: float | None = None) -> int:
+    base = INNER_COST_BASE * _extra_level_sum(doc)
     try:
         from .mingge import effects_of
-        multiplier = float(effects_of(doc).get("内景地消耗倍率", 1) or 1)
+        raw_multiplier = effects_of(doc).get("内景地消耗倍率", 1)
+        multiplier = float(1 if raw_multiplier is None else raw_multiplier)
     except (TypeError, ValueError):
         multiplier = 1.0
-    return max(1, int(base * min(3.0, max(0.05, multiplier))))
+    if not math.isfinite(multiplier) or multiplier < 0:
+        multiplier = 1.0
+    adjusted = max(0, math.floor(base * multiplier))
+    from . import xiangu_dao
+    return xiangu_dao._question_cost(doc, adjusted, now)
 
 
 def inner_chance(doc: Any) -> float:
     lv = level_of(doc)
-    return max(0.05, min(0.95, 0.10 + 0.10 * (0 if lv is None else int(lv))))
+    fate_bonus = 0.0
+    try:
+        from . import mingge
+        fates = [mingge.identity_of(doc), *mingge.extra_of(doc)]
+        for fate in fates:
+            effects = fate.get("effects") if isinstance(fate, Mapping) else None
+            try:
+                value = float((effects or {}).get("内景地开启概率", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(value):
+                fate_bonus += value
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return max(0.0, min(1.0, 0.10 + 0.10 * (0 if lv is None else int(lv))
+                        + fate_bonus))
+
+
+def _inner_attempt_chance(doc: Any, base_chance: float, now: float) -> tuple[float, bool]:
+    """Apply the original ready Xuanhuang Tower chance protection for one attempt."""
+    from . import xtzb
+
+    st = xtzb.state_of(doc, now)
+    flags = st.get("flags") if isinstance(st.get("flags"), Mapping) else {}
+    pending_until = float(flags.get("玄黄护道待用", 0) or 0)
+    pending = pending_until > now
+    if pending and st.get("current") == "天地玄黄玲珑塔":
+        base_chance = 1.0 - (1.0 - base_chance) * 0.7
+    return min(1.0, max(0.0, base_chance)), pending
+
+
+def _consume_inner_guard(doc: Any, pending: bool) -> None:
+    if not pending:
+        return
+    from . import xtzb
+
+    st = xtzb.ensure(doc)
+    flags = st.get("flags")
+    if isinstance(flags, dict):
+        flags.pop("玄黄护道待用", None)
+    xtzb.save(doc, st)
+
+
+def _inner_reward(doc: Any, rng: random.Random, now: float) -> int:
+    from . import xtzb
+    from .mingge import effects_of
+
+    base = (INNER_GAIN_BASE * _extra_level_sum(doc)
+            * (max(0, int(getattr(doc, "realm_index", 0) or 0)) + 1)
+            * (max(0, int(getattr(doc, "physique_index", 0) or 0)) + 1))
+    effects = effects_of(doc)
+    try:
+        multiplier = max(0.0, 1.0 + float(effects.get("内景地收益", 0) or 0))
+    except (TypeError, ValueError, OverflowError):
+        multiplier = 1.0
+    expected = base * multiplier
+    rounded = math.floor(expected)
+    if rng.random() < expected - rounded:
+        rounded += 1
+    return max(0, math.floor(rounded * xtzb.yield_mult(doc, "innerworld", now)))
 
 
 def inner_cultivate(doc: Any, times: int = 1, now: float | None = None,
                     rng: random.Random | None = None) -> tuple[bool, str]:
-    """#内景地修炼 [次数]：消耗元神赌一次顿悟，成功得修为/血气/元神。"""
-    from . import inner_world
-
+    """#内景地修炼 [次数]：按原版消耗元神，成功得修为/血气/神识。"""
     now = time.time() if now is None else float(now)
     rng = rng or random.Random()
-    if inner_world.state_of(doc) is None:
-        return False, "尚未开辟内景地（#开启内景地）。"
     if level_of(doc) is None:
         return False, "你连元神都未凝练，谈何内景地？（#凝练元神）"
     times = max(1, min(INNER_BATCH_MAX, int(times or 1)))
-    cost = inner_cost(doc)
+    cost = inner_cost(doc, now)
     chance = inner_chance(doc)
-    lv = level_of(doc)
-    base_cost = INNER_COST_BASE * ((0 if lv is None else int(lv)) + 1)
-    try:
-        from .mingge import effects_of
-        fate = effects_of(doc)
-        gain_mult = max(0.0, 1.0 + float(fate.get("内景地收益", 0) or 0)
-                        + float(fate.get("元神修炼加成", 0) or 0))
-    except (TypeError, ValueError):
-        gain_mult = 1.0
-    gain = int(base_cost * INNER_GAIN_RATE * gain_mult)
     win = fail = spend = 0
     got = 0
     notes: list[str] = []
@@ -1188,16 +1308,20 @@ def inner_cultivate(doc: Any, times: int = 1, now: float | None = None,
         if cur_of(doc) < cost:
             notes.append(f"【中止】第 {i + 1} 次：元神不足（需 {_format_game_number(cost)}，仅剩 {_format_game_number(cur_of(doc))}）")
             break
+        attempt_chance, pending_guard = _inner_attempt_chance(doc, chance, now)
+        won = rng.random() <= attempt_chance
         add_cur(doc, -cost)
+        _consume_inner_guard(doc, pending_guard)
         spend += cost
-        if rng.random() < chance:
+        if won:
             win += 1
+            gain = _inner_reward(doc, rng, now)
             doc.exp += gain
             doc.ext["xueqi"] = float(doc.ext.get("xueqi", 0) or 0) + gain
-            add_cur(doc, gain)
+            add_shenshi(doc, gain)
             got += gain
             if len(notes) < 6:
-                notes.append(f"第 {i + 1} 次：开启成功，修为/血气/元神 +{_format_game_number(gain)}")
+                notes.append(f"第 {i + 1} 次：开启成功，修为/血气/神识 +{_format_game_number(gain)}")
         else:
             fail += 1
             if len(notes) < 6:
@@ -1205,7 +1329,7 @@ def inner_cultivate(doc: Any, times: int = 1, now: float | None = None,
     lines = [f"--- 内景地修炼 ×{win + fail} ---"]
     lines += notes
     lines.append(f"成功 {win} 次｜失败 {fail} 次｜投入元神 {_format_game_number(spend)}｜"
-                 f"修为/血气/元神各 +{_format_game_number(got)}")
+                 f"修为/血气/神识各 +{_format_game_number(got)}")
     if win:
         try:
             from . import zhengdao as _dz

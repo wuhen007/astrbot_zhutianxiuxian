@@ -25713,10 +25713,9 @@ class ZhutianPlugin(Star):
             ("神识状态", CMD_YS_STATUS),
             ("服食天药", f"{CMD_YS_PILL} 全部"),
         ]
+        actions.append(("内景修炼", f"{CMD_YS_INNER} 1"))
         if iw_mod.state_of(doc) is None:
             actions.append(("开辟内景", CMD_IW_OPEN))
-        else:
-            actions.append(("内景修炼", f"{CMD_YS_INNER} 1"))
 
         if source == "handle_ys_panel":
             verbs = {"恢复": ("回·", "修炼元神"),
@@ -25758,11 +25757,11 @@ class ZhutianPlugin(Star):
                       "handle_ys_choose", "handle_ys_choose_star", "handle_ys_status"}:
             return "精神宇宙按元神境界开放位面；神游消耗心神与元神，探索可寻得传承和天药。"
         if source == "handle_ys_panel":
-            return "天药可补充元神，凝练可提升境界；神游能寻访传承，掌握的法门可恢复元神或强化战斗。"
+            return "神识会参与守关攻势；天药补充元神，凝练提升境界，掌握的法门可恢复元神或强化战斗。"
         if source == "handle_ys_inner":
-            return "内景地修炼消耗元神尝试顿悟，成功可获得修为、血气和元神。"
+            return "内景地修炼消耗元神尝试顿悟，成功可获得修为、血气和神识。"
         if source == "handle_iw_open":
-            return "内景地开辟后可储存物品；凝练元神后还能在其中尝试顿悟，获取修为、血气与元神。"
+            return "开辟内景地可储存物品；凝练元神后也可直接修炼，成功获得修为、血气与神识。"
         return "天药可补充元神，凝练提升境界；神游精神宇宙可探索节点并获取传承。"
 
     async def _yuanshen_controls(self, event, doc, source: str = ""):
@@ -25851,6 +25850,7 @@ class ZhutianPlugin(Star):
         lines = [f"【🧠元神总览｜{doc.name or '道友'}】", "",
                  f"境界　{ysh_mod.level_name(doc)}",
                  f"元神　{_format_game_number(ysh_mod.cur_of(doc))} / {_format_game_number(ysh_mod.max_of(doc))}",
+                 f"神识　{_format_game_number(ysh_mod.shenshi_of(doc))}",
                  f"心神　{cur_h} / {cap_h}（每 {ysh_mod.HEART_RECOVER_SECONDS // 60} 分钟恢复 1 点）"]
         if lv is None:
             lines.append(f"当前未凝练｜首次凝练需 {_format_game_number(ysh_mod.consolidate_cost(doc))} 元神")
@@ -25877,7 +25877,7 @@ class ZhutianPlugin(Star):
         dead = ysh_mod.journey(doc)
         if dead:
             lines.extend(["", f"【神识云游】{dead.get('place_name')}｜第 {int(dead.get('layer') or 1)} 层"])
-        lines.extend(["", "天药可补充元神，凝练可提升境界；神游能寻访精神位面传承，已掌握的法门可用于恢复元神或强化战斗。"])
+        lines.extend(["", "神识决定守关念刃的基础攻势；天药补充元神，凝练提升境界，已掌握的法门可强化守关战。"])
         async for r in self._smart(event, "\n".join(lines), "我的元神"):
             yield r
 
