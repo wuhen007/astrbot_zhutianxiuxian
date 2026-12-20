@@ -16577,6 +16577,9 @@ class ZhutianPlugin(Star):
         d.ext["xueqi"] = float(d.ext.get("xueqi", 0) or 0) + r["xueqi"]
         if r["potential"]:
             d.ext["potential"] = float(d.ext.get("potential", 0) or 0) + r["potential"]
+        for item_name, quantity in (r.get("items") or {}).items():
+            if int(quantity or 0) > 0:
+                await self.db.add_items(d.uid, {str(item_name): int(quantity)})
         if lv == wenxian.MAX_LEVEL:
             granted = ysh_mod.grant_wendao_palace(d)
             if granted:
@@ -29265,6 +29268,9 @@ class ZhutianPlugin(Star):
             if extras["water"]:
                 drops["九转天药"] = drops.get("九转天药", 0) + 1
                 lines.append("石缝渗出根水，聚成【九转天药】。")
+            if extras["fate_slot"]:
+                drops["命宫拓碑"] = drops.get("命宫拓碑", 0) + 1
+                lines.append("遗骸间显出一方先天命碑，获得【命宫拓碑】×1。")
 
         exp_gain = int(2000 * max(1, int(doc.realm_index or 1)))
         if not won:  # 败退只留修为残渣，不结算战利品
@@ -32552,6 +32558,14 @@ class ZhutianPlugin(Star):
              self.content.table("item/常驻")),
             ("周年限定奖池：#遣龙 / #十遣龙 / #百遣龙",
              self.content.table("item/限定")),
+            ("问仙令第40级固定奖励：激活问仙令并达到40级后发送 #领取问仙令 40",
+             [{"name": "命宫拓碑"}]),
+            ("黑衣神秘人限时黑市：#黑衣神秘人（本次货单有 8% 概率上架，售价 300 万源石）",
+             [{"name": "命宫拓碑"}]),
+            ("灵界裂缝尸骸余波：战胜裂缝生灵后，遗骸奖励有 0.1% 概率出现",
+             [{"name": "命宫拓碑"}]),
+            (f"仙宠寻宝：{CMD_PET_SEND}（当前通用随机奖池可能出现）",
+             adventure.build_pet_pool(self.item_index)),
         ]
         extra_sources.extend((
             ("星阁外场拍品池（随机轮换）：#星阁拍卖行", self._xg_pools.get("official", [])),

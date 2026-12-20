@@ -55,6 +55,8 @@ MAX_ACTIVE_EVENTS = 3              # 原版 DEFAULT_MAX_ACTIVE_EVENTS
 HISTORY_LIMIT = 100                # 原版 eventHistory.slice(-100)
 REWARD_PER_POINT = 5000
 REWARD_MIN = 10000
+BLACK_MARKET_SLOT_CHANCE = 0.08    # 原版黑衣神秘人命宫拓碑上架率
+BLACK_MARKET_SLOT_PRICE = 3_000_000  # 原版 30 亿源石按移植版币值折算 ÷1000
 
 EVENT_KEY = "realm_event"
 PASS_KEY = "imperial_pass"
@@ -280,6 +282,15 @@ def make_event(kind: str, spot: tuple[str, str, dict], now: float,
                  "quantity": 1, "soldTo": ""}
                 for index, (name, price, desc) in enumerate(goods, 1)
             ]
+            if rng.random() < BLACK_MARKET_SLOT_CHANCE:
+                event["stock"].append({
+                    "id": len(event["stock"]) + 1,
+                    "name": "命宫拓碑",
+                    "price": BLACK_MARKET_SLOT_PRICE,
+                    "desc": "拓展一格命格槽位，最多三格",
+                    "quantity": 1,
+                    "soldTo": "",
+                })
         elif merchant_name == "矮胖道人":
             pool = [row for row in merchant_gongfa
                     if isinstance(row, Mapping) and row.get("name")

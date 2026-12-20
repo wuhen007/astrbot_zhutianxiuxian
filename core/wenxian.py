@@ -47,7 +47,8 @@ BONUS_REWARDS = {
     10: {"name": "洗髓铸骨", "potential": 25},
     20: {"name": "道种感悟", "potential": 30},
     30: {"name": "九转玲珑", "potential": 50},
-    40: {"name": "先天元灵", "potential": 60},
+    40: {"name": "先天元灵", "potential": 60,
+         "items": {"命宫拓碑": 1}},
     50: {"name": "万法归宗", "potential": 80},
 }
 
@@ -284,11 +285,13 @@ def level_reward(level: int) -> dict:
     """原版升级奖：修为 800 万×1.12^level×确定性波动（s1 公式直译）。"""
     mult = 1 + int(level) * 0.12
     s1 = ((int(level) * 17 + 31) % 13) / 26 + 0.75
+    bonus = BONUS_REWARDS.get(int(level), {})
     return {
         "exp_gain": int(8_000_000 * mult * s1),
         "xueqi": int(4_000_000 * mult * (((int(level) * 23 + 47) % 13) / 26 + 0.75)),
         "stones": int(15_000_000 * mult * (((int(level) * 29 + 59) % 13) / 26 + 0.75)),
-        "potential": BONUS_REWARDS.get(int(level), {}).get("potential", 0),
+        "potential": bonus.get("potential", 0),
+        "items": dict(bonus.get("items") or {}),
     }
 
 
@@ -306,6 +309,9 @@ def claim_level(w: dict, level: int) -> tuple[bool, str, dict, dict]:
     r = level_reward(level)
     bonus = BONUS_REWARDS.get(level)
     tail = f"，额外「{bonus['name']}」仙道潜力 +{bonus['potential']}" if bonus else ""
+    if r["items"]:
+        item_text = "、".join(f"「{name}」×{count}" for name, count in r["items"].items())
+        tail += f"，获得道具 {item_text}"
     return True, (f"【问仙令·领取】领取 {level} 级问仙令奖励：修为 +{_format_game_number(r['exp_gain'])}、血气 +{_format_game_number(r['xueqi'])}、"
                   f"灵石 +{_format_game_number(r['stones'])}{tail}"), w, r
 
