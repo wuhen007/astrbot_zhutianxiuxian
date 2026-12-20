@@ -600,7 +600,9 @@ def explore(g: dict, doc: Any, route_name: str, stats: Mapping, rng: Any,
     success = (not forced_fail) and (rng.random() < chance or route_name == "强攻")
     if not success:
         note = _payout(g, doc, rift, "failed")
-        return True, (f"第 {depth + 1} 层·{route_name} 失败（成功率 {chance:.0%}）。\n"
+        outcome = ("战斗未能击破裂界守卫" if route_name == "强攻"
+                   else f"成功率 {chance:.0%}")
+        return True, (f"第 {depth + 1} 层·{route_name} 失败（{outcome}）。\n"
                       + ("\n".join(notes) + "\n" if notes else "") + note)
 
     gained = max(1, round(route["loot"](depth) * loot_scale))

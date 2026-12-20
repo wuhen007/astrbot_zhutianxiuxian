@@ -688,7 +688,10 @@ class XijieService:
             player_side = 0 if player_first else 1
             player_won = result.winner == player_side
             hp_left = result.a_hp if player_first else result.b_hp
-            if result.winner is None:
+            # Timed-out fights have already been adjudicated by the combat
+            # engine using remaining/start HP. Do not replace an exact-ratio
+            # draw with this route's old absolute-HP comparison.
+            if result.winner is None and not result.timed_out:
                 guard_hp = result.b_hp if player_first else result.a_hp
                 player_won = hp_left >= guard_hp
             battle_log = [*prefix, *([suppression_message] if suppression_message else []), *result.log]

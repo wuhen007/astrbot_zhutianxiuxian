@@ -714,9 +714,10 @@ def run_1v1(
     max_rounds: int = DEFAULT_MAX_ROUNDS, skip_first: tuple[int, ...] = (),
     *, opening_log: Sequence[str] = (), preserve_hp_on_timeout: bool = False,
 ) -> BattleResult:
-    """按速度行动条驱动；超限默认裁决，可选保留双方气血并返回未决。"""
+    """按速度行动条驱动；超时比较双方相对入场 HP，可选保留气血并返回未决。"""
     sides = [a, b]
     hp = [max(0, a.hp), max(0, b.hp)]
+    entry_hp = tuple(hp)
     if not all(hp):
         winner = 0 if hp[0] else 1 if hp[1] else None
         return BattleResult(winner, list(opening_log), hp[0], hp[1])
@@ -901,24 +902,16 @@ def run_1v1(
             log.append(
                 f"战局已达{action_limit}回合上限，本次讨伐未决，双方保留当前气血。"
             )
-        elif action_limit < DEFAULT_MAX_ROUNDS:
-            ratio_a = hp[0] / a.hp if a.hp > 0 else 0.0
-            ratio_b = hp[1] / b.hp if b.hp > 0 else 0.0
+        else:
+            log.append(
+                f"战局已达{action_limit}回合上限（逐次行动计），按双方剩余气血比例裁决。"
+            )
+            ratio_a = hp[0] / entry_hp[0] if entry_hp[0] > 0 else 0.0
+            ratio_b = hp[1] / entry_hp[1] if entry_hp[1] > 0 else 0.0
             if abs(ratio_a - ratio_b) >= 1e-9:
                 winner = 0 if ratio_a > ratio_b else 1
-        else:
-            log.append(f"战局陷入僵持，已达{action_limit}回合上限，天道降下裁决！")
-            if hp[0] > hp[1]:
-                winner = 0
-                hp[1] = 0
-                log.append(f"{a.name}略占上风，险胜！")
-            elif hp[1] > hp[0]:
-                winner = 1
-                hp[0] = 0
-                log.append(f"{b.name}略占上风，险胜！")
             else:
-                hp[0] = hp[1] = 0
-                log.append("双方战至力竭，平局收场！")
+                log.append("双方剩余气血比例相同，平局收场。")
     a.hp, b.hp = hp
     return BattleResult(winner, log, hp[0], hp[1], timed_out=timed_out)
 

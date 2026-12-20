@@ -538,9 +538,11 @@ def win_rate(doc: Any, dun: Mapping[str, Any], field_stage: int = 0) -> float:
 
 
 def monster_unit(doc: Any, dun: Mapping[str, Any], stats: Any) -> Any:
-    """原版 `createShengxuMonster` 镜像：按本轮真身属性缩放，不携带功法。"""
+    """原版镜像战：副本倍率叠加场域每重 2% 的守卫压制，不携带功法。"""
     from .battle import Unit
-    scale = max(0.1, float(dun.get("scale") or 1))
+    stage = _field_stage(state_of(doc).get("field_stage", 0))
+    field_suppression = 1.0 - stage * 0.02
+    scale = max(0.1, float(dun.get("scale") or 1) * field_suppression)
     hp_max = max(1, int(getattr(stats, "hp", 0) or 0))
     return Unit(
         str(dun.get("monster") or "异变生灵"),
@@ -585,6 +587,7 @@ def settle(doc: Any, st: dict, now: float, rng: Any,
     for i in range(count):
         battle_log: list[str] = []
         player_hp = 0
+        timed_out = False
         if battle_runner is None:
             won = rng.random() <= win_rate(doc, dun)
         else:
@@ -596,12 +599,19 @@ def settle(doc: Any, st: dict, now: float, rng: Any,
                 winner = getattr(result, "winner", None)
                 battle_log = list(getattr(result, "log", []) or [])
                 player_hp = int(getattr(result, "a_hp", 0) or 0)
+                timed_out = bool(getattr(result, "timed_out", False))
             won = winner == 0
         if battle_log:
             lines.extend(str(line) for line in battle_log[-8:])
         if not won:
-            doc.ext["hp"] = 1
-            lines.append(f"第 {i + 1} 次：【探索失败】你被{dun['monster']}重创，血量降至 1。")
+            if timed_out and winner is None:
+                doc.ext["hp"] = max(1, int(player_hp or 1))
+                lines.append(
+                    f"第 {i + 1} 次：【战局未决】与{dun['monster']}战至行动上限，"
+                    "本次不结算胜利奖励，保留当前气血。")
+            else:
+                doc.ext["hp"] = 1
+                lines.append(f"第 {i + 1} 次：【探索失败】你被{dun['monster']}重创，血量降至 1。")
             break
         if battle_runner is not None:
             doc.ext["hp"] = max(1, int(player_hp or 1))

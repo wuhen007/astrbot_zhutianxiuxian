@@ -225,8 +225,10 @@ def _npc_scale(npc: Mapping, doc: Any, rng: Callable[[], float]) -> dict[str, in
     """相对玩家缩放：随机 1.1-1.6 / canon 天子 ×2.6、其余 canon ×2.2。"""
     from . import wallet
     atk = max(1, int(wallet.authority(doc) * 800 + 5_000))
-    hp = max(1, int((int(float((getattr(doc, "ext", {}) or {}).get("hp_max", 0) or 0))
-                     or 10_000)))
+    # The Xiangu handler stores the current aggregate HP ceiling under
+    # `ext.xiangu.hp_max_hint`; prefer that synchronized value over the legacy
+    # top-level field, which is absent on many imported/player documents.
+    hp = max(1, int(xg._hp_max_of(doc) or 10_000))
     mult = 2.6 if npc.get("id") == "shiguanwang_tianzi" else \
         (2.2 if npc.get("is_canon") else 1.1 + rng.random() * 0.5)
     atk = int(atk * mult)

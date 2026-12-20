@@ -33,8 +33,17 @@ MONSTER_KIND = ("妖狼", "妖狐", "石魔", "血蝠", "藤妖", "骷髅兵")
 ENCOUNTER_WEIGHTS = (45, 8, 20, 15, 12)
 
 # 程序化怪物词缀系数
-ELITE_MULT = 2.2
+ELITE_MULT = 1.2
 PREFIX_MULT = {"受伤的": 0.7, "凶暴的": 1.15, "远古的": 1.4, "嗜血的": 1.25, "变异的": 1.3}
+# Custom procedural encounters preserve location progression. Depth and prefix
+# growth saturate at the location baseline; elite encounters remain 20% stronger.
+PROCEDURAL_DEPTH_AFFIX_SCALE_CAP = 1.0
+PROCEDURAL_COMBAT_PLACE_FACTORS = {
+    "青冥山": 0.6,
+    "落霞谷": 0.75,
+    "幽冥渊": 0.9,
+    "太古战场": 1.05,
+}
 
 # 出金档位（W7-2 时代法则 one/two/three 三连判定；对齐原版 SecretPlaceTask.js:270-300）
 # 档位 → (灵石系数, 可掉稀有度上浮)
@@ -71,7 +80,7 @@ ORIGINAL_MONSTER_TABLES: dict[str, str] = {
     "default": "item/怪物列表",
 }
 ORIGINAL_MONSTER_PLACES: dict[str, str] = {
-    **dict.fromkeys(("三清山", "张家界", "啵唧的小金库", "太玄门", "瑶池旧址",
+    **dict.fromkeys(("三清山", "张家界", "九寨沟", "灵通山", "啵唧的小金库", "太玄门", "瑶池旧址",
                      "小涅槃界天墟"), "low"),
     **dict.fromkeys(("华山之巅", "武当山", "天下会", "职场", "昆仑墟", "须弥"), "middle"),
     **dict.fromkeys(("试炼", "华山", "衡山", "嵩山", "桃花岛", "轮回池",
@@ -639,16 +648,18 @@ def make_monster(
     """程序化怪物：基础三维 × 地点系数 × 深度系数 × 词缀。"""
     patk, pdef, php = base
     pf = factor_override if factor_override > 0 else place_factor(place)
-    factor = pf * depth_mult(floor) * (ELITE_MULT if elite else 1.0)
     prefix = rng.choice(MONSTER_PREFIX)
     kind = rng.choice(MONSTER_KIND)
     m = PREFIX_MULT[prefix]
+    encounter_scale = min(depth_mult(floor) * m,
+                          PROCEDURAL_DEPTH_AFFIX_SCALE_CAP)
+    factor = pf * encounter_scale * (ELITE_MULT if elite else 1.0)
     name = f"{prefix}{kind}"
     return Unit(
         name,
-        max(1, int(patk * factor * m * (0.85 + 0.3 * rng.random()))),
-        max(1, int(pdef * factor * m * (0.85 + 0.3 * rng.random()))),
-        max(1, int(php * factor * m * (0.9 + 0.2 * rng.random()))),
+        max(1, int(patk * factor * (0.85 + 0.3 * rng.random()))),
+        max(1, int(pdef * factor * (0.85 + 0.3 * rng.random()))),
+        max(1, int(php * factor * (0.9 + 0.2 * rng.random()))),
         speed=max(1, int(speed)),
     )
 
@@ -678,7 +689,8 @@ def roll_drop(
     return rng.choice(pool) if pool else None
 
 
-def _battle_fighters(me: Unit, monster: Unit, buff: Any, me_fighter: Any = None):
+def _battle_fighters(me: Unit, monster: Unit, buff: Any, me_fighter: Any = None,
+                     foe_fighter: Any = None):
     """阵法回调 → Fighter 对（W1-3：阵法乘区/定身走引擎效果槽，不再战前改值）。
 
     me_fighter：调用方预构建的我方 Fighter（W4-1——技能池/灵根法球/复活技进 PvE）；
@@ -690,7 +702,7 @@ def _battle_fighters(me: Unit, monster: Unit, buff: Any, me_fighter: Any = None)
     me_f = me_fighter or Fighter.from_unit(me)
     if me_fighter is not None:
         me_f.hp = max(0, int(me.hp))   # 探索层以 me.hp 为准，保持同步
-    foe_f = Fighter.from_unit(monster)
+    foe_f = foe_fighter or Fighter.from_unit(monster)
     skip: tuple[int, ...] = ()
     if buff:
         b = buff() or {}
@@ -726,6 +738,7 @@ def explore(
     owner_doc: Any = None,
     item_lookup=None,
     gift_token: str = "",
+    monster_factory: Callable[[int, bool, random.Random], tuple[Unit, Any] | None] | None = None,
 ) -> tuple[Session, Unit, str, bool]:
     """寻宝一次。返回 (更新后的会话, 战斗后的我, 文本, 是否被打出局)。
 
@@ -742,7 +755,8 @@ def explore(
     boss_floor = sect_mode and (session.floor % 5 == 0)
     kind = roll_encounter(rng)
     depth = depth_mult(session.floor)
-    pf = session.factor if session.factor > 0 else place_factor(session.place)
+    reward_pf = session.factor if session.factor > 0 else place_factor(session.place)
+    combat_pf = PROCEDURAL_COMBAT_PLACE_FACTORS.get(session.place, reward_pf)
 
     def add_item(name: str) -> int:
         multiplier = max(1, int(item_multiplier(name) if item_multiplier else 1))
@@ -766,10 +780,21 @@ def explore(
             session.items[reward_name] = session.items.get(reward_name, 0) + int(amount or 0)
         return note
 
+    def make_encounter(is_elite: bool) -> tuple[Unit, Any | None]:
+        if monster_factory is not None:
+            provided = monster_factory(session.floor, is_elite, rng)
+            if provided is not None:
+                monster, foe_fighter = provided
+                return monster, foe_fighter
+        return (make_monster(
+            session.place, session.floor - 1, base, rng,
+            elite=is_elite, factor_override=combat_pf,
+        ), None)
+
     if boss_floor:
         monster = make_monster(
             session.place, session.floor - 1, base, rng,
-            elite=False, factor_override=pf * 3.0,
+            elite=False, factor_override=combat_pf * 3.0,
         )
         me_f, foe_f, skip = _battle_fighters(me, monster, buff, me_fighter)
         res = run_1v1(me_f, foe_f, rng, skip_first=skip)
@@ -779,7 +804,7 @@ def explore(
         tail = "\n".join(skill_lines + [log[-1]]) if skill_lines and log else (log[-1] if log else "")
         if winner == 0:
             g, gmult, rar = grade()
-            stones = int((1500 + 800 * session.floor) * depth * pf * gmult)
+            stones = int((1500 + 800 * session.floor) * depth * reward_pf * gmult)
             session.stones += max(1, int(stones * (1.0 + float(treasure_bonus or 0))))
             session.boss_kills += 1
             drops = []
@@ -807,11 +832,9 @@ def explore(
         return session, me, "\n".join(part for part in (tail, gift_note) if part), True
 
     if kind in ("monster", "elite"):
-        monster = make_monster(
-            session.place, session.floor - 1, base, rng,
-            elite=(kind == "elite"), factor_override=pf,
-        )
-        me_f, foe_f, skip = _battle_fighters(me, monster, buff, me_fighter)
+        monster, foe_fighter = make_encounter(kind == "elite")
+        me_f, foe_f, skip = _battle_fighters(
+            me, monster, buff, me_fighter, foe_fighter)
         res = run_1v1(me_f, foe_f, rng, skip_first=skip)
         winner, log, hp_left = res.winner, res.log, res.a_hp
         me.hp = max(0, hp_left)
@@ -819,7 +842,7 @@ def explore(
         tail = "\n".join(skill_lines + [log[-1]]) if skill_lines and log else (log[-1] if log else "")
         if winner == 0:
             g, gmult, rar = grade()
-            stones = int((300 + 200 * session.floor) * depth * pf * stone_scale
+            stones = int((300 + 200 * session.floor) * depth * reward_pf * stone_scale
                          * (3 if kind == "elite" else 1) * gmult)
             session.stones += max(1, int(stones * (1.0 + float(treasure_bonus or 0))))
             drop = None if g == "none" else roll_drop(
@@ -848,7 +871,7 @@ def explore(
 
     if kind == "chest":
         g, gmult, _rar = grade()
-        stones = int((500 + 300 * session.floor) * depth * pf * stone_scale * gmult)
+        stones = int((500 + 300 * session.floor) * depth * reward_pf * stone_scale * gmult)
         session.stones += max(1, int(stones * (1.0 + float(treasure_bonus or 0))))
         session.log.append(f"第{session.floor}层：发现古旧宝箱，开出 {stones} 灵石")
         gift_note = settle_gift(False)

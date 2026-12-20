@@ -1357,15 +1357,18 @@ def _settle_fashan_jiehai(doc: Any, st: dict, act: dict, now: float,
     actor = PlayerDoc(**copy.deepcopy(dict(snapshot)))
     before = PlayerDoc(**copy.deepcopy(dict(snapshot)))
     result = battle_runner(actor, dict(place), rng)
-    if not isinstance(result, Mapping) or result.get("winner") not in (0, 1):
+    if not isinstance(result, Mapping) or result.get("winner") not in (0, 1, None):
         return False, "法身界海战斗未能判定胜负，行动保留。", {}, []
-    winner = int(result["winner"])
+    winner = int(result["winner"]) if result.get("winner") is not None else None
+    if winner is None and not bool(result.get("timed_out")):
+        return False, "法身界海战斗尚未完成判定，行动保留。", {}, []
     body_max = max(1, int(st.get("hp_max", 0) or 1))
     actor_hp_max = max(1, int(result.get("a_hp_max", 1) or 1))
     actor_hp = max(0, int(result.get("a_hp", 0) or 0))
     st["hp"] = min(body_max, int(body_max * min(1.0, actor_hp / actor_hp_max)))
+    outcome = "胜利" if winner == 0 else "失败" if winner == 1 else "未决，保留气血"
     lines = [f"--- 法身界海【{str(place.get('name') or act.get('place'))}】结算 ---",
-             f"法身战斗{'胜利' if winner == 0 else '失败'}｜血量 {_format_game_number(st['hp'])}/{_format_game_number(body_max)}"]
+             f"法身战斗{outcome}｜血量 {_format_game_number(st['hp'])}/{_format_game_number(body_max)}"]
     lines.extend(str(line) for line in (result.get("log") or [])[-12:])
     items: dict[str, int] = {}
     if winner == 0:
@@ -1386,10 +1389,12 @@ def _settle_fashan_jiehai(doc: Any, st: dict, act: dict, now: float,
         lines.append(f"修为 +{_format_game_number(reward['exp'])}｜血气 +{_format_game_number(reward['xueqi'])}" +
                      (f"｜获得【{name}】×{items[name]}（{loot.get('tier', 'none')}档）" if name
                       else "｜本次未获得额外道具"))
-    else:
+    elif winner == 1:
         # Original ordinary exploration losses set the actor health to zero; the real body is unaffected.
         st["hp"] = 0
         lines.append("法身被界海生灵击败，真身不受伤害；本次未获得战利品。")
+    else:
+        lines.append("法身与界海生灵战至行动上限，未分胜负；本次未获得战利品，当前气血已保留。")
     _merge_fashan_shengxu_progress(doc, before, actor)
     st["state"] = "空闲"
     st["action"] = None

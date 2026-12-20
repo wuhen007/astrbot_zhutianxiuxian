@@ -209,8 +209,11 @@ def ensure(value: Mapping | None) -> dict[str, Any]:
 
 
 def average_stats(players: list[Mapping]) -> dict[str, float]:
-    """全服玩家均值；无有效样本时用保底（对应原版 FALLBACK_AVERAGE）。"""
-    valid = [p for p in players if float(p.get("atk") or 0) > 0 and float(p.get("hp") or 0) > 0]
+    """全服正式玩家均值，排除显式标记的测试档；无有效样本时使用保底。"""
+    valid = [p for p in players
+             if not bool(p.get("test_only"))
+             and float(p.get("atk") or 0) > 0
+             and float(p.get("hp") or 0) > 0]
     if not valid:
         return {"atk": 5_000, "defense": 5_000, "hp": 15_000, "bao": 0.2,
                 "life_source": 100.0, "samples": 0}

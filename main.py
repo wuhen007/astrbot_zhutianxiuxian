@@ -9892,7 +9892,8 @@ class ZhutianPlugin(Star):
                 enemy_unit = shengxu_mod.monster_unit(actor, dungeon_row, st_)
                 enemy = CombatFighter.from_unit(enemy_unit)
                 result = run_1v1(player, enemy, battle_rng)
-                actor.ext["hp"] = max(1, int(result.a_hp)) if result.winner == 0 else 1
+                actor.ext["hp"] = (max(1, int(result.a_hp))
+                                    if result.winner == 0 or result.timed_out else 1)
                 actor_fashan["shengxu_actor_hp"] = int(result.a_hp)
                 actor_fashan["shengxu_actor_hp_max"] = actor_max
                 shengxu_state = shengxu_mod.state_of(actor)
@@ -9933,9 +9934,11 @@ class ZhutianPlugin(Star):
                 shengxu_state = shengxu_mod.state_of(actor)
                 shengxu_state["shengxu_actor_hp"] = int(result.a_hp)
                 shengxu_state["shengxu_actor_hp_max"] = actor_max
-                actor.ext["hp"] = max(1, int(result.a_hp)) if result.winner == 0 else 1
+                actor.ext["hp"] = (max(1, int(result.a_hp))
+                                    if result.winner == 0 or result.timed_out else 1)
                 return {"winner": result.winner, "a_hp": result.a_hp,
-                        "a_hp_max": actor_max, "log": result.log}
+                        "a_hp_max": actor_max, "log": result.log,
+                        "timed_out": result.timed_out}
 
             ok, msg, items, learned = fashan.settle_detailed(
                 doc, now, rng, battle_runner=fashan_battle_runner,
@@ -22505,6 +22508,8 @@ class ZhutianPlugin(Star):
         for row in await self.db.all_players():
             try:
                 player = PlayerDoc(**row)
+                if bool(player.ext.get("test_only")):
+                    continue
                 stats = self._stats(player)
                 if stats.atk <= 0 or stats.hp <= 0:
                     continue
@@ -22663,12 +22668,19 @@ class ZhutianPlugin(Star):
         """全服玩家均值（最多取样 50 人），供灾厄数值锚定。"""
         rows: list[dict] = []
         uids = await self.db.all_player_uids()
-        for uid in uids[:50]:
+        for uid in uids:
             raw = await self.db.get_player(uid)
             if not raw:
                 continue
-            st = self._stats(PlayerDoc(**raw))
-            rows.append({"atk": st.atk, "defense": st.defense, "hp": st.hp, "bao": st.bao})
+            player = PlayerDoc(**raw)
+            if bool(player.ext.get("test_only")):
+                continue
+            st = self._stats(player)
+            rows.append({"atk": st.atk, "defense": st.defense, "hp": st.hp,
+                         "bao": st.bao,
+                         "test_only": bool(player.ext.get("test_only"))})
+            if len(rows) >= 50:
+                break
         return calamity.average_stats(rows)
 
     @staticmethod
@@ -26644,11 +26656,15 @@ class ZhutianPlugin(Star):
                                          "defense": sample_stats.defense, "hp": sample_stats.hp,
                                          "bao": sample_stats.bao, "speed": battle.speed_of(sample),
                                          "level_id": int(sample.realm_index) + 1,
-                                         "physique_id": int(sample.physique_index) + 1})
-                    avg = calamity.average_stats(avg_rows[:50])
-                    actor_row = next((row for row in avg_rows if str(row.get("uid") or "") == doc.uid), None)
+                                         "physique_id": int(sample.physique_index) + 1,
+                                         "test_only": bool(sample.ext.get("test_only"))})
+                    combat_samples = [row for row in avg_rows if not row.get("test_only")]
+                    avg = calamity.average_stats(combat_samples[:50])
+                    actor_row = next((row for row in avg_rows
+                                      if str(row.get("uid") or "") == doc.uid
+                                      and not row.get("test_only")), None)
                     if actor_row:
-                        avg = dict(actor_row, samples=len(avg_rows[:50]))
+                        avg = dict(actor_row, samples=len(combat_samples[:50]))
                     foe_row = threat_mod.calamity_variant(
                         world, avg, doc, doc.uid, now, random.Random(defeat_id))
                     stats = self._stats(doc)
@@ -29441,7 +29457,8 @@ class ZhutianPlugin(Star):
         if doc.stones < cost:
             yield event.plain_result(
                 f"灵石不足：疗伤需 {cost}，道友只有 {doc.stones}。"
-                f"可发送「{CMD_MEDITATE_HEAL}」免费缓慢恢复气血。"
+                f"可先发送「{CMD_MEDITATE_HEAL}」恢复至上限 50%，再用「{CMD_HEAL}」补满，"
+                "费用会按剩余缺血重新计算。"
             )
             return
         d = doc.model_copy(deep=True, update={"stones": doc.stones - cost})
@@ -29501,6 +29518,41 @@ class ZhutianPlugin(Star):
             return None
         fields = secret.Session.__dataclass_fields__
         return secret.Session(**{k: v for k, v in raw.items() if k in fields})
+
+    def _named_dungeon_monster_factory(self, row: Mapping[str, Any]):
+        """Build the fixed-table enemy used by the original named location."""
+        from .core.combat.loadout import build_xijie_npc_fighter
+
+        place = str(row.get("name") or "")
+        tier_raw = row.get("XF", row.get("_sect_xianfu_tier", -1))
+        try:
+            xianfu_tier = int(tier_raw) if tier_raw is not None else -1
+        except (TypeError, ValueError, OverflowError):
+            xianfu_tier = -1
+        try:
+            place_id = int(row.get("id")) if row.get("id") is not None else None
+        except (TypeError, ValueError, OverflowError):
+            place_id = None
+
+        def create(_floor: int, _elite: bool, rng):
+            monster_row = secret.original_monster(
+                place, rng, self.content.table, xianfu_tier=xianfu_tier,
+                place_id=place_id)
+            if not isinstance(monster_row, Mapping):
+                return None
+            foe = build_xijie_npc_fighter(
+                monster_row, self.item_index.get, self._battle_skill_tables())
+            foe_hp = max(1, int(monster_row.get(
+                "当前血量", monster_row.get("血量上限", foe.hp)) or 1))
+            foe.hp_max = max(foe_hp, int(monster_row.get("血量上限", foe_hp) or foe_hp))
+            foe.hp = min(foe.hp_max, foe_hp)
+            unit = battle.Unit(
+                name=foe.name, atk=foe.atk, defense=foe.defense,
+                hp=foe.hp, bao=foe.bao, speed=foe.speed,
+                action_bar=foe.action_bar, crit_damage=foe.crit_damage)
+            return unit, foe
+
+        return create
 
     async def _settle_explore(self, doc: PlayerDoc, sess: secret.Session, reason: str,
                               daily_secret_steps: int = 0,
@@ -29850,10 +29902,15 @@ class ZhutianPlugin(Star):
             return None
 
         pool = self.drop_pool
+        named_dungeon_row = None
+        named_monster_factory = None
         if sess.dungeon:
             found = dungeon.find(sess.dungeon, self.content.table)
             if found:
-                pool = dungeon.pool_of(found[0]) or pool
+                named_dungeon_row = found[0]
+                pool = dungeon.pool_of(named_dungeon_row) or pool
+                named_monster_factory = self._named_dungeon_monster_factory(named_dungeon_row)
+
         speed_bonus = max(0.0, min(1.0, mingge.signed_bonus(doc, "秘境加速") / 100))
         explored_steps = secret.exploration_steps(rng, speed_bonus)
         extra_floor = explored_steps > 1
@@ -29890,6 +29947,7 @@ class ZhutianPlugin(Star):
                 buff=_buff, protect=_protect, loot_rates=step_rates, loot_bonus=loot_bonus,
                 owner_doc=d, item_lookup=self.item_index.get,
                 gift_token=f"secret:{doc.uid}:{sess.place}:{sess.floor + 1}",
+                monster_factory=named_monster_factory,
             )
             if pill_name:
                 definition = self.item_index.get(pill_name) or {}
@@ -32727,7 +32785,7 @@ class ZhutianPlugin(Star):
         d.state = "秘境中"
         d.ext["explore"] = {
             "place": f"{name}·宗门秘境", "floor": 0, "stones": 0,
-            "items": {}, "log": [], "factor": factor,
+            "items": {}, "log": [], "factor": factor, "sect_name": str(name),
         }
         await self.db.save_player(d.model_dump())
         yield event.plain_result(
