@@ -22110,16 +22110,63 @@ class ZhutianPlugin(Star):
             raise
 
     async def _rift_loop(self) -> None:
-        """后台按世界年检查裂界，静默期结束后补发开启播报。"""
+        """后台刷新裂界、结算已闭合远征，并补发开启播报。"""
         try:
             while True:
                 try:
-                    await self._rift_ensure(time.time())
+                    now = time.time()
+                    await self._rift_ensure(now)
+                    await self._rift_settle_expired_players(now)
                 except Exception as exc:
-                    logger.warning(f"[zhutian] 裂界开启推送轮询异常：{exc}")
+                    logger.warning(f"[zhutian] 裂界轮询或闭合结算异常：{exc}")
                 await asyncio.sleep(60)
         except asyncio.CancelledError:
             pass
+
+    async def _rift_settle_expired_players(self, now: float) -> int:
+        """裂界闭合时逐个清出仍在其中的玩家，并按到期规则结算战利品。"""
+        snapshot = await self.db.get_rift()
+        rows = rift._rift_rows(dict(snapshot or {}))
+        expired_ids: set[str] = set()
+        player_ids: set[str] = set()
+        for row in rows:
+            if float(row.get("expires_at", 0) or 0) > now:
+                continue
+            rift_id = str(row.get("id") or "")
+            if not rift_id:
+                continue
+            expeditions = row.get("expeditions") or {}
+            if not isinstance(expeditions, Mapping):
+                continue
+            active_players = [
+                str(uid) for uid, exp in expeditions.items()
+                if isinstance(exp, Mapping) and exp.get("status") == "active"
+            ]
+            if active_players:
+                expired_ids.add(rift_id)
+                player_ids.update(active_players)
+        if not player_ids:
+            return 0
+
+        settled = 0
+        for uid in sorted(player_ids):
+            # Player commands acquire locks in player → rift order. Keep the same
+            # order here so closure settlement cannot deadlock with a command.
+            async with self._pl_lock(uid):
+                async with self._rift_lock:
+                    g = await self.db.get_rift()
+                    raw = await self.db.get_player(uid)
+                    if not raw:
+                        continue
+                    doc = PlayerDoc(**raw)
+                    expedition = rift.expedition_of(doc)
+                    if (not expedition or expedition.get("status") != "active"
+                            or str(expedition.get("id") or "") not in expired_ids):
+                        continue
+                    note = await self._rift_settle(g, doc, now)
+                    if note:
+                        settled += 1
+        return settled
 
     @staticmethod
     def _rift_explanation(state: Mapping, doc: PlayerDoc, now: float) -> str:
@@ -22412,14 +22459,25 @@ class ZhutianPlugin(Star):
                 ok, msg = True, note
             else:
                 st = self._stats(doc)
-                hp_cur, _hp_max = self._hp_pair(doc)
+                hp_cur, hp_max = self._hp_pair(doc)
                 stats = {"atk": st.atk, "defense": st.defense, "hp": st.hp,
                          "bao": st.bao, "hp_cur": hp_cur}
                 if route == "强攻":
-                    stats["guardian"] = await self._rift_guardian_average()
-                ok, msg = rift.explore(
-                    g, doc, route, stats, _random.Random(f"{doc.uid}:rift:{now}"), now
-                )
+                    if hp_cur <= hp_max * 0.1:
+                        ok, msg = False, (
+                            f"当前气血不足 {_format_game_number(hp_cur)}/"
+                            f"{_format_game_number(hp_max)}，强攻先暂缓；本次远征仍保留，未消耗路线机会。"
+                            f"请先「{CMD_BATCH_HEAL}」或「{CMD_MEDITATE_HEAL}」疗伤后再挑战。"
+                        )
+                    else:
+                        stats["guardian"] = await self._rift_guardian_average()
+                        ok, msg = rift.explore(
+                            g, doc, route, stats, _random.Random(f"{doc.uid}:rift:{now}"), now
+                        )
+                else:
+                    ok, msg = rift.explore(
+                        g, doc, route, stats, _random.Random(f"{doc.uid}:rift:{now}"), now
+                    )
             response = msg
             if ok:
                 async with self.db.transaction():
