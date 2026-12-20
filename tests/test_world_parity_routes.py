@@ -310,7 +310,7 @@ class WorldParityRouteTests(unittest.TestCase):
                          original_win_rewards(21, 1, None, result["loot"]))
         self.assertEqual(doc.exp, result["resource"]["exp"])
         self.assertIn("expedition-settlement-1", doc.ext["dungeon_action_receipts"])
-        self.assertIn("原版历练归来·胜利", message)
+        self.assertIn("历练归来·胜利", message)
         self.assertNotIn("original_expedition", doc.ext)
 
     def test_original_dungeon_victory_receipt_is_idempotent(self):

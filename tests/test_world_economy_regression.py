@@ -134,11 +134,16 @@ class WorldEconomyRegression(unittest.TestCase):
         w = {'name': '道界', 'level': 6, '大道界': True,
              'attributes': {'灵气浓度': 100000, '时间流速': '1:12'},
              'fields': [], 'pets': []}
+        original = copy.deepcopy(w)
         ok, message, unchanged = x.plant(w, '麒麟神药种子')
         self.assertFalse(ok)
-        self.assertIn('原版药田容量规则', message)
-        self.assertEqual(unchanged, w)
-        self.assertIn('药田 0/未定义', x.view(w, 0))
+        self.assertEqual(message, '大道界暂不支持新增栽种；已有作物仍可收获。')
+        self.assertEqual(unchanged, original)
+        panel = x.view(w, 0, now=NOW)
+        self.assertIn('药田 0/未定义', panel)
+        self.assertNotIn(f"药田 0/{x.WORLD_LEVELS[5]['fields']}", panel)
+        self.assertEqual(panel.count('大道界暂不支持新增栽种；已有作物仍可收获。'), 1)
+        self.assertEqual(w, original)
 
     def test_existing_upgrade_design_is_preserved(self):
         w = world()

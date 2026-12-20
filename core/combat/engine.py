@@ -900,11 +900,11 @@ def run_1v1(
     if winner is None and timed_out:
         if preserve_hp_on_timeout:
             log.append(
-                f"战局已达{action_limit}回合上限，本次讨伐未决，双方保留当前气血。"
+                f"战局已达{action_limit}次行动迭代上限，本次讨伐未决，双方保留当前气血。"
             )
         else:
             log.append(
-                f"战局已达{action_limit}回合上限（逐次行动计），按双方剩余气血比例裁决。"
+                f"战局已达{action_limit}次行动迭代上限，按双方剩余气血比例裁决。"
             )
             ratio_a = hp[0] / entry_hp[0] if entry_hp[0] > 0 else 0.0
             ratio_b = hp[1] / entry_hp[1] if entry_hp[1] > 0 else 0.0

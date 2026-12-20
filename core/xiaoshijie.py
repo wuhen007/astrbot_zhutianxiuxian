@@ -565,8 +565,6 @@ def view(world: Mapping[str, Any], exp: int, shanhe_bonus: bool = False,
     ]
     if field_capacity is None:
         lines.append("大道界暂不支持新增栽种；已有作物仍可收获。")
-    if cfg is None and field_capacity is None:
-        lines.append("大道界暂不支持新增栽种；已有作物仍可收获。")
     if w["env"]:
         lines.append("特殊环境：" + "、".join(w["env"]))
     if w["temple"].get("built"):

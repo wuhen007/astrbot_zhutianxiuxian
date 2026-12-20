@@ -1,51 +1,32 @@
-import ast
 import asyncio
-import copy
-import random
-import re
-import secrets
 import tempfile
 import time
 import unittest
-from contextlib import AsyncExitStack
 from pathlib import Path
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 from core import source_duel, yuanshi
 from core.player import PlayerDoc
 from infra.db import DataBase
-from infra.number_format import format_large_number as _format_game_number
-from source_analysis import main_ast
+from plugin_test_support import load_plugin_entrypoint
 
 
-def duel_handlers():
-    tree = main_ast()
-    wanted = {"handle_source_duel", "handle_source_duel_choice"}
-    methods = [copy.deepcopy(node) for node in ast.walk(tree)
-               if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted]
-    for method in methods:
-        method.decorator_list = []
-    module = ast.Module(body=[
-        ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
-        *methods,
-    ], type_ignores=[])
-    env = {
-        "_format_game_number": _format_game_number,
-        "PlayerDoc": PlayerDoc,
-        "source_duel_mod": source_duel,
-        "yuanshi": yuanshi,
-        "time": time,
-        "random": random,
-        "secrets": secrets,
-        "re": re,
-        "math": __import__("math"),
-        "AsyncExitStack": AsyncExitStack,
-    }
-    exec(compile(ast.fix_missing_locations(module), "main.py:source-duel-handlers", "exec"), env)
-    return {name: env[name] for name in wanted if name in env}
+class KeyboardResult:
+    def __init__(self, chain):
+        self.chain = chain
+        self.markdown = False
+
+    def use_markdown(self, enabled):
+        self.markdown = enabled
+        return self
 
 
 class SourceDuelHandlerTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.main, _metadata, _filters = load_plugin_entrypoint(
+            "ci_source_duel_handlers_plugin")
+
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -53,7 +34,9 @@ class SourceDuelHandlerTests(unittest.IsolatedAsyncioTestCase):
         await self.db.connect()
         self.addAsyncCleanup(self.db.close)
         self.locks = {}
-        self.host = SimpleNamespace(db=self.db, _allowed=lambda event: True)
+        self.host = self.main.ZhutianPlugin.__new__(self.main.ZhutianPlugin)
+        self.host.db = self.db
+        self.host._allowed = lambda event: True
 
         def pl_lock(uid):
             return self.locks.setdefault(str(uid), asyncio.Lock())
@@ -65,17 +48,31 @@ class SourceDuelHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.host._pl_lock = pl_lock
         self.host._require_player = require_player
         self.host._msg_of = lambda event: event.message_str
-        for name, method in duel_handlers().items():
-            setattr(self.host, name, MethodType(method, self.host))
 
     @staticmethod
     def event(uid, message):
         return SimpleNamespace(message_str=message, get_sender_id=lambda: uid,
-                               plain_result=lambda text: text)
+                               plain_result=lambda text: text,
+                               chain_result=KeyboardResult)
 
     async def invoke(self, uid, message, handler):
-        async with self.host._pl_lock(uid):
-            return [line async for line in getattr(self.host, handler)(self.event(uid, message))]
+        return [line async for line in getattr(self.host, handler)(self.event(uid, message))]
+
+    def assert_keyboard_commands(self, result, expected):
+        self.assertIsInstance(result, KeyboardResult)
+        self.assertTrue(result.markdown)
+        rows = [part for part in result.chain if hasattr(part, "buttons")]
+        self.assertTrue(rows)
+        commands = []
+        for row in rows:
+            self.assertGreater(len(row.buttons), 0)
+            self.assertLessEqual(len(row.buttons), 3)
+            for button in row.buttons:
+                self.assertEqual(button.action.data["act"], "page.cmd")
+                command = button.action.data["a1"]
+                self.assertIn(command, row.fallback_text)
+                commands.append(command)
+        self.assertEqual(commands, expected)
 
     async def save_player(self, uid, source, *, occupation="", level=1, duel=None):
         y = {"amount": source, "ledger": [], "cuts": 0, "empty_streak": 0}
@@ -101,6 +98,13 @@ class SourceDuelHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session["player_stones"]), 5)
         self.assertEqual(len(session["npc_stones"]), 5)
         self.assertIn("石料费已扣", "\n".join(str(line) for line in lines))
+        self.assertEqual(len(lines), 2)
+        self.assert_keyboard_commands(lines[1], [
+            "#对决选石 1 2 3", "#对决选石 1 2 4", "#对决选石 1 2 5",
+            "#对决选石 1 3 4", "#对决选石 1 3 5", "#对决选石 1 4 5",
+            "#对决选石 2 3 4", "#对决选石 2 3 5", "#对决选石 2 4 5",
+            "#对决选石 3 4 5",
+        ])
 
     async def test_start_requires_fee_plus_base_wager_without_mutating_player(self):
         await self.save_player("poor", 399_999)
@@ -175,6 +179,9 @@ class SourceDuelHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_y["duel"]["wins"], 1)
         self.assertIn("赢下对决", "\n".join(str(line) for line in lines))
         self.assertIn("没有等待选石", "\n".join(str(line) for line in second_lines))
+        self.assertEqual(len(lines), 2)
+        self.assert_keyboard_commands(lines[1], ["#源石坊", "#源石坊对决"])
+        self.assertEqual(len(second_lines), 1)
 
     async def test_start_database_failure_rolls_back_fee_and_session(self):
         await self.save_player("rollback-start", 500_000)

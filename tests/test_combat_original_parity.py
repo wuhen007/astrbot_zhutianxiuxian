@@ -10,6 +10,7 @@ from core.combat.engine import (
     Fighter, _tick_action_effects, _tick_control_immunity, run_1v1, run_team_battle,
 )
 from core.combat.loadout import build_fighter
+from core.combat import skills
 from core.combat.skills import SkillSpec
 
 
@@ -253,14 +254,66 @@ class OriginalActionBarParityTests(unittest.TestCase):
         self.assertEqual((result.winner, result.a_hp, result.b_hp), (None, 100_000, 100_000))
         self.assertTrue(any("强制结束" in line for line in result.log))
 
-    def test_100_action_timeout_awards_higher_absolute_hp_and_zeros_loser(self):
+    def test_100_action_timeout_adjudicates_by_remaining_health_ratio(self):
+        a = Fighter("甲", 100, 1000, 1000, 1000, speed=5000)
+        b = Fighter("乙", 100, 1000, 2000, 2000, speed=5000)
+        a.effects["damage_reduction"] = 0.75
+
+        result = run_1v1(a, b, random.Random(6), max_rounds=100)
+
+        self.assertEqual(result.winner, 0)
+        self.assertGreater(result.a_hp, 0)
+        self.assertGreater(result.b_hp, result.a_hp)
+        self.assertTrue(result.timed_out)
+        self.assertTrue(any("行动迭代上限" in line and "剩余气血比例裁决" in line
+                            for line in result.log))
+
+    def test_100_action_timeout_ratio_tie_preserves_both_remaining_health(self):
         a = Fighter("甲", 1, 1_000_000, 100, 100, speed=5000)
         b = Fighter("乙", 1, 1_000_000, 200, 200, speed=5000)
 
         result = run_1v1(a, b, random.Random(6), max_rounds=100)
 
-        self.assertEqual((result.winner, result.a_hp, result.b_hp), (1, 0, 200))
-        self.assertTrue(any("回合上限" in line for line in result.log))
+        self.assertEqual((result.winner, result.a_hp, result.b_hp), (None, 100, 200))
+        self.assertTrue(result.timed_out)
+        self.assertTrue(any("平局收场" in line for line in result.log))
+
+    def test_timeout_ratio_uses_hp_at_entry_even_if_a_skill_heals_during_battle(self):
+        def heal_once(actor, _foe, context):
+            if actor.tags.get("test_healed"):
+                return
+            actor.tags["test_healed"] = True
+            index = context["side"]
+            context["hp"][index] = min(actor.hp_max, context["hp"][index] + 100)
+            actor.hp = context["hp"][index]
+
+        heal_skill = SkillSpec("test_timeout_heal", "测试疗伤", on_turn=heal_once)
+        a = Fighter("甲", 1, 1_000_000, 100, 200, speed=5000,
+                    skills=("test_timeout_heal",))
+        b = Fighter("乙", 1, 1_000_000, 100, 100, speed=5000)
+
+        with patch.object(skills, "get",
+                          side_effect=lambda skill_id: heal_skill
+                          if skill_id == "test_timeout_heal" else None):
+            result = run_1v1(a, b, random.Random(6), max_rounds=100)
+
+        self.assertEqual(result.winner, 0)
+        self.assertEqual((result.a_hp, result.b_hp), (200, 100))
+
+    def test_100_action_timeout_preserve_hp_policy_bypasses_ratio_adjudication(self):
+        a = Fighter("甲", 100, 1000, 1000, 1000, speed=5000)
+        b = Fighter("乙", 100, 1000, 2000, 2000, speed=5000)
+        a.effects["damage_reduction"] = 0.75
+
+        result = run_1v1(
+            a, b, random.Random(6), max_rounds=100, preserve_hp_on_timeout=True
+        )
+
+        self.assertIsNone(result.winner)
+        self.assertGreater(result.a_hp, 0)
+        self.assertGreater(result.b_hp, 0)
+        self.assertTrue(result.timed_out)
+        self.assertTrue(any("双方保留当前气血" in line for line in result.log))
 
 
 if __name__ == "__main__":

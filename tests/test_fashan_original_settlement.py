@@ -113,6 +113,29 @@ class NamedPlaceEntryDraft(unittest.TestCase):
 
 
 class NamedPlaceSettlementDraft(unittest.TestCase):
+    def test_fashan_jiehai_timeout_draw_settles_without_zeroing_hp_or_loot(self):
+        doc = make_doc()
+        fs = doc.ext["fashan"]
+        fs.update({"state": "行动中", "hp": 100, "hp_max": 100,
+                   "action": {"kind": "界海", "place": "接引古殿",
+                              "place_definition": {"name": "接引古殿"},
+                              "actor_snapshot": doc.model_dump(),
+                              "start": 1, "end": 2, "settlement_id": "jiehai-timeout"}})
+
+        ok, message, items, _learned = fashan.settle_detailed(
+            doc, 3, random.Random(1),
+            jiehai_battle_runner=lambda *_args: {
+                "winner": None, "timed_out": True, "a_hp": 55,
+                "a_hp_max": 100, "log": ["战斗未决"],
+            },
+        )
+
+        self.assertTrue(ok)
+        self.assertIn("未决，保留气血", message)
+        self.assertEqual(fashan.state_of(doc)["hp"], 55)
+        self.assertEqual(fashan.state_of(doc)["action"], None)
+        self.assertEqual(items, {})
+
     def test_raw_win_rolls_tier_after_battle_and_malignant_before_multiplier(self):
         doc = make_doc()
         calls = []
