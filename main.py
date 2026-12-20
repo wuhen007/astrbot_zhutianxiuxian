@@ -1941,7 +1941,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.17",
+    "0.1.18",
     "",
 )
 class ZhutianPlugin(Star):
