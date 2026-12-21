@@ -7,7 +7,7 @@
   `BOSS4.js:1632-1727`；贡献榜按对天骄造成的伤害累计 `BOSS4.js:1373-1400`
 
 本移植：
-- 数值按全局 ÷1000 约定缩放（灵石 300 万 / 源石 3 万；修复 5 万灵石 + 1 万源石）
+- 天机寻踪费用按原版保留（灵石 30 亿 / 源石 3000 万）；其他历史资源缩放口径不影响本入口
 - 天骄共享血条、贡献榜与轮回运行态存 db v17 `tianjiao_state` 单例；玩家侧（踪迹 / 仇恨 / CD / 污损）存 doc.ext
 - 一处便利：天骄「在世」时任何玩家都能讨伐，但**必须先有有效踪迹**（#打听天机 或 #神识共享）
 
@@ -42,18 +42,24 @@ ESCAPE_SECONDS = 6 * 3600
 TRACE_SECONDS = 24 * 3600
 REALM_EVENT_TRACE_CHANCE = 0.15
 REALM_EVENT_TRACE_SOURCE = "位面事件"
+# The original trace generator excludes 仙域、时间长河 and 永恒未知之地.
+# This port only has two-dimensional coordinate maps for the following
+# original locations; keeping the candidate set reachable prevents a clue from
+# pointing at a plane where ``#前往 x,y`` can never be completed.
 _REALM_EVENT_TRACE_PLANES = (
-    "凡间", "复活地球", "试炼宇宙", "剑与魔法", "仙界", "下界八域",
-    "遮天位面", "九天十地", "界海", "异域", "太初星墟", "彼岸世界",
-    "小阴间", "大阴间", "阳间", "厄土高原", "上苍之上", "超维宇宙",
-    "百维真界", "原初宇宙海", "千维宙古界", "万维梵宇界", "神维丝线海",
+    "凡间", "仙界", "下界八域", "遮天位面", "九天十地", "界海",
+    "太初星墟", "小阴间", "大阴间", "阳间",
 )
 MIN_REALM = 32                      # 原版：练气 32（法身境）方可讨伐
 TAINT_CHANCE = 0.2                  # 败北污损概率
 PROTECTOR_HEAL = 0.15               # 护道人出场：天骄回复 15% 气血
 CONTRIB_TOP_BONUS = (0.30, 0.20, 0.10)   # 贡献榜前三额外赏（占基础赏金比例）
 
-COSTS: dict[str, int] = {"灵石": 3_000_000, "源石": 30_000}
+COSTS: dict[str, int] = {"灵石": 3_000_000_000, "源石": 30_000_000}
+# 原版 BOSS4 每次胜利固定发放 1500 万灵石；本移植的通用货币按
+# 1/1000 缩放，因此没有显式赏金字段的原版天骄使用 1.5 万灵石作为
+# 终结赏金保底。这样接入 `位面boss列表.json` 后不会把奖励归一化为 0。
+DEFAULT_BOUNTY = 15_000
 REPAIR_LINGSHI = 50_000
 REPAIR_YUANSHI = 10_000
 
@@ -297,7 +303,70 @@ def clear_hatred(doc: Any, name: str) -> int:
 
 # ---------------------------------------------------------------- 踪迹
 
-def trace_of(doc: Any, name: str, now: float) -> dict | None:
+def _trace_expiry(trace: Mapping[str, Any]) -> float:
+    """Read legacy personal and RealmEvents trace expiry fields as seconds."""
+    key = "expires" if "expires" in trace else (
+        "expiresAt" if "expiresAt" in trace else "expires_at")
+    raw = trace.get(key, 0)
+    try:
+        value = float(raw or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    # JavaScript ``expiresAt`` snapshots are milliseconds.  Keep a lower
+    # synthetic-test threshold as well: old fixtures may use an early Unix
+    # date below the present-day 1e11 boundary.
+    if key == "expiresAt" and value > 10_000_000_000:
+        return value / 1000.0
+    return value / 1000.0 if value > 100_000_000_000 else value
+
+
+def _trace_matches_generation(trace: Mapping[str, Any], tianjiao: Mapping[str, Any] | None) -> bool:
+    """Reject a trace from a previous Tianjiao reincarnation when versions exist."""
+    if not isinstance(tianjiao, Mapping):
+        return True
+    trace_life = trace.get("reincarnation")
+    trace_version = trace.get("traceVersion")
+    current_life = tianjiao.get("reincarnation", tianjiao.get("轮回世数"))
+    current_version = tianjiao.get("traceVersion", tianjiao.get("踪迹代数"))
+    # Original JS treats omitted generation fields as zero.  Keeping that
+    # rule matters after a Tianjiao has reincarnated: a legacy trace without
+    # metadata must not survive into the new generation.  If both sides have
+    # no generation data at all, retain compatibility with old saves.
+    if trace_life is None and trace_version is None and current_life is None and current_version is None:
+        return True
+    # The canonical 13-row content table predates reincarnation metadata.  It
+    # represents the initial generation (life/version 0); only a trace carrying
+    # non-zero generation data can be rejected before the runtime profile is
+    # initialized.  Once a boss profile exists, its fields are merged by the
+    # main handler and the normal exact-match checks below apply.
+    if current_life is None and current_version is None:
+        try:
+            return int(trace_life or 0) == 0 and int(trace_version or 0) == 0
+        except (TypeError, ValueError, OverflowError):
+            return False
+    if current_life is not None:
+        try:
+            if int(trace_life or 0) != int(current_life or 0):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+    elif trace_life is not None:
+        # A trace carries a life number but the current roster does not; the
+        # current generation is unknown, so it cannot be treated as current.
+        return False
+    if current_version is not None:
+        try:
+            if int(trace_version or 0) != int(current_version or 0):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+    elif trace_version is not None:
+        return False
+    return True
+
+
+def trace_of(doc: Any, name: str, now: float,
+             tianjiao: Mapping[str, Any] | None = None) -> dict | None:
     table = doc.ext.get("tianjiao_trace")
     if not isinstance(table, Mapping):
         return None
@@ -305,21 +374,136 @@ def trace_of(doc: Any, name: str, now: float) -> dict | None:
     if not isinstance(row, Mapping):
         return None
     try:
-        if float(row.get("expires", 0) or 0) <= now:
+        if _trace_expiry(row) <= now or not _trace_matches_generation(row, tianjiao):
             return None
     except (TypeError, ValueError):
         return None
     return dict(row)
 
 
-def make_trace(name: str, rng: random.Random, now: float) -> dict:
-    return {
-        "plane": rng.choice(PLANES),
-        "x": rng.randint(-40, 40),
-        "y": rng.randint(-40, 40),
-        "expires": now + TRACE_SECONDS,
-        "source": "天机寻踪",
+def public_trace_of(world: Mapping[str, Any] | None, name: str, now: float,
+                    tianjiao: Mapping[str, Any] | None = None) -> dict | None:
+    """Find a current public trace attached to an active/history realm event.
+
+    Original BOSS4 falls back to `event.tianjiaoTrace` when a player has no
+    personal trace. This helper intentionally does not copy it to the player
+    document, preserving the original distinction between public and paid clues.
+    """
+    if not isinstance(world, Mapping) or not str(name or "").strip():
+        return None
+    realm = world.get("realm_event") if isinstance(world.get("realm_event"), Mapping) else world
+    if not isinstance(realm, Mapping):
+        return None
+    rows: list[Mapping[str, Any]] = []
+    # BOSS4.getAvailableTianjiaoTrace only considers currently active events;
+    # a history snapshot must not keep a public clue usable after the event is
+    # closed, even if the 24-hour trace timestamp has not elapsed yet.
+    values = realm.get("active") or realm.get("activeEvents") or ()
+    if isinstance(values, (list, tuple)):
+        rows.extend(row for row in reversed(values) if isinstance(row, Mapping))
+    for event in rows:
+        trace = event.get("tianjiaoTrace")
+        if not isinstance(trace, Mapping):
+            continue
+        if str(trace.get("name") or trace.get("名号") or "") != str(name):
+            continue
+        try:
+            event_expires = _trace_expiry(event)
+        except (TypeError, ValueError, OverflowError):
+            event_expires = 0.0
+        if event_expires and event_expires <= float(now):
+            continue
+        if _trace_expiry(trace) <= float(now) or not _trace_matches_generation(trace, tianjiao):
+            continue
+        return dict(trace)
+    return None
+
+
+def available_trace(doc: Any, name: str, now: float,
+                    *, world: Mapping[str, Any] | None = None,
+                    tianjiao: Mapping[str, Any] | None = None) -> dict | None:
+    """Return personal trace first, then a public RealmEvents trace."""
+    return trace_of(doc, name, now, tianjiao) or public_trace_of(world, name, now, tianjiao)
+
+
+def has_ideal_authority(doc: Any) -> bool:
+    """Whether the Suiyun "理想" seal is unlocked for this player."""
+    try:
+        from . import suiyun
+        state = suiyun.state_of(doc)
+    except Exception:
+        raw = (getattr(doc, "ext", {}) or {}).get("suiyun")
+        state = raw if isinstance(raw, Mapping) else None
+    seals = state.get("seals") if isinstance(state, Mapping) else None
+    return isinstance(seals, Mapping) and "理想" in seals
+
+
+def make_trace(name: str, rng: random.Random, now: float,
+               tianjiao: Mapping[str, Any] | None = None,
+               plane_data: Mapping[str, Any] | None = None) -> dict:
+    """Create a personal 24-hour trace with original generation metadata.
+
+    A maintained player roster may carry a preferred plane and the canonical
+    roster uses either Chinese or normalized field names. When location data is
+    available, choose a real site and coordinate; legacy callers without a
+    content table retain the old coordinate fallback for save compatibility.
+    """
+    preferred = ""
+    if isinstance(tianjiao, Mapping):
+        raw_plane = tianjiao.get("plane") or tianjiao.get("位面") or ""
+        preferred = str(raw_plane)
+        if preferred not in _REALM_EVENT_TRACE_PLANES:
+            # Canonical 位面boss列表 stores the original numeric location id;
+            # map it through the maintained plane table before falling back to
+            # a random reachable location (2→遮天位面, 2.5→九天十地, etc.).
+            try:
+                from . import plane as plane_mod
+                mapped = plane_mod.original_name(raw_plane)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                mapped = ""
+            preferred = mapped if mapped in _REALM_EVENT_TRACE_PLANES else ""
+    allowed = list(_REALM_EVENT_TRACE_PLANES)
+    candidates = [preferred] if preferred in allowed else []
+    candidates.extend(value for value in allowed if value not in candidates)
+    plane_name = candidates[rng.randrange(len(candidates))] if candidates else rng.choice(PLANES)
+    location_name = ""
+    if isinstance(plane_data, Mapping):
+        sites = []
+        for candidate in candidates:
+            entry = plane_data.get(candidate)
+            values = entry.get("locations") if isinstance(entry, Mapping) else None
+            rows = [row for row in (values or ())
+                    if isinstance(row, Mapping) and str(row.get("type") or "") == "site"]
+            if rows:
+                plane_name = candidate
+                sites = rows
+                break
+        if sites:
+            site = sites[rng.randrange(len(sites))]
+            bounds = site.get("bounds") if isinstance(site.get("bounds"), Mapping) else {}
+            try:
+                x = int(bounds.get("x1", 0)) + rng.randrange(
+                    int(bounds.get("x2", 0)) - int(bounds.get("x1", 0)) + 1)
+                y = int(bounds.get("y1", 0)) + rng.randrange(
+                    int(bounds.get("y2", 0)) - int(bounds.get("y1", 0)) + 1)
+                location_name = str(site.get("name") or "无名之地")
+            except (TypeError, ValueError, OverflowError):
+                x, y = rng.randint(-40, 40), rng.randint(-40, 40)
+        else:
+            x, y = rng.randint(-40, 40), rng.randint(-40, 40)
+    else:
+        x, y = rng.randint(-40, 40), rng.randint(-40, 40)
+    trace = {
+        "plane": plane_name, "location": location_name,
+        "x": x, "y": y,
+        "expires": now + TRACE_SECONDS, "source": "天机寻踪",
     }
+    if isinstance(tianjiao, Mapping):
+        trace["reincarnation"] = int(
+            tianjiao.get("reincarnation", tianjiao.get("轮回世数", 0)) or 0)
+        trace["traceVersion"] = int(
+            tianjiao.get("traceVersion", tianjiao.get("踪迹代数", 0)) or 0)
+    return trace
 
 
 def roll_realm_event_trace(
@@ -396,11 +580,28 @@ def set_trace(doc: Any, name: str, trace: Mapping) -> None:
 
 
 def format_trace(trace: Mapping) -> str:
-    return f"{trace.get('plane', '?')}（{int(trace.get('x', 0))},{int(trace.get('y', 0))}）"
+    coordinate = trace.get("coordinate") if isinstance(trace.get("coordinate"), Mapping) else trace
+    try:
+        x = int(coordinate.get("x", 0))
+    except (TypeError, ValueError, OverflowError):
+        x = 0
+    try:
+        y = int(coordinate.get("y", 0))
+    except (TypeError, ValueError, OverflowError):
+        y = 0
+    plane = str(trace.get("plane") or "?")
+    location = str(trace.get("location") or "")
+    suffix = f"·{location}" if location else ""
+    return f"{plane}{suffix}（坐标 {x},{y}）"
+
+
+def trace_expiry(trace: Mapping) -> float:
+    """Return a trace expiry timestamp in seconds for legacy/new schemas."""
+    return _trace_expiry(trace)
 
 
 def trace_left(trace: Mapping, now: float) -> int:
-    return max(0, int((float(trace.get("expires", 0) or 0) - now) // 60))
+    return max(0, int((trace_expiry(trace) - now) // 60))
 
 
 # ---------------------------------------------------------------- 个人冷却
@@ -1053,6 +1254,27 @@ def damage_bonus(doc: Any, boss: Mapping, killer: str) -> float:
     return 0.0
 
 
+def bounty_of(row: Mapping[str, Any] | None) -> int:
+    """Return a non-zero scaled bounty for canonical and maintained rows.
+
+    The maintained simplified table has an explicit ``reward`` field, while
+    the original ``位面boss列表`` table does not: BOSS4's victory reward is a
+    fixed 15 million 灵石 (scaled to 15,000 in this port).  Keeping the
+    fallback in one helper prevents status, list and kill settlement from
+    drifting apart when a canonical row omits the legacy field.
+    """
+    if not isinstance(row, Mapping):
+        return DEFAULT_BOUNTY
+    for key in ("reward", "灵石奖励", "bounty", "赏金"):
+        try:
+            value = int(row.get(key, 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            value = 0
+        if value > 0:
+            return value
+    return DEFAULT_BOUNTY
+
+
 # ---------------------------------------------------------------- 污损
 
 def tainted(doc: Any) -> dict[str, dict]:
@@ -1120,6 +1342,165 @@ def fight_text(name: str, hp_pct: float) -> str:
     return f"【{name}】气血 {hp_pct:.0%}"
 
 
+# ---------------------------------------------------------------- 原版 BOSS4 战斗档位与结算（纯函数）
+
+def realm_tier(player_level: int, tianjiao_level: int,
+               *, near_gap: int = 5) -> str:
+    """Return the original three-way realm relation used by BOSS4.
+
+    ``full`` means the player has reached the Tianjiao's realm and the NPC
+    fights at its full five-fold mirror strength.  ``near`` is the short
+    suppression band immediately below it and uses the three-fold mirror.
+    ``below`` is a hard realm gap and must be rejected by the caller (the
+    original route applies one dao injury instead of starting a fight).
+
+    The content table stores ``mijinglevel_id`` as the Tianjiao realm.  Keeping
+    this relation in the core layer avoids each command handler inventing a
+    different threshold.
+    """
+    try:
+        player = int(player_level)
+    except (TypeError, ValueError, OverflowError):
+        player = 0
+    try:
+        target = int(tianjiao_level)
+    except (TypeError, ValueError, OverflowError):
+        target = 0
+    if player >= target:
+        return "full"
+    return "near" if player >= target - max(1, int(near_gap)) else "below"
+
+
+def original_realm_tier(authority_level: int, xiangu_level: int = 0) -> str:
+    """Return the exact original ``getTianjiaoRealmTier`` result.
+
+    BOSS4 does not compare against each static NPC row.  It uses the player's
+    maximum effective authority: ``full`` at authority 12 (or仙古 10),
+    ``matched`` at authority 9 (or仙古 7), otherwise ``below``.  The route
+    level is kept as a separate argument because仙古 has a dedicated lower
+    threshold in the original authority map.
+    """
+    try:
+        authority = int(authority_level or 0)
+    except (TypeError, ValueError, OverflowError):
+        authority = 0
+    try:
+        xiangu = int(xiangu_level or 0)
+    except (TypeError, ValueError, OverflowError):
+        xiangu = 0
+    if authority >= 12 or xiangu >= 10:
+        return "full"
+    if authority >= 9 or xiangu >= 7:
+        return "matched"
+    return "below"
+
+
+def original_battle_multiplier(name: str, player_level: int,
+                               tianjiao_level: int, *,
+                               independent_stats: bool = False,
+                               near_gap: int = 5,
+                               ideal_challenge: bool = False,
+                               authority_level: int | None = None,
+                               xiangu_level: int = 0,
+                               tier: str | None = None) -> tuple[bool, str, int]:
+    """Validate a Tianjiao challenge and return ``(ok, reason, multiplier)``.
+
+    This is the Python-side facade for the original ``getTianjiaoRealmTier``
+    and ``buildTianjiaoBattleStats`` split.  Independent rows (位面 2/2.5/7)
+    keep their own stats and therefore use multiplier 1; ordinary rows use
+    five-fold full power or three-fold realm suppression.  ``ideal_challenge``
+    is the Suiyun 理想 seal exception and bypasses the normal level rejection.
+    """
+    # Prefer the exact original authority-tier calculation when callers have
+    # extra-track state.  The row-level fallback keeps compatibility with
+    # older handlers that only have a player and target numeric level.
+    tier = (str(tier) if tier in {"full", "matched", "near", "below"}
+            else original_realm_tier(authority_level, xiangu_level)
+            if authority_level is not None
+            else realm_tier(player_level, tianjiao_level, near_gap=near_gap))
+    try:
+        level = int(player_level)
+    except (TypeError, ValueError, OverflowError):
+        level = 0
+    if not ideal_challenge and level < MIN_REALM:
+        return False, "练气境界至少达到第 32 境才能讨伐天骄。", 0
+    if tier == "below" and not ideal_challenge:
+        return False, "境界差距过大，天骄本源反噬自身（道伤 +1），本次拒绝交战。", 0
+    if independent_stats:
+        return True, "", 1
+    if str(name) == "猪咪岁岁":
+        if not ideal_challenge and level > 41:
+            return False, "成仙者不得挑战低阶天骄。", 0
+        return True, "", 5
+    return True, "", 5 if tier == "full" else 3
+
+
+def original_battle_profile(row: Mapping[str, Any], multiplier: int = 1) -> dict[str, int]:
+    """Build the opponent stats consumed by ``battle.spar_full``.
+
+    The canonical boss table uses Chinese field names while maintained rows
+    use ``atk/defense/hp``.  Normalize both schemas here and apply the mirror
+    multiplier in one place.  Values are clamped to at least one so malformed
+    legacy rows cannot create a zero-HP opponent.
+    """
+    if not isinstance(row, Mapping):
+        row = {}
+
+    def integer(*keys: str) -> int:
+        for key in keys:
+            try:
+                value = int(float(row.get(key, 0) or 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value:
+                return value
+        return 0
+
+    factor = max(1, int(multiplier or 1))
+    return {
+        "atk": max(1, integer("atk", "攻击") * factor),
+        "defense": max(1, integer("defense", "防御") * factor),
+        "hp": max(1, integer("hp", "血量上限", "当前血量") * factor),
+    }
+
+
+def original_opponent_profile(player_stats: Mapping[str, Any],
+                              tianjiao_row: Mapping[str, Any], *,
+                              multiplier: int,
+                              independent_stats: bool = False) -> dict[str, int]:
+    """Construct the exact opponent snapshot used at battle entry.
+
+    Ordinary Tianjiao do **not** use the static table's attack/defence/HP:
+    BOSS4 mirrors the challenger and multiplies those three values by 5 (full)
+    or 3 (matched).  Independent rows (位面 2/2.5/7) instead use their own
+    dynamic profile, represented here by the canonical row fields.  The helper
+    accepts either the Python stat names or the legacy Chinese names.
+    """
+    if independent_stats:
+        return original_battle_profile(tianjiao_row, 1)
+    stats = player_stats if isinstance(player_stats, Mapping) else {}
+
+    def integer(*keys: str) -> int:
+        for key in keys:
+            try:
+                value = int(float(stats.get(key, 0) or 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value:
+                return value
+        return 0
+
+    factor = max(1, int(multiplier or 1))
+    hp = integer("hp_max", "血量上限", "HP", "hp")
+    if hp <= 0:
+        hp = integer("hp", "当前血量")
+    return {
+        "atk": max(1, integer("atk", "攻击") * factor),
+        "defense": max(1, integer("defense", "防御") * factor),
+        "hp": max(1, hp * factor),
+    }
+
+
 # ── 天骄处置：求饶 / 处决（W22-F2，对齐原版 BOSS4 求饶-执行流） ────────────
 #
 # 原版语义：天骄战败时 50% 求饶（赔礼 1~20 万，24h 应答，接受→双方仇恨 -30）；
@@ -1183,20 +1564,66 @@ def grant_fight_currency(doc: PlayerDoc, stones: int, source: int) -> None:
     doc.ext["yuanshi"] = account
 
 
-def grant_fight_rewards(doc: PlayerDoc, won: bool, reward_multiplier: int = 1) -> dict[str, int]:
-    """Apply original BOSS4's per-fight resources at the port's 1/1000 scale."""
-    multiplier = max(1, int(reward_multiplier)) if won else 1
-    stones = (15_000 if won else 3_000) * multiplier
-    source = (5_000 if won else 1_000) * multiplier
-    track_sum = sum(extra_cultivation.levels_of(doc).values()) - 1
-    qi = max(1, int(doc.realm_index) + 1)
-    body = max(1, int(doc.physique_index) + 1)
+def fight_reward_values(doc: PlayerDoc, won: bool,
+                        reward_multiplier: int = 1, *,
+                        currency_scale: int = 1_000,
+                        pangu: bool = False,
+                        exclude_base_route: bool = False) -> dict[str, int]:
+    """Return original BOSS4 per-fight resources without mutating ``doc``.
+
+    The upstream values are 15m/5m on victory and 3m/1m on defeat.  This
+    plugin historically stores the two currencies at a 1/1000 scale, so the
+    default result is 15,000/5,000 and 3,000/1,000 respectively.  Set
+    ``currency_scale=1`` when a caller is operating on an unscaled legacy
+    snapshot.  Experience and blood-qi follow the original
+    ``sum(extra tracks) × level × physique × coefficient`` formula, with
+    coefficients 10,000 (win) and 10 (loss); the Pangu talisman doubles the
+    victory payout (the fixed failure consolation is unchanged).
+    """
+    # BOSS4 applies 盘古/other reward multipliers only to a victory payout;
+    # the fixed failure consolation remains 300 万灵石 + 100 万源石.
+    factor = max(1, int(reward_multiplier or 1)) if won else 1
+    scale = max(1, int(currency_scale or 1))
+    stones_base, source_base = ((15_000_000, 5_000_000)
+                                if won else (3_000_000, 1_000_000))
     coefficient = 10_000 if won else 10
-    experience = track_sum * qi * body * coefficient * multiplier // 1_000
-    grant_fight_currency(doc, stones, source)
-    doc.exp += experience
-    wallet.set_xueqi(doc, wallet.xueqi(doc) + experience)
-    return {"stones": stones, "source": source, "exp": experience, "xueqi": experience}
+    levels = extra_cultivation.levels_of(doc)
+    # Original getExtraCultivationLevelSum is mijing + xiangu + huafen - 1;
+    # the ``-1`` preserves its initial 1+2+1 => 3 baseline.  Keep the keyword
+    # for old callers that documented the compatibility mode, but both paths
+    # intentionally use the canonical formula.
+    track_sum = max(1, sum(max(0, int(value or 0)) for value in levels.values()) - 1)
+    level = max(1, int(getattr(doc, "realm_index", 0) or 0) + 1)
+    physique = max(1, int(getattr(doc, "physique_index", 0) or 0) + 1)
+    experience = track_sum * level * physique * coefficient * factor
+    if pangu and won:
+        stones_base *= 2
+        source_base *= 2
+        experience *= 2
+    return {
+        "stones": stones_base // scale,
+        "source": source_base // scale,
+        "exp": experience,
+        "xueqi": experience,
+        "original_stones": stones_base,
+        "original_source": source_base,
+    }
+
+
+def grant_fight_rewards(doc: PlayerDoc, won: bool, reward_multiplier: int = 1) -> dict[str, int]:
+    """Apply original BOSS4 resources using the plugin's historical scale.
+
+    New callers that need to inspect or use an unscaled value should call
+    :func:`fight_reward_values`; this mutating helper remains the compatibility
+    entry point used by older handlers.
+    """
+    values = fight_reward_values(doc, won, reward_multiplier,
+                                 currency_scale=1_000,
+                                 exclude_base_route=True)
+    grant_fight_currency(doc, values["stones"], values["source"])
+    doc.exp += values["exp"]
+    wallet.set_xueqi(doc, wallet.xueqi(doc) + values["xueqi"])
+    return {key: values[key] for key in ("stones", "source", "exp", "xueqi")}
 
 
 def roll_tianjiao_drops(tianjiao: Mapping, rng: Any, *, drop_key: str = "掉落物",
@@ -1222,6 +1649,32 @@ def roll_travel_rejection_drops(tianjiao: Mapping, rng: Any) -> dict[str, int]:
     for name, amount in roll_tianjiao_drops(tianjiao, rng, drop_key="特殊掉落").items():
         result[name] = result.get(name, 0) + amount
     return result
+
+
+def roll_fight_drops(tianjiao: Mapping, rng: Any, *,
+                     won: bool, killed: bool = False,
+                     reward_multiplier: int = 1) -> dict[str, dict[str, int]]:
+    """Roll the original normal/special drop tables for one fight.
+
+    BOSS4 grants the normal table after every resolved fight (win or loss),
+    while the special table is reserved for a final kill.  Returning separate
+    maps lets the handler render the distinction and keeps a failed fight from
+    accidentally granting a unique drop.  ``won`` is accepted explicitly to
+    make call sites self-documenting; a battle that was not won never counts as
+    a kill even if a stale caller passes ``killed=True``.
+    """
+    normal = roll_tianjiao_drops(
+        tianjiao, rng, drop_key="掉落物",
+        multiplier=max(1, int(reward_multiplier or 1)))
+    special = {}
+    if bool(won) and bool(killed):
+        special = roll_tianjiao_drops(
+            tianjiao, rng, drop_key="特殊掉落",
+            multiplier=max(1, int(reward_multiplier or 1)))
+    combined = dict(normal)
+    for name, amount in special.items():
+        combined[name] = combined.get(name, 0) + amount
+    return {"normal": normal, "special": special, "all": combined}
 
 
 def build_travel_ambush_offer(doc: PlayerDoc, name: str, tianjiao: Mapping,

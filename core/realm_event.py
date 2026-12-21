@@ -39,6 +39,7 @@ import time
 import random
 from copy import deepcopy
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from . import plane
@@ -74,7 +75,10 @@ EVENT_NAMES: dict[str, str] = {
     "coordinateClue": "位面坐标石壁",
     "wenxianClue": "问仙古碑",
     BINGZI_LEGACY_TYPE: "秦门兵字秘传承",
-    TIANMO_LEGACY_TYPE: "万化天魔传承·万相魔冢",
+    # Keep the original event type label in notices/history.  The granted
+    # technique itself is shown in the event body as 天魔化生功.
+    TIANMO_LEGACY_TYPE: "万化天魔传承",
+    "emperorLegacy": "古帝传承现世",
 }
 
 # 原版 getAvailableEvents(eraIndex) 五时代权重。
@@ -246,11 +250,24 @@ def _default_pass() -> dict[str, Any]:
 def event_state(cal: dict, world_year: int) -> tuple[dict, bool]:
     """取（并按需初始化）全服事件档。返回 (档, 是否新建)。"""
     raw = cal.get(EVENT_KEY)
-    fresh = not isinstance(raw, dict) or "spawned_year" not in raw
+    fresh = (not isinstance(raw, dict)
+             or ("spawned_year" not in raw
+                 and not isinstance(raw.get("activeEvents"), list)
+                 and not isinstance(raw.get("eventHistory"), list)
+                 and not isinstance(raw.get("active"), list)
+                 and not isinstance(raw.get("history"), list)))
     if fresh:
         raw = _default_event(world_year)
         cal[EVENT_KEY] = raw
     s = raw
+    # Migrate legacy RealmEvents snapshots at the read boundary.  JavaScript
+    # records use activeEvents/eventHistory, nested coordinate, millisecond
+    # timestamps and participantQqs/claimedQqs; preserve source fields while
+    # adding the canonical Python aliases used by gameplay handlers.
+    if not isinstance(s.get("active"), list) and isinstance(s.get("activeEvents"), list):
+        s["active"] = s["activeEvents"]
+    if not isinstance(s.get("history"), list) and isinstance(s.get("eventHistory"), list):
+        s["history"] = s["eventHistory"]
     s.setdefault("enabled", True)
     s.setdefault("active", [])
     s.setdefault("history", [])
@@ -258,7 +275,86 @@ def event_state(cal: dict, world_year: int) -> tuple[dict, bool]:
     s.setdefault("stats", {})
     s.setdefault("last_world_year", int(world_year) - EVENT_COOLDOWN_YEARS)
     s.setdefault("spawned_year", int(world_year))
+    for collection_name in ("active", "history"):
+        collection = s.get(collection_name)
+        if not isinstance(collection, list):
+            s[collection_name] = []
+            continue
+        for row in collection:
+            if isinstance(row, dict):
+                _normalize_event_record(row)
     return s, fresh
+
+
+def _normalize_event_record(event: dict[str, Any]) -> dict[str, Any]:
+    """Normalize one legacy JavaScript RealmEvents row in place."""
+    coordinate = event.get("coordinate")
+    if isinstance(coordinate, Mapping):
+        if event.get("x") is None:
+            event["x"] = coordinate.get("x")
+        if event.get("y") is None:
+            event["y"] = coordinate.get("y")
+    if not event.get("plane") and event.get("sourcePlane"):
+        event["plane"] = event.get("sourcePlane")
+    for source, target in (("timestamp", "started_at"), ("expiresAt", "expires_at")):
+        value = event.get(target)
+        if value is None:
+            value = event.get(source)
+        if value is not None:
+            try:
+                number = float(value or 0)
+                event[target] = number / 1000.0 if number > 100_000_000_000 else number
+            except (TypeError, ValueError, OverflowError):
+                event[target] = 0.0
+    participants: list[str] = []
+    for key in ("participants", "participantQqs", "claimedQqs"):
+        values = event.get(key)
+        if isinstance(values, Mapping):
+            values = values.keys()
+        if isinstance(values, (list, tuple, set, frozenset)):
+            for uid in values:
+                uid = str(uid)
+                if uid and uid not in participants:
+                    participants.append(uid)
+    if participants:
+        event["participants"] = participants
+    service_values = event.get("service_uids", event.get("serviceQqs"))
+    if isinstance(service_values, Mapping):
+        service_values = service_values.keys()
+    if isinstance(service_values, (list, tuple, set, frozenset)):
+        event["service_uids"] = list(dict.fromkeys(str(uid) for uid in service_values if str(uid)))
+    claimed_values = event.get("claimed_uids", event.get("claimedQqs"))
+    if isinstance(claimed_values, Mapping):
+        claimed_values = claimed_values.keys()
+    if isinstance(claimed_values, (list, tuple, set, frozenset)):
+        event["claimed_uids"] = list(dict.fromkeys(str(uid) for uid in claimed_values if str(uid)))
+    if not event.get("id"):
+        event["id"] = (f"legacy:{event.get('type', 'unknown')}:"
+                        f"{event.get('started_at', event.get('timestamp', 0))}:"
+                        f"{event.get('plane', '')}:{event.get('x', '?')}:{event.get('y', '?')}")
+    return event
+
+
+def _normalize_event_state(ev: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a legacy event-state mapping even when bypassing ``event_state``.
+
+    Migration tools and pure callers sometimes pass the original JavaScript
+    shape directly.  Keep those callers on the same active/history aliases as
+    the database read boundary.
+    """
+    if not isinstance(ev.get("active"), list) and isinstance(ev.get("activeEvents"), list):
+        ev["active"] = ev["activeEvents"]
+    if not isinstance(ev.get("history"), list) and isinstance(ev.get("eventHistory"), list):
+        ev["history"] = ev["eventHistory"]
+    ev.setdefault("active", [])
+    ev.setdefault("history", [])
+    for key in ("active", "history"):
+        rows = ev.get(key)
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict):
+                    _normalize_event_record(row)
+    return ev
 
 
 def pass_state(cal: dict) -> tuple[dict, bool]:
@@ -298,7 +394,11 @@ def _pick_location(plane_data: Mapping, rng: Any,
     """从未毁灭且有坐标的位面中挑选事件地点，避免生成不可抵达的事件。"""
     unavailable = {str(name) for name in unavailable_planes}
     candidates: list[tuple[str, list[dict]]] = []
+    # RealmEvents.createRealmEventLocation uses mapped square-map planes by
+    # default and explicitly excludes the Shengxu set unless allowShengxu=true.
     for name in plane.PLANES:
+        if name not in plane.SQUARE_MAP_PLANES or name in plane.SHENGXU_PLANES:
+            continue
         if name in unavailable:
             continue
         locs = plane.locations_of(plane_data, name)
@@ -554,7 +654,7 @@ def make_event(kind: str, spot: tuple[str, str, dict], now: float,
                                              or discoverer_name or "一名无名散修"),
                       "clueTarget": target, "claimed_uids": []})
     elif kind == TIANMO_LEGACY_TYPE:
-        event.update({"interaction": "tianmo", "technique": "万化圣诀",
+        event.update({"interaction": "tianmo", "technique": "天魔化生功",
                       "eligibleCount": max(0, int(tianmo_eligible_count or 0))})
     elif kind == BINGZI_LEGACY_TYPE:
         from .bingzi_legacy import MOUNTAIN_COUNT
@@ -575,6 +675,7 @@ def make_event(kind: str, spot: tuple[str, str, dict], now: float,
 
 def prune(ev: dict, now: float) -> bool:
     """清理过期且无需补结算的事件；待结算活动保留作历史与奖励账本。"""
+    _normalize_event_state(ev)
     before = len(ev["active"])
     ev["active"] = [e for e in ev["active"]
                     if isinstance(e, dict)
@@ -592,6 +693,8 @@ def treasure_name_of(event: Mapping) -> str:
 
 
 def spawn_text(e: Mapping) -> str:
+    e = dict(e)
+    _normalize_event_record(e)
     plane_name = str(e.get("plane") or "未知位面")
     site_name = str(e.get("location") or "无名之地")
     coord_x, coord_y = e.get("x", "?"), e.get("y", "?")
@@ -659,7 +762,9 @@ def spawn_text(e: Mapping) -> str:
                 f"{e.get('achievement2') or '其名号开始在诸天万界流传'}\n\n"
                 "消息传遍诸天万界，无数势力为之侧目！\n"
                 "「又一个时代的弄潮儿出现了...」\n"
-                "「此子日后必成大器！」")
+                "「此子日后必成大器！」\n\n"
+                f"赶路方式：{travel}\n"
+                "抵达精确坐标后发送 #参与位面大事件，见证这位天骄崛起。")
     if str(e.get("type")) == "forbiddenZone":
         zone = e.get("zone") if isinstance(e.get("zone"), Mapping) else {}
         return ("【禁区异动·风云再起】\n\n"
@@ -677,7 +782,9 @@ def spawn_text(e: Mapping) -> str:
                 f"异变源点：{location}\n\n"
                 "这是时代更迭的征兆，亦或是命运的安排...\n"
                 "「天道无常，世事难料」\n"
-                "「或许...这其中蕴含着某种深意」")
+                "「或许...这其中蕴含着某种深意」\n\n"
+                f"赶路方式：{travel}\n"
+                "抵达精确坐标后发送 #参与位面大事件，亲历这场天地异变。")
     if str(e.get("type")) == "mysteriousRuins":
         ruins = e.get("ruins") if isinstance(e.get("ruins"), Mapping) else {}
         return ("【惊天发现·神秘遗迹】\n\n"
@@ -705,11 +812,11 @@ def spawn_text(e: Mapping) -> str:
                 "抵达后发送 #参悟问仙古碑，每位合资格修士均可参悟一次。\n"
                 "古碑将在24小时后隐入虚空。")
     if str(e.get("type")) == TIANMO_LEGACY_TYPE:
-        return ("【万化天魔传承·万相魔冢】\n\n"
+        return ("【天魔化生功传承·万相魔冢】\n\n"
                 f"{location}裂开一道贯穿诸天的魔隙！\n"
                 "亿万残破灵根与众生本源在其中沉浮，最终凝作一座万相魔冢。\n\n"
                 "唯有极道天魔能够踏入其中，直面由自身魔念凝成的【万灵怨胎】。\n"
-                "通过试炼者，可获得禁忌功法【万化圣诀】。\n\n"
+                "通过试炼者，可获得禁忌功法【天魔化生功】。\n\n"
                 "「炼万灵之根，化诸天之生；众生资质，尽归吾身。」\n"
                 f"赶路方式：{travel}\n"
                 "魔冢将在24小时后闭合，使用 #进入万相魔冢 接受传承试炼。")
@@ -728,7 +835,8 @@ def spawn_text(e: Mapping) -> str:
                 f"一件{treasure.get('rarity') or '至宝'}——【{name}】横空出世！\n"
                 f"{treasure.get('desc') or profile.get('omen') or ''}\n\n"
                 "各方势力纷纷感应，大批修士正向此地赶来！\n"
-                f"{witness_msg}\n"
+                 f"{witness_msg}\n"
+                 f"见证人数：{int(e.get('witnessCount', 0) or 0)} 人\n"
                 + (f"{entrant_line}\n" if entrant_line else "")
                 + f"天象：{profile.get('omen') or ''}\n"
                 + "「这是成道的契机！」\n"
@@ -857,7 +965,12 @@ def maybe_spawn(ev: dict, world_year: int, era_index: int, now: float, rng: Any,
                     f"（坐标 {coord.get('x', '?')},{coord.get('y', '?')}），踪迹 24 小时内有效。")
     interaction = str(e.get("interaction") or (
         "treasure" if kind == "treasureAppear" else "generic"))
-    if interaction == "generic":
+    # These event types already carry their complete original-style narrative
+    # and travel/participation instructions in ``spawn_text``.  Do not append
+    # the generic location block a second time (which used to duplicate the
+    # travel line for forbidden zones and ruins).
+    if interaction == "generic" and kind not in {
+            "prodigyRise", "forbiddenZone", "worldChange", "mysteriousRuins"}:
         discoverer = e.get("discovered_by")
         discovered_by = (f"\n此异象由{discoverer.get('name') or '一位道友'}在"
                          f"{discoverer.get('dungeon') or '历练'}时意外引动。"
@@ -944,9 +1057,18 @@ def spawn_treasure_from_tianji(
 
 def _active_event_by_id(ev: Mapping, event_id: Any, now: float) -> dict[str, Any] | None:
     key = str(event_id or "")
-    return next((row for row in (ev.get("active") or ())
-                 if isinstance(row, dict) and str(row.get("id") or "") == key
-                 and float(row.get("expires_at") or 0) > now), None)
+    for row in (ev.get("active") or ()):
+        if not isinstance(row, dict):
+            continue
+        _normalize_event_record(row)
+        if str(row.get("id") or "") != key:
+            continue
+        try:
+            if float(row.get("expires_at") or 0) > now:
+                return row
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return None
 
 
 def _has_pending_treasure_settlement(event: Mapping) -> bool:
@@ -1088,18 +1210,23 @@ def type_by_name(text: str) -> str | None:
 
 def reach(doc: Any, e: Mapping) -> bool:
     """原版 getRealmEventReach：位面相同且坐标精确一致（只读，不回写玩家档）。"""
+    # Handlers normally receive rows after event_state(), but direct callers
+    # and old snapshots may still carry the JavaScript nested coordinate form.
+    normalized = dict(e)
+    _normalize_event_record(normalized)
     ext = doc.ext if isinstance(getattr(doc, "ext", None), dict) else {}
     st = ext.get("plane")
     if not isinstance(st, Mapping):
         return False
     cur = str(st.get("current") or plane.DEFAULT_PLANE)
-    if cur != str(e.get("plane")):
+    if cur != str(normalized.get("plane")):
         return False
     c = (st.get("coords") or {}).get(cur)
     if not isinstance(c, Mapping):
         return False
     try:
-        return int(c.get("x", -1)) == int(e["x"]) and int(c.get("y", -1)) == int(e["y"])
+        return (int(c.get("x", -1)) == int(normalized["x"])
+                and int(c.get("y", -1)) == int(normalized["y"]))
     except (TypeError, ValueError, KeyError):
         return False
 
@@ -1207,7 +1334,13 @@ def join(ev: dict, uid: str, name: str, doc: Any, now: float, *,
 
 
 def _left_text(e: Mapping, now: float) -> str:
-    mins = max(1, int((float(e.get("expires_at") or 0) - now) // 60))
+    normalized = dict(e)
+    _normalize_event_record(normalized)
+    try:
+        expires = float(normalized.get("expires_at") or 0)
+    except (TypeError, ValueError, OverflowError):
+        expires = 0.0
+    mins = max(1, int((expires - now) // 60))
     return f"{mins // 60} 小时 {mins % 60} 分" if mins >= 60 else f"{mins} 分钟"
 
 
@@ -1260,7 +1393,7 @@ def _event_guide(e: Mapping) -> tuple[str, str]:
         )
     if kind == TIANMO_LEGACY_TYPE:
         return (
-            "万相魔冢开启天魔传承试炼，只有极道天魔可进入；战胜由自身魔念凝成的万灵怨胎，方可获得传承。",
+            "万相魔冢开启天魔化生功传承试炼，只有极道天魔可进入；战胜由自身魔念凝成的万灵怨胎，方可获得传承。",
             "抵达后发送「#进入万相魔冢」接受试炼。",
         )
     if kind == "bingziLegacy":
@@ -1297,7 +1430,22 @@ def _event_guide(e: Mapping) -> tuple[str, str]:
 
 
 def _event_participant_count(e: Mapping) -> int:
-    participants = {str(uid) for uid in (e.get("participants") or [])}
+    """Count participants across Python and legacy RealmEvents snapshots.
+
+    The JavaScript implementation stores generic participants as
+    ``participantQqs``/``claimedQqs`` while the Python port uses
+    ``participants``.  Historical rows can contain either shape (and some
+    merchant rows only have ``serviceQqs``), so the overview must not silently
+    report zero after a migration.
+    """
+    participants: set[str] = set()
+    for key in ("participants", "participantQqs", "claimedQqs", "serviceQqs",
+                "service_uids"):
+        value = e.get(key)
+        if isinstance(value, Mapping):
+            participants.update(str(uid) for uid in value)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            participants.update(str(uid) for uid in value)
     if str(e.get("type") or "") == "sectWar":
         war = e.get("war") if isinstance(e.get("war"), Mapping) else {}
         war_participants = war.get("participants") or {}
@@ -1311,8 +1459,24 @@ def _event_participant_count(e: Mapping) -> int:
     return len(participants)
 
 
+def _event_timestamp_seconds(event: Mapping) -> float:
+    """Normalize Python seconds and legacy JavaScript millisecond timestamps."""
+    raw = event.get("started_at", event.get("timestamp", event.get("created_at", 0)))
+    try:
+        value = float(raw or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    # Date.now() values are currently around 1.7e12; Unix seconds remain
+    # around 1.7e9.  Keep the same compatibility rule used by trace expiry.
+    return value / 1000.0 if value > 100_000_000_000 else value
+
+
 def board_lines(ev: dict, now: float, world_year: int, era_name: str = "") -> list[str]:
+    _normalize_event_state(ev)
     prune(ev, now)
+    for event in ev.get("history") or ():
+        if isinstance(event, dict):
+            _normalize_event_record(event)
     lines = [
         "【位面大事件】",
         f"诸天纪年 {world_year} 年" + (f"｜{era_name}" if era_name else ""),
@@ -1330,8 +1494,8 @@ def board_lines(ev: dict, now: float, world_year: int, era_name: str = "") -> li
                      f"{e.get('plane', '未知位面')} › {e.get('location', '未知地点')}"
                      f"（{e.get('x', '?')}, {e.get('y', '?')}）")
         lines.append(f"  事件内容：{intro}")
-        lines.append(f"  剩余 {_left_text(e, now)}｜已参与 {_event_participant_count(e)} 人")
-        lines.append(f"  参与方式：{method}")
+        lines.append(f"  剩余 {_left_text(e, now)}｜已参与{_event_participant_count(e)}人")
+        lines.append(f"  参与命令：{method}")
     lines.append("--- 最近记录 ---")
     if not ev["history"]:
         lines.append("暂无大事件记录。")
@@ -1339,9 +1503,17 @@ def board_lines(ev: dict, now: float, world_year: int, era_name: str = "") -> li
         lines.append(f"· {EVENT_NAMES.get(str(e['type']), '未知事件')}｜{e['plane']} › {e['location']}"
                      f"｜纪年 {e.get('world_year', 0)} 年｜{_event_participant_count(e)} 人")
     lines.append("--- 统计 ---")
-    stats = ev.get("stats") or {}
-    lines.append("累计触发 " + str(sum(int(v) for v in stats.values())) + " 次｜"
-                 + ("、".join(f"{EVENT_NAMES.get(k, k)}×{v}" for k, v in stats.items()) or "无"))
+    # RealmEvents derives statistics from eventHistory.  Rebuild from history
+    # instead of trusting the optional stats cache so migrated rows and manual
+    # snapshots cannot report zero or stale totals.
+    history = [row for row in (ev.get("history") or ()) if isinstance(row, Mapping)]
+    stats: dict[str, int] = {}
+    for row in history:
+        key = str(row.get("type") or "未知事件")
+        stats[key] = stats.get(key, 0) + 1
+    total = len(history)
+    lines.append(f"总事件数：{total}")
+    lines.extend(f"- {EVENT_NAMES.get(k, k)}：{int(v)}次" for k, v in stats.items())
     return lines
 
 
@@ -1468,13 +1640,65 @@ def mark_treasure_rewarded(ev, event, uid):
 
 
 def history_lines(ev: dict, limit: int = 20) -> list[str]:
+    _normalize_event_state(ev)
+    for event in ev.get("history") or ():
+        if isinstance(event, dict):
+            _normalize_event_record(event)
     rows = list(reversed(ev.get("history") or []))[:max(1, int(limit))]
     if not rows:
         return ["【大事件记录】暂无记录。"]
-    return ["【大事件记录】"] + [
-        f"· 纪年 {e.get('world_year', 0)} 年｜{EVENT_NAMES.get(str(e['type']), '未知事件')}"
-        f"｜{e.get('plane')} › {e.get('location')}（{e.get('x')}, {e.get('y')}）"
-        f"｜参与 {_event_participant_count(e)} 人" for e in rows]
+    def summary(event: Mapping) -> str:
+        kind = str(event.get("type") or "")
+        location = (f"{event.get('plane')}·{event.get('location')}"
+                    f"（坐标 {event.get('x')},{event.get('y')}）")
+        if kind == "treasureAppear":
+            return f"{treasure_name_of(event) or '先天至宝'}出世于{location}"
+        if kind == "merchantVisit":
+            merchant = event.get("merchant") if isinstance(event.get("merchant"), Mapping) else {}
+            return f"{merchant.get('name') or '云游商人'}降临{location}"
+        if kind == "sectWar":
+            attacker = event.get("attacker") if isinstance(event.get("attacker"), Mapping) else {}
+            defender = event.get("defender") if isinstance(event.get("defender"), Mapping) else {}
+            return f"{attacker.get('name') or '攻方圣地'}与{defender.get('name') or '守方圣地'}于{location}爆发战争"
+        if kind == "prodigyRise":
+            player = event.get("player") if isinstance(event.get("player"), Mapping) else {}
+            return f"{player.get('name') or '一位散修'}崛起于{location}"
+        if kind == "forbiddenZone":
+            zone = event.get("zone") if isinstance(event.get("zone"), Mapping) else {}
+            return f"{zone.get('name') or '生命禁区'}于{location}发生异动"
+        if kind == BINGZI_LEGACY_TYPE:
+            payload = event.get("bingzi") if isinstance(event.get("bingzi"), Mapping) else {}
+            winner = payload.get("winner") if isinstance(payload.get("winner"), Mapping) else {}
+            return (f"{winner.get('name')}于{location}承下完整兵字秘"
+                    if winner.get("name") else f"秦门兵图显化于{location}")
+        if kind == "worldChange":
+            change = event.get("event") if isinstance(event.get("event"), Mapping) else {}
+            return f"{change.get('title') or '天地异变'}，源点位于{location}"
+        if kind == "mysteriousRuins":
+            ruins = event.get("ruins") if isinstance(event.get("ruins"), Mapping) else {}
+            return f"{ruins.get('name') or '神秘遗迹'}被发现于{location}"
+        if kind == TIANMO_LEGACY_TYPE:
+            return f"万相魔冢现世于{location}"
+        if kind == "coordinateClue":
+            return f"{location}显露通往{event.get('targetPlane') or '未知位面'}的坐标线索"
+        if kind == "wenxianClue":
+            return f"问仙古碑显化于{location}"
+        if kind == "emperorLegacy":
+            emperor = event.get("emperor") if isinstance(event.get("emperor"), Mapping) else {}
+            return f"{emperor.get('name') or '古帝'}传承现世于{location}"
+        return "未知事件"
+
+    result = ["【大事件记录】"]
+    for index, event in enumerate(rows, 1):
+        stamp = _event_timestamp_seconds(event)
+        try:
+            date = datetime.fromtimestamp(stamp).strftime("%Y-%m-%d") if stamp else "未知日期"
+        except (OverflowError, OSError, ValueError):
+            date = "未知日期"
+        kind_name = EVENT_NAMES.get(str(event.get("type") or ""), "未知事件")
+        result.append(f"{index}. [{date}] {kind_name}")
+        result.append(f"   {summary(event)}（参与{_event_participant_count(event)}人）")
+    return result
 
 
 def rules_text() -> str:

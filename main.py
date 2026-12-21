@@ -132,6 +132,21 @@ def _serialized_player_command(fn):
     return wrapped
 
 
+def _serialized_tianjiao_command(fn):
+    """Serialize the shared Tianjiao blood bar across all challengers."""
+    @functools.wraps(fn)
+    async def wrapped(self, event, *args, **kwargs):
+        lock = getattr(self, "_tianjiao_battle_lock", None)
+        if lock is None:
+            async for result in fn(self, event, *args, **kwargs):
+                yield result
+            return
+        async with lock:
+            async for result in fn(self, event, *args, **kwargs):
+                yield result
+    return wrapped
+
+
 def _yuanshen_ui_response(fn):
     """Append contextual input-command buttons to Yuan Shen gameplay replies."""
     @functools.wraps(fn)
@@ -1953,6 +1968,10 @@ class ZhutianPlugin(Star):
         self._xutian_treasury_lock = asyncio.Lock()
         self._xt_world_lock = asyncio.Lock()
         self._world_boss_lock = asyncio.Lock()
+        # BOSS4 uses one shared battle lock for all challengers.  Per-player
+        # serialization alone still permits two users to resolve the same
+        # shared Tianjiao blood bar against a stale snapshot.
+        self._tianjiao_battle_lock = asyncio.Lock()
         # 自动巡界与玩家操作共用全服状态锁，避免重复开启、重复结算。
         self._rift_lock = asyncio.Lock()
         self._xiangu_notice_lock = asyncio.Lock()
@@ -2853,7 +2872,7 @@ class ZhutianPlugin(Star):
             pass
 
     async def _realm_event_era_tick(self, world_year: int, now: float,
-                                    *, notify: bool = True) -> None:
+                                    *, notify: bool = True) -> str:
         """原版每次推进一千年时尝试生成位面事件，并向订阅群播报。"""
         text = ""
         changed = False
@@ -2894,6 +2913,7 @@ class ZhutianPlugin(Star):
                     await self.db.save_calamity(cal)
         if changed and text and notify:
             await self._flush_pending_realm_event_broadcasts()
+        return text if changed else ""
 
     async def _realm_event_candidate_context(self, world_year: int,
                                              now: float | None = None
@@ -2914,6 +2934,13 @@ class ZhutianPlugin(Star):
         for row in await self.db.all_players():
             try:
                 player = PlayerDoc(**row)
+                # Dedicated QA accounts are not eligible to become public
+                # event discoverers/prodigies or to satisfy the天魔 gate.
+                # Accounts without the explicit marker remain production
+                # accounts by design; there is no reliable way to infer a
+                # testing intent from a player name or QQ number.
+                if bool(player.ext.get("test_only")):
+                    continue
                 name = str(player.name or player.uid)
                 if name:
                     players.append({"uid": str(player.uid), "name": name})
@@ -8038,6 +8065,22 @@ class ZhutianPlugin(Star):
                     daily_context["calamity"] = previous_cal
                     del event_texts[previous_events:]
 
+            if event_texts and messages:
+                event_labels: list[str] = []
+                for notice in event_texts:
+                    first_line = next((line.strip() for line in str(notice).splitlines()
+                                       if line.strip()), "")
+                    label = (first_line[1:first_line.find("】")]
+                             if first_line.startswith("【") and "】" in first_line
+                             else "位面大事件")
+                    if label and label not in event_labels:
+                        event_labels.append(label)
+                if event_labels:
+                    messages.append(
+                        "本次历练意外引动了"
+                        + "、".join(f"【{label}】" for label in event_labels)
+                        + "，发送 #位面大事件 查看详情。"
+                    )
             if not messages:
                 return False, "", ""
             if isinstance(addiction, Mapping):
@@ -19015,7 +19058,7 @@ class ZhutianPlugin(Star):
                 ps = latest.get(rev_mod.PASS_KEY, ps)
         return doc, ev, ps, cal, wy, prefix, None
 
-    @filter.command(CMD_REV_BOARD, "位面大事件", alias={CMD_REV_BOARD_ALIAS})
+    @filter.command(CMD_REV_BOARD, "位面大事件", alias={CMD_REV_BOARD_ALIAS, "#大事件"})
     async def handle_rev_board(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -23650,6 +23693,8 @@ class ZhutianPlugin(Star):
         before = era_mod.state_of(st["years_total"])
         st, info = era_mod.to_next_era(st)
         await self.db.save_era(st)
+        realm_event_text = await self._realm_event_era_tick(
+            int(st.get("years_total", 0) or 0), time.time(), notify=True)
         if info["changed"]:
             await self._era_broadcast(era_mod.push_text(info))
         span, step = self._era_tick_args()
@@ -23657,6 +23702,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(
             f"【仙帝伟力·跨越时代】{before['icon']}{before['name']} → "
             f"{info['new']['icon']}{info['new']['name']}\n"
+            + (realm_event_text + "\n" if realm_event_text else "")
             + era_mod.panel(st, time.time(), tick_seconds=span,
                             years_per_tick=step, sealed_count=sealed))
 
@@ -23802,8 +23848,64 @@ class ZhutianPlugin(Star):
     # ---- W7-3：位面天骄（天机寻踪 / 仇恨 / 共享血条 / 贡献榜 / 污损） ----
 
     def _tianjiao_rows(self) -> list[dict]:
-        rows = [r for r in (self.content.table("item/位面天骄") or []) if r.get("name")]
-        return rows or extras.TIANJIAO
+        rows: list[dict] = []
+        seen: set[str] = set()
+
+        def add(row: Mapping, *, original: bool = False) -> None:
+            name = str(row.get("name") or row.get("名号") or "").strip()
+            if not name or name in seen:
+                return
+            if original:
+                # The maintained boss table keeps the original Chinese schema;
+                # normalize only the fields consumed by the Python handlers and
+                # retain the source row for drops/轮回/功法 consumers.
+                normalized = dict(row)
+                normalized.update({
+                    "name": name,
+                    "realm": int(row.get("realm", row.get("mijinglevel_id", 0)) or 0),
+                    "realm_name": str(row.get("realm_name") or row.get("境界") or ""),
+                    "atk": int(row.get("atk", row.get("攻击", 0)) or 0),
+                    "defense": int(row.get("defense", row.get("防御", 0)) or 0),
+                    "hp": int(row.get("hp", row.get("血量上限", row.get("当前血量", 0))) or 0),
+                    # Canonical 位面boss列表 follows BOSS4 and omits a
+                    # per-row reward; use the fixed scaled bounty instead of
+                    # exposing a misleading zero in list/status/settlement.
+                    "reward": tj_mod.bounty_of(row),
+                    "desc": str(row.get("desc") or row.get("人物描述") or ""),
+                })
+                row = normalized
+            else:
+                row = dict(row)
+                row["name"] = name
+            seen.add(name)
+            rows.append(dict(row))
+
+        # The original roster is authoritative for the 13 canonical Tianjiao.
+        for row in (self.content.table("item/位面boss列表") or ()):
+            if isinstance(row, Mapping):
+                add(row, original=True)
+        # Keep maintained/locally-added challengers after the canonical roster.
+        for row in (self.content.table("item/位面天骄") or ()):
+            if isinstance(row, Mapping):
+                add(row)
+        if not rows:
+            for row in extras.TIANJIAO:
+                if isinstance(row, Mapping):
+                    add(row)
+        return rows
+
+    def _tj_realm_name(self, row: Mapping) -> str:
+        """Use the canonical boss' own realm label when it has one.
+
+        ``位面boss列表.json`` stores ``境界`` as a display string while its
+        numeric ``mijinglevel_id`` is a secret-realm tier, not a row in the
+        player's Qi-refining table.  Falling back to ``_realm_name`` is kept
+        for the maintained Python-only challenger rows.
+        """
+        label = str(row.get("realm_name") or row.get("境界") or "").strip()
+        if label:
+            return label
+        return self._realm_name(int(row.get("realm", 0) or 0))
 
     def _tj_row(self, name: str) -> dict | None:
         target = (name or "").strip()
@@ -23811,6 +23913,79 @@ class ZhutianPlugin(Star):
 
     async def _tj_world(self) -> dict:
         return tj_mod.world_ensure(await self.db.get_tianjiao())
+
+    async def _tj_trace_for(self, doc: PlayerDoc, row: Mapping,
+                            now: float) -> tuple[dict | None, str]:
+        name = str(row.get("name") or row.get("名号") or "")
+        # Mutable reincarnation/trace-generation fields live in the shared
+        # boss profile, not in the canonical content row. Validate against the
+        # profile so an old location cannot survive a reincarnation.
+        generation = dict(row)
+        tj_world = await self._tj_world()
+        boss = tj_mod.boss_of(tj_world, name)
+        profile = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
+        for key in ("轮回世数", "踪迹代数", "reincarnation", "traceVersion"):
+            if key in profile:
+                generation[key] = profile[key]
+        personal = tj_mod.trace_of(doc, name, now, generation)
+        if personal:
+            return personal, "personal"
+        world = await self.db.get_calamity()
+        public = tj_mod.public_trace_of(world, name, now, generation)
+        return public, "public" if public else ""
+
+    async def _tj_generation_row(self, row: Mapping) -> dict:
+        """Return a content row augmented with mutable boss generation fields."""
+        generation = dict(row)
+        name = str(row.get("name") or row.get("名号") or "")
+        world = await self._tj_world()
+        boss = tj_mod.boss_of(world, name)
+        profile = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
+        for key in ("轮回世数", "踪迹代数", "reincarnation", "traceVersion"):
+            if key in profile:
+                generation[key] = profile[key]
+        return generation
+
+    @staticmethod
+    def _tj_trace_text(trace: Mapping | None, now: float | None = None) -> str:
+        if not isinstance(trace, Mapping):
+            return "未知"
+        text = tj_mod.format_trace(trace)
+        try:
+            expires = tj_mod.trace_expiry(trace)
+            if now is not None and expires > now:
+                text += f"（剩 {max(0, int((expires - now) // 60))} 分）"
+        except (TypeError, ValueError):
+            pass
+        return text
+
+    @staticmethod
+    def _tj_trace_reach(doc: PlayerDoc, trace: Mapping | None) -> tuple[bool, str]:
+        if not isinstance(trace, Mapping):
+            return False, "unknown"
+        state = plane.state_of(doc)
+        target_plane = str(trace.get("plane") or "")
+        if str(state.get("current") or plane.DEFAULT_PLANE) != target_plane:
+            return False, "plane"
+        coord = trace.get("coordinate") if isinstance(trace.get("coordinate"), Mapping) else trace
+        current = (state.get("coords") or {}).get(target_plane)
+        if not isinstance(current, Mapping):
+            return False, "coordinate"
+        try:
+            if int(current.get("x", -1)) != int(coord.get("x", -2)):
+                return False, "coordinate"
+            if int(current.get("y", -1)) != int(coord.get("y", -2)):
+                return False, "coordinate"
+        except (TypeError, ValueError):
+            return False, "coordinate"
+        return True, ""
+
+    @staticmethod
+    def _tj_ideal_authority(doc: PlayerDoc) -> bool:
+        state = suiyun_mod.state_of(doc)
+        return bool(isinstance(state, Mapping)
+                    and isinstance(state.get("seals"), Mapping)
+                    and "理想" in state.get("seals", {}))
 
     def _tj_cd_left(self, doc: PlayerDoc, now: float) -> int:
         """讨伐冷却（道法卡可减免，W7-4）。"""
@@ -23839,12 +24014,15 @@ class ZhutianPlugin(Star):
             status = tj_mod.status_of(boss, now)
             hp = tj_mod.hp_pct_of(boss)
             mark = " ✅" if r["name"] in done else ""
-            lines.append(f"{i}. {r['name']}{mark}｜{self._realm_name(int(r['realm']))}｜"
-                         f"{status}｜气血 {hp:.0%}｜赏 {_format_game_number(int(r['reward']))}")
+            trace, trace_source = await self._tj_trace_for(doc, r, now)
+            trace_text = self._tj_trace_text(trace, now)
+            lines.append(f"{i}. {r['name']}{mark}｜{self._tj_realm_name(r)}｜"
+                         f"{status}｜气血 {hp:.0%}｜赏 {_format_game_number(int(r['reward']))}｜"
+                         f"踪迹 {trace_text}{'（公开活动）' if trace_source == 'public' else ''}")
         left = self._tj_cd_left(doc, now)
         lines.append(f"你的讨伐冷却：{'可用' if not left else f'{left // 60} 分 {left % 60} 秒'}"
                      f"（90 分钟/次）")
-        lines.append("找不到踪迹就先 #打听天机 姓名 位置")
+        lines.append("活动通知中的公开踪迹可直接使用；没有踪迹时再发 #打听天机 天骄名位置")
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_TJ_STATUS, "天骄状态")
@@ -23855,28 +24033,60 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        now = time.time()
+        world = await self._tj_world()
+        if not (name or "").strip():
+            lines = ["--- 所有位面天骄状态 ---"]
+            for row in self._tianjiao_rows():
+                boss = tj_mod.boss_of(world, row["name"])
+                trace, source = await self._tj_trace_for(doc, row, now)
+                profile = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
+                extra = []
+                if profile.get("轮回世数") or profile.get("轮回称号"):
+                    extra.append(f"第{int(profile.get('轮回世数', 0) or 0)}世{profile.get('轮回称号') or ''}")
+                treasure = boss.get("innate_treasure") or profile.get("当前先天至宝")
+                if treasure:
+                    extra.append(f"携宝:{treasure}")
+                if profile.get("参悟仿制"):
+                    imitation = profile.get("参悟仿制")
+                    extra.append(f"仿制:{imitation.get('仿制名', '已参悟') if isinstance(imitation, Mapping) else '已参悟'}")
+                lines.append(
+                    f"{row['name']}｜境界 {self._tj_realm_name(row)}｜"
+                    f"状态 {tj_mod.status_of(boss, now)}｜气血 {tj_mod.hp_pct_of(boss):.0%}｜"
+                    f"踪迹 {self._tj_trace_text(trace, now)}"
+                    f"{'（公开活动）' if source == 'public' else ''}"
+                    + (f"｜{'；'.join(extra)}" if extra else ""))
+            yield event.plain_result("\n".join(lines))
+            return
         row = self._tj_row(name)
         if not row:
             yield event.plain_result(f"没有「{name}」这位天骄。#天骄列表 查看。")
             return
-        now = time.time()
-        world = await self._tj_world()
         boss = tj_mod.boss_of(world, row["name"])
+        profile = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
+        reincarnation = profile.get("轮回世数", row.get("轮回世数", row.get("reincarnation", 0)))
+        trace_version = profile.get("踪迹代数", row.get("踪迹代数", row.get("traceVersion", 0)))
         h = tj_mod.hatred_of(doc, row["name"])
         level, escape, protector = tj_mod.level_of(h)
-        trace = tj_mod.trace_of(doc, row["name"], now)
+        trace, trace_source = await self._tj_trace_for(doc, row, now)
         left = self._tj_cd_left(doc, now)
         rank = tj_mod.ranking(boss, 10)
         mine = next((i for i, (uid, _d) in enumerate(rank, 1) if uid == doc.uid), None)
         lines = [
             f"--- {row['name']} ---",
             str(row.get("desc") or ""),
-            f"境界：【{self._realm_name(int(row['realm']))}】｜攻 {_format_game_number(int(row['atk']))}｜"
+            f"境界：【{self._tj_realm_name(row)}】｜攻 {_format_game_number(int(row['atk']))}｜"
             f"防 {_format_game_number(int(row['defense']))}｜血 {_format_game_number(int(row['hp']))}",
             f"状态：{tj_mod.status_of(boss, now)}｜气血 {tj_mod.hp_pct_of(boss):.0%}"
             f"｜已陨落 {int(boss.get('kills', 0) or 0)} 次",
             f"你的仇恨：{h}（{level}）→ 逃脱 {escape:.0%}、护道人 {protector:.0%}",
-            f"你的踪迹：{tj_mod.format_trace(trace) + '（剩 ' + str(tj_mod.trace_left(trace, now)) + ' 分）' if trace else '未知'}",
+            f"你的踪迹：{self._tj_trace_text(trace, now)}"
+            f"{'（公开活动踪迹）' if trace_source == 'public' else ''}",
+            f"轮回：第 {int(reincarnation or 0)} 世｜"
+            f"踪迹代数：{int(trace_version or 0)}",
+            f"携宝：{boss.get('innate_treasure') or profile.get('当前先天至宝') or '无'}｜"
+            f"仿制：{'有' if profile.get('参悟仿制') else '无'}｜"
+            f"养伤：{profile.get('养伤', {}).get('type') if isinstance(profile.get('养伤'), Mapping) else '无'}",
             f"讨伐冷却：{'可用' if not left else f'{left // 60} 分 {left % 60} 秒'}",
             f"贡献榜：{('%d 人，你第 %d' % (len(rank), mine)) if rank else '尚无人出手'}"
             f"{'（#天骄贡献榜 %s）' % row['name'] if rank else ''}",
@@ -23888,6 +24098,9 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_TJ_TRACE, "打听天机")
     async def handle_tj_trace(self, event: AstrMessageEvent):
         if not self._allowed(event):
+            return
+        if not str(event.get_group_id() or "").strip():
+            yield event.plain_result("#打听天机 仅支持群聊。")
             return
         doc, err = await self._require_player(event)
         if err:
@@ -23902,10 +24115,17 @@ class ZhutianPlugin(Star):
         if not row:
             yield event.plain_result(f"未找到名为「{parts[1]}」的天骄。#天骄列表 确认名号。")
             return
-        currency = "源石" if "源石" in raw else "灵石"
+        # Original TianjiLocation defaults to source stones when no currency
+        # suffix is supplied; explicitly mentioning 灵石 opts into spirit
+        # stones.
+        currency = "灵石" if "灵石" in raw else "源石"
         cost = tj_mod.COSTS[currency]
         now = time.time()
-        known = tj_mod.trace_of(doc, row["name"], now)
+        # Bind personal clues to the Tianjiao's current reincarnation and
+        # trace generation.  A clue from a previous cycle must not suppress a
+        # new paid lookup or be reported as still valid.
+        generation = await self._tj_generation_row(row)
+        known = tj_mod.trace_of(doc, row["name"], now, generation)
         if known:
             yield event.plain_result(
                 f"【天机寻踪·踪迹未变】你已知晓{row['name']}的位置：{tj_mod.format_trace(known)}，"
@@ -23927,17 +24147,23 @@ class ZhutianPlugin(Star):
             y = yuanshi.system_of(d)
             y["amount"] = int(y["amount"]) - cost
             d.ext["yuanshi"] = y
-        trace = tj_mod.make_trace(row["name"], random.Random(f"{doc.uid}:{row['name']}:{now}"), now)
+        trace = tj_mod.make_trace(
+            row["name"], random.Random(f"{doc.uid}:{row['name']}:{now}"), now,
+            generation, self._plane_data())
         tj_mod.set_trace(d, row["name"], trace)
         await self.db.save_player(d.model_dump())
         yield event.plain_result(
             f"【天机寻踪·位置已明】\n你以 {_format_game_number(cost)}{currency} 为代价，请动天机老人推演{row['name']}的踪迹。\n"
             f"当前位置：{tj_mod.format_trace(trace)}｜24 小时内有效\n"
+            f"剩余{currency}：{_format_game_number(int(d.stones) if currency == '灵石' else int(y['amount']))}\n"
             f"抵达后发 #讨伐天骄 {row['name']}")
 
     @filter.command(CMD_TJ_SHARE, "神识共享天骄位置")
     async def handle_tj_share(self, event: AstrMessageEvent):
         if not self._allowed(event):
+            return
+        if not str(event.get_group_id() or "").strip():
+            yield event.plain_result("#神识共享天骄位置 仅支持群聊。")
             return
         doc, err = await self._require_player(event)
         if err:
@@ -23960,7 +24186,8 @@ class ZhutianPlugin(Star):
             yield event.plain_result("无需向自己共享神识。")
             return
         now = time.time()
-        trace = tj_mod.trace_of(doc, row["name"], now)
+        generation = await self._tj_generation_row(row)
+        trace = tj_mod.trace_of(doc, row["name"], now, generation)
         if not trace:
             yield event.plain_result(f"你尚未知晓{row['name']}的有效踪迹，先 #打听天机。")
             return
@@ -23973,8 +24200,12 @@ class ZhutianPlugin(Star):
 
     @filter.command(CMD_TJ_FIGHT, "讨伐天骄")
     @_serialized_player_command
+    @_serialized_tianjiao_command
     async def handle_tj_fight(self, event: AstrMessageEvent, name: str = ""):
         if not self._allowed(event):
+            return
+        if not str(event.get_group_id() or "").strip():
+            yield event.plain_result("#讨伐天骄 仅支持群聊。")
             return
         doc, err = await self._require_player(event)
         if err:
@@ -23987,45 +24218,110 @@ class ZhutianPlugin(Star):
         now = time.time()
         world = await self._tj_world()
         boss = tj_mod.boss_of(world, row["name"])
+        # Keep the battle snapshot on the mutable reincarnation profile.  The
+        # canonical content row is only the initial template; after a rebirth
+        # ``runtime_row`` carries profile growth and reset fields into the
+        # actual combat instead of silently using stale static numbers.
+        combat_row = tj_mod.runtime_row(row, boss)
+        profile = boss.get("profile") if isinstance(boss.get("profile"), dict) else None
+        if profile is not None and profile.get("isHealing"):
+            world_year = rev_mod.world_year_of(await self.db.get_era())
+            recovered = tj_mod.recover_tianjiao_from_setback(profile, world_year)
+            if recovered:
+                async with self.db.transaction():
+                    await self.db.save_tianjiao(world)
+            elif profile.get("isHealing"):
+                setback = profile.get("养伤") if isinstance(profile.get("养伤"), Mapping) else {}
+                yield event.plain_result(
+                    f"{row['name']}正在养伤（{setback.get('type') or '道心受创'}），"
+                    f"还需等待至诸天纪年 {int(setback.get('untilWorldYear', world_year) or world_year)}。")
+                return
         if tj_mod.blocked_until(boss) > now:
             yield event.plain_result(f"{row['name']}：{tj_mod.status_of(boss, now)}")
             return
-        if not tj_mod.trace_of(doc, row["name"], now):
+        ideal = self._tj_ideal_authority(doc)
+        trace, trace_source = await self._tj_trace_for(doc, row, now)
+        if not ideal and not trace:
             yield event.plain_result(
                 f"你尚未找到{row['name']}的踪迹。先 #打听天机 {row['name']} 位置"
                 f"（或请道友 #神识共享天骄位置 {row['name']} @你）。")
             return
+        if not ideal and trace:
+            reached, reason = self._tj_trace_reach(doc, trace)
+            if not reached:
+                where = self._tj_trace_text(trace, now)
+                yield event.plain_result(
+                    f"{row['name']}当前踪迹：{where}\n"
+                    + (f"请先穿梭至{trace.get('plane')}。" if reason == "plane"
+                       else f"请抵达精确坐标后再讨伐：#前往{(trace.get('coordinate') or {}).get('x')},{(trace.get('coordinate') or {}).get('y')}"))
+                return
         left = self._tj_cd_left(doc, now)
         if left:
             yield event.plain_result(f"讨伐天骄冷却中，剩余 {left // 60} 分 {left % 60} 秒。")
             return
-        if int(doc.realm_index) < tj_mod.MIN_REALM:
+        if not ideal and int(doc.realm_index) < tj_mod.MIN_REALM:
             table = self.content.table(doc.realm_table)
             need = table[min(tj_mod.MIN_REALM, len(table) - 1)]["level"]
             yield event.plain_result(f"你的练气境界至少达到「{need}」才能讨伐天骄。")
             return
         hp_cur, hp_max = self._hp_pair(doc)
-        if hp_cur <= hp_max * 0.1:
+        if not ideal and hp_cur <= hp_max * 0.1:
             yield event.plain_result("还是先疗伤吧，别急着参战了。")
+            return
+
+        # 原版 WorldBossBattle2 separates independent Tianjiao (位面 2/2.5/7)
+        # from ordinary realm suppression.  Ordinary opponents fight at 5x
+        # full strength, 3x in the near-realm band, and reject a larger gap
+        # with one dao injury instead of starting a misleading battle.
+        player_level = int(doc.realm_index) + 1
+        target_level = int(combat_row.get("realm", combat_row.get("mijinglevel_id", 0)) or 0)
+        independent = tj_mod.is_independent_tianjiao(row)
+        from .core import extra_cultivation as extra_mod
+        authority_level = int(extra_mod.realm_authority_level(doc))
+        xiangu_level = int(extra_mod.authority_level(doc, "xiangu")) + 1
+        battle_ok, battle_reason, battle_multiplier = tj_mod.original_battle_multiplier(
+            row["name"], player_level, target_level,
+            independent_stats=independent, ideal_challenge=ideal,
+            authority_level=authority_level, xiangu_level=xiangu_level)
+        if not battle_ok:
+            d = doc.model_copy(deep=True)
+            if "道伤" in battle_reason:
+                dz_mod.add_wounds(d, 1.0, "境界不足挑战天骄")
+            async with self.db.transaction():
+                await self.db.save_player(d.model_dump())
+            yield event.plain_result(f"【天骄压制】{battle_reason}")
             return
 
         st = self._stats(doc)
         pct = tj_mod.hp_pct_of(boss)
-        foe_hp = max(1, int(int(row["hp"]) * pct))
+        opponent_source = ({"atk": st.atk, "defense": st.defense, "hp_max": hp_max}
+                           if not independent else combat_row)
+        battle_profile = tj_mod.original_opponent_profile(
+            opponent_source, combat_row, multiplier=battle_multiplier,
+            independent_stats=independent)
+        combat_max_hp = max(1, int(battle_profile["hp"]))
+        foe_hp = max(1, int(combat_max_hp * pct))
         me = battle.Unit(doc.name or doc.uid[:8], int(st.atk), int(st.defense), int(hp_cur), float(st.bao))
-        foe = battle.Unit(row["name"], int(row["atk"]), int(row["defense"]), foe_hp, 0.05)
+        foe = battle.Unit(combat_row.get("name") or row["name"],
+                          int(battle_profile["atk"]),
+                          int(battle_profile["defense"]),
+                          foe_hp, 0.05)
         rng = random.Random(f"{doc.uid}:{row['name']}:{now}:{tj_mod.hatred_of(doc, row['name'])}")
         winner, log, a_hp, b_hp = battle.spar_full(me, foe, rng)
         d = doc.model_copy(deep=True)
         d.ext["hp"] = max(0, int(a_hp))
         tj_mod.mark_fight(d, now)
+        # Every resolved fight grants the original resource bundle and normal
+        # drop table.  The terminal branch adds special drops below.
+        fight_rewards = tj_mod.grant_fight_rewards(d, winner == 0)
+        normal_drops = tj_mod.roll_tianjiao_drops(combat_row, rng)
         wx = wenxian.system_of(d)
         wenxian.record_weekly(wx, "tianjiao", 1, now)
         d.ext["wenxian"] = wx
-        damage = max(0, min(foe_hp - int(b_hp), int(int(row["hp"]) * 0.4)))   # 单场至多削 40%
+        damage = max(0, min(foe_hp - int(b_hp), int(combat_max_hp * 0.4)))   # 单场至多削 40%
         if pct <= 0:
             damage = 0
-        max_hp = max(1, int(row["hp"]))
+        max_hp = combat_max_hp
         new_pct = max(0.0, pct - damage / max_hp)
         total = tj_mod.add_contribution(boss, doc.uid, damage)
         tail = "\n".join([x for x in log if x.startswith("【")][:3] + [log[-1]]) if log else ""
@@ -24038,17 +24334,32 @@ class ZhutianPlugin(Star):
                 boss["hp_pct"] = 0.01
                 async with self.db.transaction():
                     await self.db.save_player(d.model_dump())
+                    if normal_drops:
+                        await self.db.add_items(d.uid, normal_drops)
                     await self.db.save_tianjiao(world)
-                yield event.plain_result(offer_msg + ("\n" + tail if tail else ""))
+                reward_line = (f"本场奖励：灵石 +{_format_game_number(fight_rewards['stones'])}、源石 +{_format_game_number(fight_rewards['source'])}、"
+                               f"修为/血气 +{_format_game_number(fight_rewards['exp'])}")
+                drop_line = ("\n普通掉落：" + "、".join(f"{k}×{v}" for k, v in normal_drops.items())
+                             if normal_drops else "")
+                yield event.plain_result(offer_msg + "\n" + reward_line + drop_line
+                                         + ("\n" + tail if tail else ""))
                 return
-            # 击杀：赏金 + 贡献前三加成 + 清仇恨 + 污损复原 + 轮回
+            # 击杀：每场胜利资源已在 fight_rewards 结算；这里仅追加特殊
+            # 掉落、清仇恨、污损复原和轮回处理，避免旧赏金重复发放。
             rank_pos = next((i for i, (uid, _d) in enumerate(tj_mod.ranking(boss, 3), 1)
                              if uid == doc.uid), 0)
             bonus = tj_mod.CONTRIB_TOP_BONUS[rank_pos - 1] if rank_pos else 0.0
-            stones = int(int(row["reward"]) * (1 + bonus))
-            exp = int(int(row["reward"]) * 10 * (1 + bonus))
-            d.stones += stones
-            d.exp += exp
+            stones = int(fight_rewards["stones"])
+            exp = int(fight_rewards["exp"])
+            special_drops = tj_mod.roll_tianjiao_drops(
+                combat_row, rng, drop_key="特殊掉落")
+            kill_drops = dict(normal_drops)
+            for item_name, quantity in special_drops.items():
+                kill_drops[item_name] = kill_drops.get(item_name, 0) + quantity
+            contribution_rewards = tj_mod.roll_contribution_rewards(
+                boss, combat_row, doc.uid, rng)
+            for item_name, quantity in (contribution_rewards.get(doc.uid) or {}).items():
+                kill_drops[item_name] = kill_drops.get(item_name, 0) + quantity
             done = set(d.ext.get("tianjiao_defeated") or [])
             done.add(row["name"])
             d.ext["tianjiao_defeated"] = sorted(done)
@@ -24060,7 +24371,7 @@ class ZhutianPlugin(Star):
             cleared = int(cleared)
             treasure = str(boss.pop("innate_treasure", "") or "")
             treasure_lines = []
-            tj_mod.on_kill(boss, doc.name or doc.uid, now)
+            tj_mod.on_kill(boss, doc.name or doc.uid, now, source_row=row, rng=rng)
             if treasure:
                 async with self._xt_world_lock:
                     async with self.db.calamity_lock:
@@ -24087,14 +24398,33 @@ class ZhutianPlugin(Star):
                             await self.db.save_player(d.model_dump())
                             await self.db.save_tianjiao(world)
                             await self.db.save_calamity(cal)
+                            if kill_drops:
+                                await self.db.add_items(d.uid, kill_drops)
+                            for reward_uid, reward_items in contribution_rewards.items():
+                                if (str(reward_uid) != str(d.uid)
+                                        and not str(reward_uid).startswith("tianjiao:")
+                                        and reward_items):
+                                    await self.db.add_items(str(reward_uid), reward_items)
             else:
                 async with self.db.transaction():
                     await self.db.save_player(d.model_dump())
                     await self.db.save_tianjiao(world)
+                    if kill_drops:
+                        await self.db.add_items(d.uid, kill_drops)
+                    for reward_uid, reward_items in contribution_rewards.items():
+                        if (str(reward_uid) != str(d.uid)
+                                and not str(reward_uid).startswith("tianjiao:")
+                                and reward_items):
+                            await self.db.add_items(str(reward_uid), reward_items)
             lines = [f"「{row['name']}」道身崩灭，已入轮回！18 小时后转世归来。", *treasure_lines,
-                     f"赏金：灵石 +{_format_game_number(stones)}、修为 +{_format_game_number(exp)}"
-                     f"{f'（贡献榜第 {rank_pos} 名，+{bonus:.0%}）' if bonus else ''}",
+                     f"本场奖励：灵石 +{_format_game_number(stones)}、源石 +{_format_game_number(fight_rewards['source'])}、"
+                     f"修为 +{_format_game_number(exp)}、血气 +{_format_game_number(fight_rewards['xueqi'])}"
+                     f"{f'（贡献榜第 {rank_pos} 名）' if bonus else ''}",
                      f"你对它累计造成 {_format_game_number(total)} 伤害（本场 {_format_game_number(damage)}）。"]
+            if kill_drops:
+                lines.append("天骄掉落：" + "、".join(
+                    f"{item}×{int(quantity)}" for item, quantity in kill_drops.items()
+                    if int(quantity or 0) > 0))
             if fixed:
                 lines.append(f"【污损复原】{fixed} 件被它污损的装备重焕灵光。")
             if cleared:
@@ -24108,13 +24438,30 @@ class ZhutianPlugin(Star):
             # 打赢但没打死（单场 40% 上限）：累积贡献与仇恨
             _old, _new, lvl = tj_mod.add_hatred(d, row["name"], "挑战成功")
             boss["hp_pct"] = new_pct
+            setback_text = ""
+            profile = boss.get("profile") if isinstance(boss.get("profile"), dict) else None
+            if profile is not None:
+                # 原版每三次非致命胜利可能触发千年养伤，并使旧公开踪迹
+                # 失效。将状态绑定到共享 profile，避免只展示而不生效。
+                profile["currentHP"] = max(1.0, new_pct * 100.0)
+                setback = tj_mod.register_tianjiao_defeat(
+                    profile, profile, rev_mod.world_year_of(await self.db.get_era()), rng)
+                detail = setback.get("setback") if isinstance(setback, Mapping) else None
+                if isinstance(detail, Mapping):
+                    setback_text = f"\n【天骄养伤】{detail.get('type') or '道心受创'}，预计 {tj_mod.TIANJIAO_HEALING_YEARS} 诸天年后恢复。"
             async with self.db.transaction():
                 await self.db.save_player(d.model_dump())
+                if normal_drops:
+                    await self.db.add_items(d.uid, normal_drops)
                 await self.db.save_tianjiao(world)
+            drop_line = ("\n普通掉落：" + "、".join(f"{k}×{v}" for k, v in normal_drops.items())
+                         if normal_drops else "")
             yield event.plain_result(
                 f"你重创了{row['name']}！本场削去 {_format_game_number(damage)} 气血，其残存 {new_pct:.0%}。\n"
                 f"累计贡献 {_format_game_number(total)}｜仇恨升至 {_new}（{lvl}）\n"
-                f"「{row['name']}」负伤遁走，可再战。\n{tail}")
+                f"「{row['name']}」负伤遁走，可再战。\n"
+                f"本场奖励：灵石 +{_format_game_number(fight_rewards['stones'])}、源石 +{_format_game_number(fight_rewards['source'])}、"
+                f"修为/血气 +{_format_game_number(fight_rewards['exp'])}{drop_line}{setback_text}\n{tail}")
             return
 
         # 战败：仇恨 +5、污损 20%、护道人回血、按仇恨档逃脱
@@ -24143,7 +24490,13 @@ class ZhutianPlugin(Star):
             lines.append(f"【遁走】{row['name']}借秘术遁走，6 小时内不会再现。")
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
+            if normal_drops:
+                await self.db.add_items(d.uid, normal_drops)
             await self.db.save_tianjiao(world)
+        lines.append(f"本场奖励：灵石 +{_format_game_number(fight_rewards['stones'])}、源石 +{_format_game_number(fight_rewards['source'])}、"
+                     f"修为/血气 +{_format_game_number(fight_rewards['exp'])}")
+        if normal_drops:
+            lines.append("普通掉落：" + "、".join(f"{k}×{v}" for k, v in normal_drops.items()))
         yield event.plain_result("\n".join(lines) + ("\n" + tail if tail else ""))
 
     @filter.command(CMD_TJ_HATRED, "天骄仇恨")
@@ -24156,6 +24509,29 @@ class ZhutianPlugin(Star):
             return
         table = doc.ext.get("tianjiao_hatred")
         table = dict(table) if isinstance(table, dict) else {}
+        total_hatred = 0
+        max_hatred = 0
+        enemy_count = 0
+        try:
+            all_players = await self.db.all_players()
+        except Exception:
+            all_players = []
+        for raw_player in all_players:
+            ext = raw_player.get("ext") if isinstance(raw_player, Mapping) else {}
+            hatred = ext.get("tianjiao_hatred") if isinstance(ext, Mapping) else {}
+            if not isinstance(hatred, Mapping):
+                continue
+            values = []
+            for value in hatred.values():
+                try:
+                    values.append(max(0, int(value or 0)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if values and max(values) > 0:
+                enemy_count += 1
+                total_hatred += sum(values)
+                max_hatred = max(max_hatred, max(values))
+        global_text = (f"全局统计：总仇恨 {total_hatred}｜最高仇恨 {max_hatred}｜敌对玩家 {enemy_count} 人")
         if name:
             row = self._tj_row(name)
             if not row:
@@ -24166,16 +24542,19 @@ class ZhutianPlugin(Star):
             yield event.plain_result(
                 f"--- 与{row['name']}的仇恨 ---\n仇恨值：{value}（{lvl}）\n"
                 f"它的逃脱概率 {escape:.0%}｜护道人出手 {protector:.0%}\n"
-                f"来源：挑战失败 +5、挑战成功 +20、击杀 +50")
+                f"来源：挑战失败 +5、挑战成功 +20、击杀 +50\n{global_text}"
+                + ("\n警告：当前已达不死不休，天骄极易遁走并召来护道人。"
+                   if lvl == "不死不休" else ""))
             return
         if not table:
-            yield event.plain_result("你与诸位天骄尚无旧怨（仇恨 0）。")
+            yield event.plain_result("你与诸位天骄尚无旧怨（仇恨 0）。\n" + global_text)
             return
         lines = ["--- 天骄仇恨 ---"]
         for tj_name, value in sorted(table.items(), key=lambda kv: -int(kv[1] or 0)):
             lvl, escape, _p = tj_mod.level_of(int(value or 0))
             lines.append(f"· {tj_name}：{int(value)}（{lvl}）｜逃脱 {escape:.0%}")
         lines.append("仇恨越高，天骄越容易从你手里逃掉——先杀小的攒实力，别死磕。")
+        lines.append(global_text)
         yield event.plain_result("\n".join(lines))
 
     @filter.command(CMD_TJ_RANK, "天骄贡献榜")
@@ -38644,7 +39023,16 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg = tj_mod.accept_offer(doc, (name or "").strip(), time.time())
+        pending = doc.ext.get("tianjiao_offer") if isinstance(doc.ext.get("tianjiao_offer"), Mapping) else {}
+        target_name = (name or "").strip() or str(pending.get("name") or "")
+        # Original BOSS4 treats the no-argument form as an action on the
+        # current pending encounter.  Give the same explicit response when
+        # there is no pending encounter instead of passing an empty name to
+        # the pure helper (which would produce the less useful 「」提示).
+        if not target_name:
+            yield event.plain_result("当前没有等待处理的天骄求饶。")
+            return
+        ok, msg = tj_mod.accept_offer(doc, target_name, time.time())
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
@@ -38657,16 +39045,24 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg = tj_mod.reject_offer(doc, (name or "").strip(), time.time())
+        pending = doc.ext.get("tianjiao_offer") if isinstance(doc.ext.get("tianjiao_offer"), Mapping) else {}
+        target_name = (name or "").strip() or str(pending.get("name") or "")
+        if not target_name:
+            yield event.plain_result("当前没有等待处理的天骄求饶。")
+            return
+        ok, msg = tj_mod.reject_offer(doc, target_name, time.time())
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
         # W33-final：原版 BOSS4 L756 拒降·魔念横生处置按钮
-        if ok and (name or "").strip():
-            nm = (name or "").strip()
-            r_ = _uk_row([_uk_btn("tj.soul", "👻搜魂", a1=nm, uid=doc.uid, style="primary"),
-                          _uk_btn("tj.slay", "☠直接灭杀", a1=nm, uid=doc.uid, style="danger")],
-                         fallback=f"#天骄搜魂 {nm} / #天骄灭杀 {nm}", timeout=300)
+        if ok and target_name:
+            nm = target_name
+            # Original buttons intentionally send the no-argument commands;
+            # the execution window stores the pending Tianjiao name, so users
+            # do not need to copy a long name from the announcement.
+            r_ = _uk_row([_uk_btn("tj.soul", "👻搜魂", uid=doc.uid, style="primary"),
+                          _uk_btn("tj.slay", "☠直接灭杀", uid=doc.uid, style="danger")],
+                         fallback="#搜魂天骄 / #灭杀天骄", timeout=300)
             res = self._kb(event, "**拒降·魔念横生**\n\n"
                            f"{nm}已被镇压，神魂正在剧烈挣扎。\n\n"
                            "> 对方可能自爆神魂，选择保留 5 分钟。", r_)
@@ -38680,9 +39076,14 @@ class ZhutianPlugin(Star):
         if err:
             return None, err, {}
         execution = doc.ext.get("tianjiao_exec")
-        name = (name or (execution.get("name") if isinstance(execution, dict) else "") or "").strip()
+        pending_offer = doc.ext.get("tianjiao_offer")
+        name = (name or (execution.get("name") if isinstance(execution, dict) else "")
+                or (pending_offer.get("name") if isinstance(pending_offer, Mapping) else "")
+                or "").strip()
         row = self._tj_row(name)
         if not row:
+            if not name:
+                return None, "当前没有被你镇压、等待处置的天骄。", {}
             return None, f"请指定已拒绝求饶的天骄，例如：{CMD_TJ_REFINE} {self._tianjiao_rows()[0]['name']}", {}
         now = time.time()
         world = await self._tj_world()
