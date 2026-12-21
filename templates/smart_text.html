@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title or "诸天修仙" }}{% endblock %}
+
+{% block panelclass %}BG-smart-text{% endblock %}
+
+{% block body %}
+<div class="SMART-HEAD">
+  <div class="SMART-KICKER">诸天修仙 · 信息卡</div>
+  <div class="SMART-TITLE">{{ title or "诸天修仙" }}</div>
+  <div class="SMART-LINE"></div>
+</div>
+<div class="SMART-BLOCKS">
+  {% for block in blocks %}
+    <section class="SMART-BLOCK{% if loop.first %} lead{% endif %}">
+      {% if block['heading'] %}
+        <header class="SMART-BLOCK-HEAD">
+          <i></i><strong>{{ block['heading'] }}</strong><span>{{ "%02d"|format(loop.index) }}</span>
+        </header>
+      {% endif %}
+      <div class="SMART-ITEMS">
+        {% for item in block['items'] %}
+          {% if item.kind == "kv" %}
+            <div class="SMART-KV {{ item.tone }}{% if item.full %} full{% endif %}">
+              <span>{{ item.label }}</span><strong>{{ item.value }}</strong>
+            </div>
+          {% elif item.kind == "bullet" %}
+            <div class="SMART-BULLET {{ item.tone }}{% if item.full %} full{% endif %}">
+              <b>•</b><span>{{ item.text }}</span>
+            </div>
+          {% else %}
+            <p class="SMART-PARA {{ item.tone }}">{{ item.text }}</p>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </section>
+  {% endfor %}
+</div>
+{% endblock %}

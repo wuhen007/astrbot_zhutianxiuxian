@@ -689,3 +689,157 @@
 #panel.BG-text {
   background-image: linear-gradient(160deg, #0b0f16, #131a25);
 }
+
+/* 连续文本 / 战报 · 卷轴式阅读流。保持顺序，靠色带和分隔线建立层级。 */
+#panel.BG-text-story {
+  padding: 17px 19px 11px;
+  background:
+    radial-gradient(95% 70% at 92% 0%, rgba(232, 168, 124, .12), transparent 56%),
+    linear-gradient(160deg, #111016, #1c1720 58%, #10151d);
+}
+#panel.BG-text-story .T { display: none; }
+#panel.BG-text-story .FT { margin-top: 10px; }
+.TEXT-HEAD { padding: 1px 2px 10px; }
+.TEXT-KICKER {
+  color: #e8a87c; font-size: 9.5px; font-weight: 700; letter-spacing: 3px;
+}
+.TEXT-TITLE {
+  margin-top: 4px; color: #f6f1f1; font-size: 21px; line-height: 1.3;
+  font-weight: 800; letter-spacing: 1px;
+}
+.TEXT-LINE {
+  height: 2px; margin-top: 10px;
+  background: linear-gradient(90deg, #e8a87c, rgba(232, 168, 124, .05));
+}
+.TEXT-STREAM {
+  position: relative; padding: 5px 5px 4px 16px;
+  border-left: 1px solid rgba(232, 168, 124, .32);
+}
+.TEXT-PARA, .TEXT-BULLET, .TEXT-ROUND, .TEXT-REWARD, .TEXT-WARN {
+  position: relative; color: #d9dce3; font-size: 12.5px; line-height: 1.72;
+  overflow-wrap: anywhere;
+}
+.TEXT-PARA { padding: 2px 0; }
+.TEXT-PARA::before {
+  content: ''; position: absolute; left: -20px; top: 12px; width: 5px; height: 5px;
+  border-radius: 50%; background: rgba(161, 183, 204, .62);
+}
+.TEXT-SECTION {
+  margin: 12px 0 6px; padding: 5px 9px;
+  border-left: 3px solid #e8a87c; border-radius: 0 6px 6px 0;
+  color: #f0c598; background: rgba(232, 168, 124, .09);
+  font-size: 13px; line-height: 1.45; font-weight: 800; letter-spacing: .6px;
+}
+.TEXT-SECTION:first-child { margin-top: 0; }
+.TEXT-ROUND {
+  margin: 7px 0 3px; padding: 5px 8px; border-radius: 6px;
+  color: #f2d48b; background: rgba(242, 212, 139, .08);
+  font-variant-numeric: tabular-nums; font-weight: 700;
+}
+.TEXT-ROUND i {
+  display: inline-block; width: 7px; height: 7px; margin-right: 7px;
+  border-radius: 50%; background: #f2d48b; box-shadow: 0 0 0 3px rgba(242,212,139,.12);
+}
+.TEXT-BULLET {
+  display: flex; align-items: flex-start; gap: 7px; padding: 2px 0;
+}
+.TEXT-BULLET b { flex: none; color: #79d8d0; font-size: 14px; line-height: 1.45; }
+.TEXT-REWARD, .TEXT-WARN {
+  margin: 6px 0; padding: 7px 9px; border-radius: 6px;
+  background: rgba(3, 8, 15, .28); font-weight: 700;
+}
+.TEXT-REWARD { border-left: 3px solid #f2d48b; color: #f4dca7; }
+.TEXT-WARN { border-left: 3px solid #e88962; color: #f2b39a; }
+
+/* 智能排版 · 信息卡。普通长回复按内容层级分卡，避免等宽文字墙。 */
+#panel.BG-smart-text {
+  --smart-cyan: #79d8d0;
+  --smart-cyan-soft: #b2eee7;
+  --smart-gold: #f2d48b;
+  --smart-card: rgba(255, 255, 255, .045);
+  --smart-card-deep: rgba(3, 8, 15, .34);
+  padding: 18px 20px 12px;
+  background:
+    radial-gradient(100% 70% at 92% 0%, rgba(121, 216, 208, .14), transparent 54%),
+    radial-gradient(75% 65% at 0% 100%, rgba(242, 212, 139, .08), transparent 52%),
+    linear-gradient(155deg, #091019, #121c29 58%, #0b121d);
+}
+#panel.BG-smart-text .T { display: none; }
+#panel.BG-smart-text .FT { margin-top: 10px; }
+.SMART-HEAD { padding: 1px 2px 10px; }
+.SMART-KICKER {
+  color: var(--smart-cyan); font-size: 9.5px; letter-spacing: 3px;
+  font-weight: 700; text-transform: uppercase;
+}
+.SMART-TITLE {
+  margin-top: 5px; color: #f5f7fb; font-size: 22px; line-height: 1.25;
+  font-weight: 800; letter-spacing: 1px;
+}
+.SMART-LINE {
+  height: 2px; margin-top: 10px; width: 100%;
+  background: linear-gradient(90deg, var(--smart-cyan), rgba(121, 216, 208, .05));
+}
+.SMART-BLOCKS { display: grid; gap: 9px; }
+.SMART-BLOCK {
+  min-width: 0; padding: 10px 11px 11px; border-radius: 11px;
+  background: var(--smart-card); border: 1px solid rgba(161, 183, 204, .14);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.025);
+}
+.SMART-BLOCK.lead {
+  border-color: rgba(121, 216, 208, .32);
+  background: linear-gradient(135deg, rgba(121,216,208,.09), rgba(255,255,255,.035));
+}
+.SMART-BLOCK-HEAD {
+  display: flex; align-items: center; gap: 7px; margin-bottom: 8px;
+}
+.SMART-BLOCK-HEAD i {
+  width: 4px; height: 15px; border-radius: 3px; background: var(--smart-cyan); flex: none;
+}
+.SMART-BLOCK-HEAD strong {
+  min-width: 0; color: var(--smart-gold); font-size: 13px; line-height: 1.3;
+  font-weight: 800; letter-spacing: .5px;
+}
+.SMART-BLOCK-HEAD span {
+  margin-left: auto; color: rgba(178, 238, 231, .58); font-size: 9px;
+  font-variant-numeric: tabular-nums; letter-spacing: 1px;
+}
+.SMART-ITEMS {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+}
+.SMART-KV, .SMART-BULLET {
+  min-width: 0; padding: 7px 8px; border-radius: 7px;
+  background: var(--smart-card-deep); border: 1px solid rgba(161, 183, 204, .11);
+}
+.SMART-KV {
+  display: flex; flex-direction: column; gap: 3px;
+}
+.SMART-KV span {
+  color: #8f9db0; font-size: 9.5px; line-height: 1.2;
+}
+.SMART-KV strong {
+  min-width: 0; color: #eef3f9; font-size: 12px; line-height: 1.35;
+  font-weight: 700; overflow-wrap: anywhere;
+}
+.SMART-KV.gold strong { color: var(--smart-gold); }
+.SMART-KV.jade strong { color: var(--smart-cyan-soft); }
+.SMART-KV.danger strong { color: #f2a681; }
+.SMART-BULLET {
+  display: flex; align-items: flex-start; gap: 6px; color: #d8e0ea;
+  font-size: 11px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.SMART-BULLET b { flex: none; color: var(--smart-cyan); font-size: 14px; line-height: 1.15; }
+.SMART-BULLET.gold b { color: var(--smart-gold); }
+.SMART-BULLET.danger b { color: #f2a681; }
+.SMART-PARA {
+  grid-column: 1 / -1; margin: 0; padding: 6px 8px; border-left: 2px solid rgba(121,216,208,.46);
+  border-radius: 0 6px 6px 0; color: #cad4df; background: rgba(3,8,15,.2);
+  font-size: 11px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.SMART-PARA.gold { border-left-color: rgba(242,212,139,.7); color: #f2dca4; }
+.SMART-PARA.danger { border-left-color: #e88962; color: #f2b39a; }
+.SMART-KV.full, .SMART-BULLET.full { grid-column: 1 / -1; }
+@media (max-width: 560px) {
+  #panel.BG-smart-text { padding-left: 15px; padding-right: 15px; }
+  .SMART-ITEMS { grid-template-columns: 1fr; }
+  .SMART-KV.full, .SMART-BULLET.full { grid-column: auto; }
+}

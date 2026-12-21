@@ -4034,6 +4034,96 @@ class ZhutianPlugin(Star):
         lines = [ln for ln in text.split("\n") if ln.strip()]
         return len(lines) >= 5 or text.lstrip().startswith("---")
 
+    @staticmethod
+    def _smart_text_blocks(text: str) -> list[dict]:
+        """把普通长回复整理成信息卡所需的轻量结构。
+
+        这里不改游戏文案，只识别已有的标题、键值行、列表行和提示行。
+        没有明确格式的句子会保留为整行说明，避免智能排版为了好看而拆坏
+        指令或奖励数值。
+        """
+        blocks: list[dict] = []
+        current = {"heading": "", "items": []}
+
+        def flush() -> None:
+            if current["heading"] or current["items"]:
+                blocks.append({"heading": current["heading"],
+                               "items": list(current["items"])})
+                current["heading"] = ""
+                current["items"] = []
+
+        def tone_for(label: str, value: str = "") -> str:
+            text_value = f"{label}{value}"
+            if any(word in text_value for word in ("失败", "警告", "危险", "不足", "受伤")):
+                return "danger"
+            if any(word in text_value for word in ("奖励", "获得", "提升", "灵石", "源石", "修为", "血气")):
+                return "gold"
+            if any(word in text_value for word in ("提示", "说明", "规则", "方式", "命令", "剩余")):
+                return "jade"
+            return ""
+
+        for raw in str(text or "").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            heading = ""
+            if line.startswith("---"):
+                heading = line.strip("- ")
+            elif re.fullmatch(r"【[^】]{1,32}】", line):
+                heading = line[1:-1].strip()
+            if heading:
+                flush()
+                current["heading"] = heading
+                continue
+
+            bullet = line.startswith(("·", "•", "- ", "— "))
+            item_text = line[1:].strip() if line.startswith(("·", "•")) else (
+                line[2:].strip() if line.startswith(("- ", "— ")) else line)
+            separator = "：" if "：" in item_text else ":" if ":" in item_text else ""
+            if separator:
+                label, value = item_text.split(separator, 1)
+                label, value = label.strip(), value.strip()
+                item = {"kind": "kv", "label": label, "value": value,
+                        "tone": tone_for(label, value), "full": False}
+            elif bullet:
+                item = {"kind": "bullet", "text": item_text,
+                        "tone": tone_for("", item_text), "full": False}
+            else:
+                item = {"kind": "text", "text": item_text,
+                        "tone": tone_for("", item_text), "full": True}
+            if len(str(item.get("value", item.get("text", "")))) > 58:
+                item["full"] = True
+            current["items"].append(item)
+        flush()
+        return blocks
+
+    @staticmethod
+    def _smart_text_card_eligible(text: str, title: str,
+                                  blocks: list[dict]) -> bool:
+        """Choose information cards only for genuinely structured replies.
+
+        Battle reports and story text can contain headings and reward words too,
+        so a small title guard keeps those replies in the continuous reading
+        template while status/result pages use the card layout.
+        """
+        title_text = str(title or "")
+        narrative_words = ("战报", "战斗", "剧情", "对话", "叙事", "秘境探索",
+                           "打劫", "讨伐", "渡劫", "神魄", "镇魂", "时间长河")
+        structured_words = ("状态", "结算", "结果", "面板", "统计", "记录")
+        if (any(word in title_text for word in narrative_words)
+                and not any(word in title_text for word in structured_words)):
+            return False
+        labels: list[str] = []
+        for block in blocks:
+            for item in block.get("items", ()):
+                if item.get("kind") == "kv":
+                    labels.append(str(item.get("label") or ""))
+        key_words = ("状态", "地点", "位置", "剩余", "时间", "奖励", "消耗",
+                     "当前", "进度", "数量", "条件", "方式", "命令", "结果",
+                     "境界", "资源", "排名")
+        matched = {label for label in labels if any(word in label for word in key_words)}
+        return len(matched) >= 2
+
     async def _smart(self, event: AstrMessageEvent, text: str, title: str = "诸天修仙"):
         """智能回复：长文本/多行面板自动转通用面板图，渲染失败回退原文。"""
         help_response = "帮助" in str(title) or "指令一览" in str(title)
@@ -4074,11 +4164,17 @@ class ZhutianPlugin(Star):
                 else:
                     yield event.plain_result(self._help_page_text(page_title, sections))
         elif self.render_on:
-            png = await render.render_panel(
-                "text",
-                {"title": title, "footer": "智能排版", "lines": text.split("\n")},
-                self.panel_dir,
-            )
+            blocks = self._smart_text_blocks(text)
+            if self._smart_text_card_eligible(text, title, blocks):
+                png = await render.render_panel(
+                    "smart_text",
+                    {"title": title, "footer": "信息卡", "blocks": blocks},
+                    self.panel_dir, width=640)
+            else:
+                png = await render.render_panel(
+                    "text",
+                    {"title": title, "footer": "战报记录", "lines": text.split("\n")},
+                    self.panel_dir, width=640)
             if png:
                 yield event.image_result(str(png))
             else:

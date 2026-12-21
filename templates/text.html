@@ -2,15 +2,31 @@
 
 {% block title %}{{ title or "诸天修仙" }}{% endblock %}
 
-{% block panelclass %}BG-text{% endblock %}
+{% block panelclass %}BG-text-story{% endblock %}
 
 {% block body %}
-<div class="S6">
+<div class="TEXT-HEAD">
+  <div class="TEXT-KICKER">诸天修仙 · 叙事记录</div>
+  <div class="TEXT-TITLE">{{ title or "诸天修仙" }}</div>
+  <div class="TEXT-LINE"></div>
+</div>
+<div class="TEXT-STREAM">
   {% for line in lines %}
-    {% if line.strip() %}
-      <div class="TL{% if line.startswith('---') %} h{% endif %}">{{ line }}</div>
+    {% set value = line.strip() %}
+    {% if not value %}
+      <div class="TEXT-GAP"></div>
+    {% elif value.startswith('---') or (value.startswith('【') and value.endswith('】')) %}
+      <div class="TEXT-SECTION">{{ value.strip('- ') }}</div>
+    {% elif value.startswith('第') %}
+      <div class="TEXT-ROUND"><i></i><span>{{ value }}</span></div>
+    {% elif value.startswith('·') or value.startswith('•') or value.startswith('- ') or value.startswith('— ') %}
+      <div class="TEXT-BULLET"><b>•</b><span>{{ value[1:] if value[0] in ['·', '•'] else value[2:] }}</span></div>
+    {% elif '失败' in value or '警告' in value or '不足' in value or '无法' in value or '受伤' in value %}
+      <div class="TEXT-WARN">{{ value }}</div>
+    {% elif '奖励' in value or '获得' in value or '成功' in value or '战利品' in value %}
+      <div class="TEXT-REWARD">{{ value }}</div>
     {% else %}
-      <div class="TG"></div>
+      <div class="TEXT-PARA">{{ value }}</div>
     {% endif %}
   {% endfor %}
 </div>
