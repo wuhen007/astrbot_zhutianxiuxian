@@ -10369,6 +10369,22 @@ class ZhutianPlugin(Star):
             async for r in self._handle_xianfu_expedition(event, doc, arg):
                 yield r
             return
+        if cmd in extras.CATALOG_TABLES:
+            cards, _path = self._extra_catalog_cards(doc, cmd)
+            fallback = extras.catalog(cmd, self.content.table, page=extras._page_of(arg), doc=doc)
+            if cards:
+                async for result in self._catalog_grid(
+                        event, cmd[1:], cmd, cards, extras._page_of(arg),
+                        page_size=(self.SYNTHESIS_CATALOG_PAGE_SIZE
+                                   if cmd == "#合成图鉴" else self.CARD_CATALOG_PAGE_SIZE),
+                        total=len(cards), compact=cmd == "#合成图鉴",
+                        footer="兑换码会隐藏部分字符；发送对应图鉴指令和页码可翻页。"
+                        if cmd == "#兑换码图鉴" else "发送对应图鉴指令和页码可翻页。"):
+                    yield result
+            else:
+                async for result in self._smart(event, fallback, cmd[1:]):
+                    yield result
+            return
         try:
             text, changed, items = extras.dispatch(
                 cmd, doc, arg, self.content.table, self._help_groups(),
@@ -25156,8 +25172,33 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        async for r in self._smart(event, relic_mod.atlas_text(doc), "遗珍图鉴"):
-            yield r
+        set_cards = []
+        for name, (description, effects) in relic_mod.SETS.items():
+            effect_text = "、".join(
+                f"{key}+{value:.0%}" for key, value in effects.items()) or "无"
+            set_cards.append(self._catalog_card_row(
+                name, f"{description}｜三件共鸣：{effect_text}", "套装"))
+        quality_cards = []
+        for name, (affix_count, salvage, synth) in relic_mod.QUALITIES.items():
+            quality_cards.append(self._catalog_card_row(
+                name,
+                f"副词条：{affix_count} 条｜分解得碎片：{salvage}｜定向合成消耗：{synth} 碎片",
+                f"{affix_count} 条词条"))
+        groups = [
+            {"group": f"遗珍套装 · {len(set_cards)} 套", "list": set_cards},
+            {"group": f"遗珍品质 · {len(quality_cards)} 阶", "list": quality_cards},
+        ]
+        png = await render.render_panel("catalog", {
+            "title": "遗珍图鉴",
+            "catalog_grid": True,
+            "groups": groups,
+            "footer": f"共 {len(set_cards)} 套装、{len(quality_cards)} 种品质｜获取：鱼王宝箱或碎片定向合成",
+        }, self.panel_dir, width=760) if self.render_on else None
+        if png:
+            yield event.image_result(str(png))
+        else:
+            async for result in self._smart(event, relic_mod.atlas_text(doc), "遗珍图鉴"):
+                yield result
 
     @filter.command(CMD_RELIC_FRAG, "遗珍碎片")
     async def handle_relic_frag(self, event: AstrMessageEvent):
@@ -25517,12 +25558,40 @@ class ZhutianPlugin(Star):
             return
         query = (arg or "").replace("*", " ").strip()
         if query in ("全部", "总览", "all"):
-            text = fish_mod.atlas_all(doc)
+            cards = []
+            for plane_name in fish_mod.planes():
+                atlas = fish_mod.atlas_of(doc, plane_name)
+                if not atlas:
+                    continue
+                king = next((row["name"] for row in atlas["entries"] if row["king"]), "鱼王")
+                cards.append(self._catalog_card_row(
+                    plane_name,
+                    f"收录：{atlas['collected']}/{atlas['total']}｜鱼王：{king}｜"
+                    f"{'可领取鱼谱奖励' if atlas['collected'] == atlas['total'] else '集齐本位面渔获与鱼王可领奖'}",
+                    "已集齐" if atlas["collected"] == atlas["total"] else f"{atlas['collected']}/{atlas['total']}"))
+            async for result in self._catalog_grid(
+                    event, "众生鱼图鉴 · 诸天总览", f"{CMD_FISH_ATLAS} 全部", cards, 1,
+                    page_size=12, total=len(cards),
+                    footer="集齐一个位面（含鱼王）可 #领取鱼谱奖励。"):
+                yield result
+            return
         else:
             name = query if query in fish_mod.planes() else await self._fish_plane(doc)
-            text = fish_mod.atlas_text(doc, name)
-        async for r in self._smart(event, text, "众生鱼图鉴"):
-            yield r
+            atlas = fish_mod.atlas_of(doc, name)
+            if not atlas:
+                yield event.plain_result(f"【{name}】尚未收录众生鱼谱。")
+                return
+            cards = [self._catalog_card_row(
+                row["name"],
+                f"{'鱼王' if row['king'] else '渔获'}｜已发现 {row['count']} 次" if row["count"] else
+                f"{'鱼王' if row['king'] else '渔获'}｜尚未发现",
+                "鱼王" if row["king"] else ("已发现" if row["count"] else "未发现"))
+                for row in atlas["entries"]]
+            async for result in self._catalog_grid(
+                    event, f"众生鱼图鉴 · {name}", f"{CMD_FISH_ATLAS} {name}", cards, 1,
+                    page_size=8, total=len(cards),
+                    footer=f"本位面收录 {atlas['collected']}/{atlas['total']}｜集齐后可 #领取鱼谱奖励"):
+                yield result
 
     @filter.command(CMD_FISH_CLAIM, alias={"#领取鱼图鉴奖励"})
     async def handle_fish_claim(self, event: AstrMessageEvent):
@@ -33418,6 +33487,8 @@ class ZhutianPlugin(Star):
         "丹药楼", "装备楼", "功法楼", "道具楼", "仙宠楼", "锻造材料楼",
     })
     SHOP_STYLE_CATALOG_PAGE_SIZE = 45
+    CARD_CATALOG_PAGE_SIZE = 12
+    SYNTHESIS_CATALOG_PAGE_SIZE = 65
 
     CATALOG_NAVIGATION = (
         ("丹药楼", "#丹药楼"), ("装备楼", "#装备楼"), ("功法楼", "#功法楼"),
@@ -33435,6 +33506,142 @@ class ZhutianPlugin(Star):
             if row is not None:
                 rows.append(row)
         return self._kb(event, "图鉴快捷入口", *rows) if rows else None
+
+    async def _catalog_grid(self, event: AstrMessageEvent, title: str, command: str,
+                            rows: list[dict], page: int = 1, *, page_size: int | None = None,
+                            total: int | None = None, footer: str = "",
+                            compact: bool = False):
+        """Render a non-shop catalog as two-column encyclopedia cards."""
+        page_size = max(1, int(page_size or self.CARD_CATALOG_PAGE_SIZE))
+        total = len(rows) if total is None else max(0, int(total))
+        pages = max(1, (total + page_size - 1) // page_size)
+        current = min(max(1, int(page or 1)), pages)
+        start = (current - 1) * page_size
+        current_rows = rows[start:start + page_size]
+        page_command = f"{command} {current}"
+        parts = [f"第 {current}/{pages} 页 · 共 {total} 项"]
+        if current > 1:
+            parts.append(f"上一页：{command} {current - 1}")
+        if current < pages:
+            parts.append(f"下一页：{command} {current + 1}")
+        if footer:
+            parts.append(footer)
+        page_footer = "｜".join(parts)
+        if self.render_on:
+            png = await render.render_panel("catalog", {
+                "title": title,
+                "catalog_grid": True,
+                "catalog_compact": bool(compact),
+                "groups": [{
+                    "group": f"{title} · {current}/{pages}",
+                    "list": current_rows,
+                }],
+                "footer": page_footer,
+            }, self.panel_dir, width=840 if compact else 760)
+            if png:
+                yield event.image_result(str(png))
+                return
+        lines = [f"--- {title}（第 {current}/{pages} 页｜共 {total} 项）---"]
+        for row in current_rows:
+            lines.append(f"· {row.get('title') or '未命名'}")
+            if row.get("desc"):
+                lines.append(f"  {row['desc']}")
+        lines.append(page_footer)
+        yield event.plain_result("\n".join(lines))
+
+    @staticmethod
+    def _catalog_card_row(title: str, desc: str, badge: str = "") -> dict:
+        return {"title": str(title or "未命名"), "desc": str(desc or ""),
+                "badge": str(badge or "")}
+
+    def _extra_catalog_cards(self, doc: PlayerDoc, command: str) -> tuple[list[dict], str]:
+        """Build player-safe grid rows for the compact extras encyclopedia routes."""
+        path = extras.CATALOG_TABLES.get(command, "")
+        if command == "#位面天骄图鉴":
+            # Use the same authoritative canonical+maintained roster as the
+            # actual Tianjiao status/fight handlers, not the older 8-row help
+            # shortcut table.
+            rows = self._tianjiao_rows()
+        else:
+            source = self.content.table(path) if path else None
+            rows = [row for row in source or () if isinstance(row, Mapping)]
+        owned = extras._collected(command, doc)
+        cards: list[dict] = []
+        redeemed = set(str(value).upper() for value in
+                       (at_mod.state_of(doc).get("redeemed") or ())) \
+            if command == "#兑换码图鉴" else set()
+        for row in rows:
+            name = str(row.get("name") or row.get("名称") or row.get("level") or "未命名")
+            desc = str(row.get("desc") or row.get("描述") or "").strip()
+            badge = ""
+            if command == "#合成图鉴":
+                materials = [m for m in (row.get("materials") or ()) if isinstance(m, Mapping)]
+                material_text = "、".join(
+                    f"{m.get('name') or '材料'}×{max(1, int(m.get('amount', 1) or 1))}"
+                    for m in materials)
+                amount = max(1, int(row.get("amount", 1) or 1))
+                kind = str(row.get("class") or "产物")
+                badge = kind
+                parts = [f"产出：{kind}×{amount}"]
+                if material_text:
+                    parts.append("材料：" + material_text)
+                for key, label in (("costs", "额外消耗"), ("传承要求", "传承要求")):
+                    value = row.get(key)
+                    if value:
+                        if isinstance(value, (list, tuple)):
+                            value = "、".join(str(v) for v in value)
+                        elif isinstance(value, Mapping):
+                            value = "、".join(f"{k}×{v}" for k, v in value.items())
+                        parts.append(f"{label}：{value}")
+                desc = "｜".join(parts)
+            elif command == "#命格图鉴":
+                category = str(row.get("category") or "命格")
+                rarity = str(row.get("rarityName") or "")
+                badge = " · ".join(part for part in (rarity, category) if part)
+                effects = row.get("effects") if isinstance(row.get("effects"), Mapping) else {}
+                effect_text = "、".join(f"{key} +{value:.0%}" if isinstance(value, (int, float)) and 0 < value < 1
+                                         else f"{key} +{value}" for key, value in effects.items())
+                desc = "｜".join(part for part in (desc, f"效果：{effect_text}" if effect_text else "") if part)
+            elif command == "#位面天骄图鉴":
+                badge = self._tj_realm_name(row)
+                reward = tj_mod.bounty_of(row)
+                desc = "｜".join(part for part in (
+                    desc,
+                    f"攻防血：{_format_game_number(int(row.get('atk', 0) or 0))} / "
+                    f"{_format_game_number(int(row.get('defense', 0) or 0))} / "
+                    f"{_format_game_number(int(row.get('hp', 0) or 0))}",
+                    f"击杀赏金：{_format_game_number(reward)} 灵石") if part)
+            elif command == "#兑换码图鉴":
+                code = str(row.get("code") or row.get("name") or "")
+                name, rewards, stones, reward_desc = at_mod._rewards_of(row)
+                display = at_mod._redeem_display_name(row, code, str(row.get("desc") or ""))
+                masked_code = at_mod._masked_redeem_code(code)
+                badge = "码已隐藏"
+                reward_text = "、".join(f"{item}×{quantity}" for item, quantity in rewards.items())
+                if stones:
+                    reward_text += ("、" if reward_text else "") + f"灵石×{_format_game_number(stones)}"
+                gate = row.get("gate")
+                gate_text = ""
+                if isinstance(gate, Mapping):
+                    gate_text = f"门槛：秘境等阶≥{int(gate.get('mijing', 16) or 16)} 或仙古等阶≥{int(gate.get('xiangu', 14) or 14)}"
+                name = display or name
+                desc = "｜".join(part for part in (str(row.get("desc") or ""),
+                                                    f"奖励：{reward_text or reward_desc or '礼包奖励'}",
+                                                    gate_text,
+                                                    f"兑换码：{masked_code}") if part)
+            elif command == "#成就图鉴":
+                badge = str(row.get("type") or "成就")
+            is_owned = name in owned
+            if command == "#成就图鉴":
+                is_owned = is_owned or str(row.get("id") or "") in owned
+            elif command == "#兑换码图鉴":
+                is_owned = is_owned or code.upper() in redeemed or name.upper() in redeemed
+                if is_owned:
+                    badge = "✅已兑换"
+            if is_owned and command != "#兑换码图鉴":
+                badge = "✅已获得" + (f" · {badge}" if badge else "")
+            cards.append(self._catalog_card_row(name, desc, badge))
+        return cards, path
 
     async def _catalog_view(self, event: AstrMessageEvent, table: str, title: str, cmd: str, page: int):
         items = self.content.table(table)
@@ -33484,18 +33691,61 @@ class ZhutianPlugin(Star):
             if navigation is not None:
                 yield navigation
             return
-        cur, pages, curp = catalog.catalog_page(items, page or 1)
-        lines = [f"--- {title}（共 {len(items)} 条｜第 {curp}/{pages} 页）---"]
-        for e in cur:
-            eff = e["effect"] or (e["desc"][:24] if e["desc"] else "")
-            lines.append(
-                f"· {e['name']}" + (f"（{e['type']}）" if e["type"] else "")
-                + f" 售{e['price']}" + (f"｜{eff}" if eff else "")
-            )
-        if curp < pages:
-            lines.append(f"翻页：{cmd} {curp + 1}")
-        async for _r in self._smart(event, "\n".join(lines)):
-            yield _r
+        raw_rows = [row for row in items if isinstance(row, Mapping)]
+        command = f"#{title}"
+        if command in extras.CATALOG_TABLES:
+            cards, _path = self._extra_catalog_cards(doc, command)
+        else:
+            cards = []
+            for row in raw_rows:
+                name = str(row.get("name") or row.get("名称") or row.get("level") or "未命名")
+                badge = str(row.get("type") or row.get("class") or "")
+                desc = str(row.get("desc") or row.get("描述") or row.get("效果") or "")
+                if title == "灵根图鉴":
+                    rarity = row.get("稀有度", row.get("rarityName", ""))
+                    badge = " · ".join(str(value) for value in (rarity, row.get("type")) if value)
+                    effects = []
+                    for key, label in (("攻击", "攻"), ("防御", "防"), ("生命", "生命"),
+                                       ("法球倍率", "法球"), ("eff", "修炼"),
+                                       ("生命本源", "本源")):
+                        value = row.get(key)
+                        if isinstance(value, (int, float)) and value:
+                            effects.append(f"{label}+{value:.0%}" if 0 < value < 1 else f"{label}+{value}")
+                    if effects:
+                        desc = "｜".join(part for part in (desc, "效果：" + "、".join(effects)) if part)
+                elif title == "宝石图鉴":
+                    badge = str(row.get("type") or "宝石")
+                    effects = []
+                    for key in ("攻击加成", "防御加成", "生命加成", "暴击加成",
+                                "攻击", "防御", "生命", "暴击加成"):
+                        value = row.get(key)
+                        if isinstance(value, (int, float)) and value:
+                            label = key.replace("加成", "")
+                            effects.append(f"{label}+{value:.0%}" if 0 < value < 1 else f"{label}+{value}")
+                    if effects:
+                        desc = "、".join(effects)
+                    price = int(row.get("出售价", 0) or 0)
+                    if price > 0:
+                        desc += ("｜" if desc else "") + f"售价：{_format_game_number(price)} 灵石"
+                elif title == "合成图鉴":
+                    materials = [m for m in (row.get("materials") or ()) if isinstance(m, Mapping)]
+                    material_text = "、".join(
+                        f"{m.get('name') or '材料'}×{max(1, int(m.get('amount', 1) or 1))}"
+                        for m in materials)
+                    amount = max(1, int(row.get("amount", 1) or 1))
+                    badge = str(row.get("class") or "产物")
+                    desc = "｜".join(part for part in (
+                        f"产出：{badge}×{amount}",
+                        "材料：" + material_text if material_text else "",
+                    ) if part)
+                cards.append(self._catalog_card_row(name, desc, badge))
+        footer = "合成材料和产出已按配方表展示。" if title == "合成图鉴" else ""
+        async for result in self._catalog_grid(
+                event, title, cmd, cards, page,
+                page_size=(self.SYNTHESIS_CATALOG_PAGE_SIZE if title == "合成图鉴"
+                           else self.CARD_CATALOG_PAGE_SIZE),
+                total=len(raw_rows), footer=footer, compact=title == "合成图鉴"):
+            yield result
     def _catalog_router(self, catalog_name: str):
         return self.CATALOG_TABLES.get((catalog_name or "").strip())
 
@@ -38102,14 +38352,31 @@ class ZhutianPlugin(Star):
         yield event.plain_result(rs_mod.panel(doc))
 
     @filter.command(CMD_RS_MON, "轮回怪物图鉴")
-    async def handle_rs_mon(self, event: AstrMessageEvent):
+    async def handle_rs_mon(self, event: AstrMessageEvent, page: int = 1):
         if not self._allowed(event):
             return
         doc, err = await self._require_player(event)
         if err:
             yield event.plain_result(err)
             return
-        yield event.plain_result(rs_mod.monster_text(doc))
+        state = rs_mod.state_of(doc)
+        seen = {entry.get("id"): entry for entry in (state.get("encounters") or [])
+                if isinstance(entry, Mapping)}
+        status_map = {"defeated": "已击败", "repelled": "已击退",
+                      "escaped": "曾逃脱", "active": "正在遭遇"}
+        cards = []
+        for monster in rs_mod.MONSTERS:
+            record = seen.get(monster.get("id"))
+            status = "未遭遇" if not record else status_map.get(record.get("status"), "已遭遇")
+            desc = "｜".join(part for part in (
+                f"弱点：{monster.get('weakness') or '未明'}",
+                str(monster.get("description") or "")) if part)
+            cards.append(self._catalog_card_row(
+                str(monster.get("name") or "未知怪物"), desc, f"{monster.get('rank') or '未知'} · {status}"))
+        async for result in self._catalog_grid(
+                event, "轮回怪物图鉴", CMD_RS_MON, cards, page,
+                page_size=12, total=len(cards), footer="记录本次轮回中遇见的怪物与弱点。"):
+            yield result
 
     @filter.command(CMD_RS_FILE, "查看无尽轮回档案或 #轮回档案 NPC姓名")
     async def handle_rs_file(self, event: AstrMessageEvent, arg: str = ""):
@@ -39960,7 +40227,35 @@ class ZhutianPlugin(Star):
 
     @filter.command(CMD_REDEEM_LIST, "兑换码图鉴（码打码显示）")
     async def handle_redeem_list(self, event: AstrMessageEvent):
-        yield event.plain_result(at_mod.redeem_list(self.content.table("item/兑换码", [])))
+        if not self._allowed(event):
+            return
+        rows = [row for row in (self.content.table("item/兑换码", []) or ())
+                if isinstance(row, Mapping)]
+        cards = []
+        for row in rows:
+            code = str(row.get("code") or row.get("name") or "")
+            name, rewards, stones, reward_desc = at_mod._rewards_of(row)
+            display = at_mod._redeem_display_name(row, code, str(row.get("desc") or ""))
+            reward_text = "、".join(f"{item}×{quantity}" for item, quantity in rewards.items())
+            if stones:
+                reward_text += ("、" if reward_text else "") + f"灵石×{_format_game_number(stones)}"
+            gate = row.get("gate")
+            gate_text = ""
+            if isinstance(gate, Mapping):
+                gate_text = (f"使用门槛：秘境等阶≥{int(gate.get('mijing', 16) or 16)} "
+                             f"或仙古等阶≥{int(gate.get('xiangu', 14) or 14)}")
+            desc = "｜".join(part for part in (
+                str(row.get("desc") or "").strip(),
+                f"奖励：{reward_text or reward_desc or '兑换奖励礼包'}",
+                gate_text,
+                f"兑换码：{at_mod._masked_redeem_code(code)}",
+            ) if part)
+            cards.append(self._catalog_card_row(display or name or "兑换礼包", desc, "兑换码隐藏"))
+        async for result in self._catalog_grid(
+                event, "兑换码图鉴", CMD_REDEEM_LIST, cards, 1,
+                page_size=6, total=len(cards),
+                footer="兑换时发送 #兑换码兑换 完整兑换码；图鉴不会显示完整码。"):
+            yield result
 
     @filter.command(CMD_REDEEM, "兑换码兑换 完整码（每人每码一次）")
     async def handle_redeem(self, event: AstrMessageEvent, arg: str = ""):

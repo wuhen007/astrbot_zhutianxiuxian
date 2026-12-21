@@ -163,6 +163,24 @@
 .IT.long-content .it .s {
   display: block; overflow: visible; -webkit-line-clamp: unset; overflow-wrap: anywhere;
 }
+.IT.long-content[data-layout="recipe-grid"] { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.IT.long-content[data-layout="recipe-grid"] .it { min-height: 52px; padding: 5px 7px 6px; }
+.IT.long-content[data-layout="recipe-grid"] .it .n {
+  padding-right: 43px; font-size: 10.5px; line-height: 1.25;
+  white-space: normal; overflow: visible; overflow-wrap: anywhere;
+}
+.IT.long-content[data-layout="recipe-grid"] .it .q {
+  top: 5px; right: 5px; font-size: 8px; line-height: 1.2;
+  max-width: 40px; text-align: right; white-space: normal;
+}
+.IT.long-content[data-layout="recipe-grid"] .it .s {
+  margin-top: 3px; font-size: 9px; line-height: 1.28;
+  color: #9daabc; overflow-wrap: anywhere;
+}
+.IT.long-content[data-layout="recipe-grid"] .it .n.full { padding-right: 0; }
+@media (max-width: 560px) {
+  .IT.long-content[data-layout="recipe-grid"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* 玩家帮助使用自然高度的内容卡片，不用固定方格或空占位。 */
 .HELP-GUIDE-HEADER {
@@ -664,6 +682,18 @@
     linear-gradient(160deg, #0b0f0f, #131b1b);
   background-position: right center, right center, center;
 }
+
+/* 图鉴卡片页不走商店横幅，顶部只保留标题，避免装饰性大数字抢内容。 */
+.CATALOG-GRID-HEAD {
+  margin: 0 0 10px; color: var(--gold-4); font-size: 17px;
+  line-height: 1.35; font-weight: 800; letter-spacing: .7px;
+}
+#panel.BG-catalog:has(.CATALOG-GRID-HEAD) {
+  background-image:
+    radial-gradient(110% 65% at 85% 0%, rgba(111,211,199,.10), transparent 58%),
+    linear-gradient(160deg, #0c1012, #131a1d);
+}
+#panel.BG-catalog:has(.CATALOG-GRID-HEAD) .T { display: none; }
 
 /* 位面地图 · 星野与经纬（平铺） */
 #panel.BG-plane {

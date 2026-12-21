@@ -47,12 +47,16 @@
       </div>
     {% endif %}
   {% else %}
-    {{ ui.banner(title or "玩法帮助", groups|length ~ " 个玩法", "内容", groups|length) }}
+    {% if not catalog_grid %}
+      {{ ui.banner(title or "玩法帮助", groups|length ~ " 个玩法", "内容", groups|length) }}
+    {% else %}
+      <div class="CATALOG-GRID-HEAD">{{ title or "玩法图鉴" }}</div>
+    {% endif %}
     {% for group in groups %}
       {{ ui.group_head(group.group, group.list|length ~ " 项") }}
-      <div class="IT long-content">
+      <div class="IT long-content"{% if catalog_compact %} data-layout="recipe-grid"{% endif %}>
         {% for item in group.list %}
-          {{ ui.cell(item.title, item.desc) }}
+          {{ ui.cell(item.title, item.desc, badge=item.badge or "") }}
         {% endfor %}
       </div>
     {% endfor %}
