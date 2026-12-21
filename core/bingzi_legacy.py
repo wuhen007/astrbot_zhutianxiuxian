@@ -8,11 +8,9 @@
 - 结算排名：完成 > 参悟分 > 完成时间 > 加入时间；魁首习得【兵字秘】功法；
   其余按进度得 兵字秘残卷 ×3/×2/×1（完成/找到真山/仅追查）。
 
-移植口径（差异已标注）：
-- 原版挂在 RealmEvents 事件档 cron；本移植懒推进：任何入口先 maybe_tick()
-  （到期结算 + 过期 3 天后自动开启新一届，duration 24h）。
-- 世界状态存 calamity_state["bingzi_legacy"]（单例，与 realm_event 同库）。
-- 观兵悟性取玩家 ext["insight"]（功法感悟值），钳 0-20。
+移植口径：事件身份、坐标、期限、播报和历史由共享 realm_event 承载；传承专属进度
+放在该事件的 ``bingzi`` payload 中。旧 ``bingzi_legacy.events`` 仅作活动迁移和旧档回退。
+新一届由原版时代事件池开启，不在本模块独立重开。
 """
 
 from __future__ import annotations
@@ -34,16 +32,176 @@ MAX_INSIGHT = 20
 
 
 def world_of(world: Mapping) -> dict[str, Any]:
-    st = world.get(EXT_KEY) if isinstance(world, Mapping) else None
-    if not isinstance(st, Mapping):
-        st = {}
-    return {
-        "events": list(st.get("events") or []),   # 历届（含已结算）
-    }
+    """Return the compatibility view over shared RealmEvents plus legacy history.
+
+    Shared events are authoritative whenever present. Each returned payload is a
+    small mutable view tagged with its parent event id; save_world writes it back
+    into both shared active/history snapshots. Older independent rows are kept as
+    fallback/history so a deployment upgrade does not erase an unfinished trial.
+    """
+    shared = world.get("realm_event") if isinstance(world, Mapping) else None
+    legacy = world.get(EXT_KEY) if isinstance(world, Mapping) else None
+    legacy_rows = [dict(row) for row in (legacy.get("events") or ())
+                   if isinstance(row, Mapping)] if isinstance(legacy, Mapping) else []
+    events: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if isinstance(shared, Mapping):
+        # History is visited first for display order, but an active row must
+        # override its older history snapshot as the current state source.
+        rows_by_id: dict[str, Mapping] = {}
+        order: list[str] = []
+        active_ids = set()
+        for row in shared.get("history") or ():
+            if not isinstance(row, Mapping) or str(row.get("type") or "") != "bingziLegacy":
+                continue
+            event_id = str(row.get("id") or "")
+            if not event_id:
+                continue
+            if event_id not in rows_by_id:
+                order.append(event_id)
+            rows_by_id[event_id] = row
+        for row in shared.get("active") or ():
+            if not isinstance(row, Mapping) or str(row.get("type") or "") != "bingziLegacy":
+                continue
+            event_id = str(row.get("id") or "")
+            if not event_id:
+                continue
+            if event_id not in rows_by_id:
+                order.append(event_id)
+            rows_by_id[event_id] = row
+            active_ids.add(event_id)
+        for event_id in order:
+            if event_id in seen:
+                continue
+            row = rows_by_id[event_id]
+            payload = row.get("bingzi") if isinstance(row.get("bingzi"), Mapping) else None
+            if payload is None:
+                continue
+            view = dict(payload)
+            view["_realm_event_id"] = event_id
+            view["_realm_event_plane"] = str(row.get("plane") or "")
+            view["_realm_event_location"] = str(row.get("location") or "")
+            view["_realm_event_x"] = int(row.get("x", 0) or 0)
+            view["_realm_event_y"] = int(row.get("y", 0) or 0)
+            view["_realm_event_world_year"] = int(row.get("world_year", 0) or 0)
+            view.setdefault("opened_at", float(row.get("started_at") or 0))
+            view.setdefault("expires_at", float(row.get("expires_at") or 0))
+            view.setdefault("participants", {})
+            view.setdefault("rewarded", list(row.get("claimed_uids") or ()))
+            view.setdefault("status", "active" if event_id in active_ids else "settled")
+            events.append(view)
+            seen.add(event_id)
+    for row in legacy_rows:
+        migrated_to_shared = bool(row.get("migrated_event_id"))
+        if not migrated_to_shared:
+            events.append(row)
+    events.sort(key=lambda row: (float(row.get("opened_at") or 0),
+                                 str(row.get("_realm_event_id") or "")))
+    return {"events": events}
 
 
 def save_world(world: dict, st: Mapping) -> None:
-    world[EXT_KEY] = {"events": list(st.get("events") or [])}
+    events = list(st.get("events") or [])
+    shared = world.get("realm_event")
+    if isinstance(shared, dict):
+        by_id: dict[str, list[dict]] = {}
+        for key in ("history", "active"):
+            for row in shared.get(key) or ():
+                if isinstance(row, dict) and row.get("id"):
+                    by_id.setdefault(str(row["id"]), []).append(row)
+        legacy_rows = []
+        for view in events:
+            if not isinstance(view, Mapping):
+                continue
+            event_id = str(view.get("_realm_event_id") or "")
+            rows = by_id.get(event_id) if event_id else None
+            if not rows:
+                legacy_rows.append(dict(view))
+                continue
+            payload = {key: value for key, value in view.items()
+                       if not str(key).startswith("_realm_event_")}
+            participants = payload.get("participants")
+            participant_ids = None
+            claimed_uids = list(dict.fromkeys(
+                str(uid) for uid in (payload.get("rewarded") or ())))
+            if isinstance(participants, Mapping):
+                participant_ids = list(dict.fromkeys(str(uid) for uid in participants))
+            for row in rows:
+                row["bingzi"] = dict(payload)
+                if participant_ids is not None:
+                    row["participants"] = list(participant_ids)
+                row["claimed_uids"] = list(claimed_uids)
+        # Preserve historical old rows, but don't let a migrated active event be
+        # recreated as an independent three-day-cycle activity.
+        old = world.get(EXT_KEY)
+        old_rows = [dict(row) for row in (old.get("events") or ())
+                    if isinstance(row, Mapping)] if isinstance(old, Mapping) else []
+        retained_old = [row for row in old_rows
+                        if row.get("status") != "active"
+                        and not row.get("migrated_event_id")]
+        if legacy_rows or retained_old:
+            world[EXT_KEY] = {"events": retained_old + legacy_rows,
+                              "shared_event_mode": True}
+        else:
+            world.pop(EXT_KEY, None)
+        return
+    world[EXT_KEY] = {"events": [dict(row) for row in events
+                                   if isinstance(row, Mapping)]}
+
+
+def migrate_legacy_active(world: dict, shared_event: dict) -> bool:
+    """One-time copy of an old active event into a resolved shared event row.
+
+    Caller supplies the original Qinling location/coordinate through shared_event
+    and must hold the calamity lock. Existing participant progress and expiry are
+    retained; the old active row is removed only after the shared row is installed.
+    """
+    old = world.get(EXT_KEY)
+    rows = old.get("events") if isinstance(old, Mapping) else None
+    source = next((row for row in reversed(rows or ())
+                   if isinstance(row, dict) and row.get("status") == "active"), None)
+    if source is None or str(shared_event.get("type") or "") != "bingziLegacy":
+        return False
+    realm = world.setdefault("realm_event", {})
+    if not isinstance(realm, dict):
+        return False
+    event_id = f"legacy-bingzi:{int(float(source.get('opened_at') or 0) * 1000)}"
+    already_active = any(str(row.get("id") or "") == event_id
+                         for row in (realm.get("active") or ())
+                         if isinstance(row, Mapping))
+    already_historical = any(str(row.get("id") or "") == event_id
+                             for row in (realm.get("history") or ())
+                             if isinstance(row, Mapping))
+    if already_active or already_historical:
+        # A stale independent copy must not remain active after the shared copy
+        # was already migrated or settled. Do not resurrect a historical event.
+        legacy_state = world.get(EXT_KEY)
+        if isinstance(legacy_state, dict):
+            legacy_state["events"] = [row for row in rows if row is not source]
+        return True
+    payload = dict(source)
+    payload.pop("migrated_event_id", None)
+    shared_event.update({
+        "id": event_id,
+        "type": "bingziLegacy",
+        "started_at": float(source.get("opened_at") or 0),
+        "expires_at": float(source.get("expires_at") or 0),
+        "source": "legacy_migrated",
+        "interaction": "bingzi",
+        "bingzi": payload,
+        "participants": list((source.get("participants") or {}).keys()),
+        "claimed_uids": list(source.get("rewarded") or ()),
+    })
+    realm.setdefault("active", []).append(shared_event)
+    realm.setdefault("history", []).append(dict(shared_event))
+    stats = realm.setdefault("stats", {})
+    if not isinstance(stats, dict):
+        stats = realm["stats"] = {}
+    stats["bingziLegacy"] = int(stats.get("bingziLegacy", 0) or 0) + 1
+    legacy_state = world.get(EXT_KEY)
+    if isinstance(legacy_state, dict):
+        legacy_state["events"] = [row for row in rows if row is not source]
+    return True
 
 
 def _active(st: Mapping) -> dict | None:
@@ -60,7 +218,7 @@ def _latest(st: Mapping) -> dict | None:
 
 def maybe_tick(world: Mapping, now: float,
                winner_eligible_uids: set[str] | None = None) -> tuple[bool, str]:
-    """惰性推进：到期结算；结算超过 3 天则开启新一届。返回 (是否有变化, 提示)。"""
+    """惰性推进旧活动到期结算；新一届由共享位面事件池生成。"""
     st = world_of(world)
     events = st["events"]
     act = _active(st)
@@ -69,12 +227,7 @@ def maybe_tick(world: Mapping, now: float,
         save_world(world, st)
         return True, "【秦门兵图·显化已终】本届兵字秘传承已结算，#兵字秘榜 查看排名。"
     if not act:
-        latest = _latest(st)
-        if latest and now < float(latest.get("expires_at") or 0) + RESPAWN_AFTER:
-            return False, ""
-        spawn(events, now)
-        save_world(world, st)
-        return True, "【秦门兵图】月华再临，秦门兵字秘传承开启（24 小时）：#秦门兵图 查看详情。"
+        return False, ""
     return False, ""
 
 

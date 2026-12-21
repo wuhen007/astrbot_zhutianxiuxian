@@ -40,6 +40,14 @@ PERSONAL_CD_SECONDS = 90 * 60
 REVIVE_SECONDS = 18 * 3600
 ESCAPE_SECONDS = 6 * 3600
 TRACE_SECONDS = 24 * 3600
+REALM_EVENT_TRACE_CHANCE = 0.15
+REALM_EVENT_TRACE_SOURCE = "位面事件"
+_REALM_EVENT_TRACE_PLANES = (
+    "凡间", "复活地球", "试炼宇宙", "剑与魔法", "仙界", "下界八域",
+    "遮天位面", "九天十地", "界海", "异域", "太初星墟", "彼岸世界",
+    "小阴间", "大阴间", "阳间", "厄土高原", "上苍之上", "超维宇宙",
+    "百维真界", "原初宇宙海", "千维宙古界", "万维梵宇界", "神维丝线海",
+)
 MIN_REALM = 32                      # 原版：练气 32（法身境）方可讨伐
 TAINT_CHANCE = 0.2                  # 败北污损概率
 PROTECTOR_HEAL = 0.15               # 护道人出场：天骄回复 15% 气血
@@ -311,6 +319,72 @@ def make_trace(name: str, rng: random.Random, now: float) -> dict:
         "y": rng.randint(-40, 40),
         "expires": now + TRACE_SECONDS,
         "source": "天机寻踪",
+    }
+
+
+def roll_realm_event_trace(
+        tianjiao_rows: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
+        event: Mapping[str, Any], *, now: float,
+        rng: Any = random, chance: float = REALM_EVENT_TRACE_CHANCE,
+        plane_data: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Roll the original 15% public tianjiao trace attached to a realm event.
+
+    The returned value mirrors ``model/tianjiaoGrowth.js::createTianjiaoTrace``:
+    it names the NPC, points at a reachable realm location, records the source and
+    life/version, and expires after 24 hours. This is a pure helper; callers own
+    adding the trace to event payload/state and persistence.
+    """
+    try:
+        probability = min(1.0, max(0.0, float(chance)))
+    except (TypeError, ValueError, OverflowError):
+        probability = REALM_EVENT_TRACE_CHANCE
+    if not tianjiao_rows or rng.random() >= probability:
+        return None
+
+    candidates = [row for row in tianjiao_rows if isinstance(row, Mapping)
+                  and str(row.get("name") or row.get("名号") or "").strip()]
+    if not candidates:
+        return None
+    npc = candidates[min(len(candidates) - 1,
+                         int(rng.random() * len(candidates)))]
+
+    from . import plane as plane_mod
+
+    requested_plane = str(event.get("plane") or event.get("sourcePlane") or "")
+    plane_name = requested_plane if requested_plane in _REALM_EVENT_TRACE_PLANES else ""
+    location_name = str(event.get("location") or "") if plane_name else ""
+    try:
+        x = int(event.get("x", (event.get("coordinate") or {}).get("x")))
+        y = int(event.get("y", (event.get("coordinate") or {}).get("y")))
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        x = y = None
+
+    if not plane_name or x is None or y is None or not location_name:
+        if not isinstance(plane_data, Mapping):
+            return None
+        allowed = [name for name in _REALM_EVENT_TRACE_PLANES
+                   if name in plane_data
+                   and plane_mod.sites_of(plane_data, name)]
+        if not allowed:
+            return None
+        plane_name = allowed[min(len(allowed) - 1,
+                                 int(rng.random() * len(allowed)))]
+        sites = plane_mod.sites_of(plane_data, plane_name)
+        site = sites[min(len(sites) - 1, int(rng.random() * len(sites)))]
+        coordinate = plane_mod.random_coord(site, rng)
+        location_name = str(site.get("name") or "无名之地")
+        x, y = int(coordinate["x"]), int(coordinate["y"])
+
+    return {
+        "name": str(npc.get("name") or npc.get("名号")),
+        "plane": plane_name,
+        "location": location_name,
+        "coordinate": {"x": int(x), "y": int(y)},
+        "source": REALM_EVENT_TRACE_SOURCE,
+        "reincarnation": int(npc.get("reincarnation", npc.get("轮回世数", 0)) or 0),
+        "traceVersion": int(npc.get("traceVersion", npc.get("踪迹代数", 0)) or 0),
+        "foundAt": float(now),
+        "expiresAt": float(now) + TRACE_SECONDS,
     }
 
 

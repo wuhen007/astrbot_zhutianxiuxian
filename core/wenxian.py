@@ -217,6 +217,75 @@ def buy_clue(w: dict, stones: int) -> tuple[bool, str, dict]:
                   f"（消耗灵石 {_format_game_number(CLUE_COST)}；#探索问仙线索 循迹 {CLUE_STEPS} 处）"), w
 
 
+def grant_clue(w: dict, source: str, destination: Mapping[str, Any],
+               now: float | None = None, *, inner_world_open: bool = False
+               ) -> tuple[bool, str, dict]:
+    """Grant an original-compatible clue snapshot from a world event.
+
+    Older Python saves store ``clue`` as a boolean.  Keep those values valid and
+    make the richer destination snapshot truthy so existing gates/claims retain
+    their behavior while the player can follow the clue to its final location.
+    """
+    if w.get("active") or w.get("unlocked"):
+        return False, "问仙令已激活，无需再求取线索。", w
+    if w.get("clue"):
+        return False, "你已有问仙线索（#探索问仙线索）。", w
+    if not isinstance(destination, Mapping):
+        return False, "线索指向尚未显现，暂时无法拓印。", w
+
+    plane_name = str(destination.get("plane") or "").strip()
+    location = str(destination.get("location") or "").strip()
+    coordinate = destination.get("coordinate")
+    if not isinstance(coordinate, Mapping):
+        coordinate = destination.get("coordinates")
+    if not isinstance(coordinate, Mapping):
+        if "x" in destination and "y" in destination:
+            coordinate = {"x": destination.get("x"), "y": destination.get("y")}
+        else:
+            coordinate = {}
+    try:
+        x, y = int(coordinate["x"]), int(coordinate["y"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False, "线索中的坐标残缺，暂时无法拓印。", w
+    if not plane_name or not location:
+        return False, "线索指向的位面或地点不明，暂时无法拓印。", w
+
+    w["clue"] = {
+        "source": str(source or "未知来源"),
+        "acquiredAt": time.time() if now is None else float(now),
+        "plane": plane_name,
+        "location": location,
+        "coordinate": {"x": x, "y": y},
+    }
+    trial = w.get("trial") if isinstance(w.get("trial"), dict) else {}
+    trial["innerWorldOpened"] = bool(trial.get("innerWorldOpened") or inner_world_open)
+    trial.setdefault("dailyTasks", 0)
+    trial.setdefault("lastDailyTaskDate", "")
+    trial.setdefault("tianjiaoDefeated", False)
+    trial.setdefault("clueExplored", False)
+    w["trial"] = trial
+    return True, (f"问仙古碑道痕入识，你取得来自「{source or '未知来源'}」的问仙线索："
+                  f"{plane_name} › {location}（{x}，{y}）。\n"
+                  f"完成 #探索问仙线索 的 {CLUE_STEPS} 处循迹后，可继续问仙试炼。"), w
+
+
+def clue_destination_text(clue: Any) -> str:
+    """Render a richer clue destination; old boolean clue saves remain valid."""
+    if not isinstance(clue, Mapping):
+        return ""
+    plane_name = str(clue.get("plane") or "").strip()
+    location = str(clue.get("location") or "").strip()
+    coordinate = clue.get("coordinate") if isinstance(clue.get("coordinate"), Mapping) else {}
+    if not (plane_name or location or coordinate):
+        return ""
+    text = f"{plane_name} › {location}".strip(" ›")
+    try:
+        text += f"（{int(coordinate['x'])}，{int(coordinate['y'])}）"
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    return text
+
+
 def explore_clue(w: dict) -> tuple[bool, str, dict]:
     if w.get("active"):
         return False, "问仙令已激活，无需再探索。", w
@@ -230,9 +299,15 @@ def explore_clue(w: dict) -> tuple[bool, str, dict]:
         suffix = ""
         if trial_result and trial_result["ready"]:
             suffix = "全部问仙试炼已完成，可发送 #激活问仙令。"
-        return True, (f"循迹第 {step + 1}/{CLUE_STEPS} 处：你抵达「{places[step]}」，"
-                      + ("线索指向更深处的迷雾……" if step + 1 < CLUE_STEPS
-                         else "残图拼合完整。" + suffix)), w
+        if step + 1 < CLUE_STEPS:
+            ending = "线索指向更深处的迷雾……"
+        else:
+            ending = "残图拼合完整。"
+            destination = clue_destination_text(w.get("clue"))
+            if destination:
+                ending += f"最终线索指向：{destination}。"
+            ending += suffix
+        return True, f"循迹第 {step + 1}/{CLUE_STEPS} 处：你抵达「{places[step]}」，{ending}", w
     return False, "线索已探索完毕（#激活问仙令）。", w
 
 
@@ -351,6 +426,9 @@ def panel(w: dict, now: float) -> str:
         state = "已获线索（#探索问仙线索）" if w.get("clue") else "未获线索（#重金求取问仙线索）"
         lines = ["--- 问仙令 · 未激活 ---", f"状态：{state}"]
         if w.get("clue"):
+            destination = clue_destination_text(w.get("clue"))
+            if destination:
+                lines.append(f"线索地点：{destination}")
             t = w["trial"]
             lines += ["【问仙试炼】",
                       f"· 每日任务：{t['dailyTasks']}/{TRIAL_DAILY_TASK_TARGET}",

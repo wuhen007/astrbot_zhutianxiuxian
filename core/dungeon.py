@@ -1486,12 +1486,28 @@ def collect_original_dungeon_rewards(doc: Any, place: str, settlement_id: str,
             unavailable_planes=tuple(daily.get("dead_planes") or ()),
             treasure_names=tuple(daily.get("treasure_names") or ()),
             tianjiao_list=tuple(daily.get("tianjiao_rows") or ()),
-            merchant_gongfa=tuple(daily.get("merchant_gongfa") or ()))
+            merchant_gongfa=tuple(daily.get("merchant_gongfa") or ()),
+            prodigy_candidates=tuple(daily.get("prodigy_candidates") or ()),
+            tianmo_eligible=bool(daily.get("tianmo_eligible")),
+            tianmo_eligible_count=int(daily.get("tianmo_eligible_count", 0) or 0),
+            discoverer_name=str(daily.get("discoverer_name") or ""),
+            player_candidates=tuple(daily.get("player_candidates") or ()),
+            source="dungeon",
+            discovered_by={"uid": str(getattr(doc, "uid", "")),
+                           "name": str(getattr(doc, "name", "")),
+                           "dungeon": place})
         if changed:
-            events["active"][-1]["source"] = "dungeon"
-            events["active"][-1]["discovered_by"] = {
-                "uid": str(getattr(doc, "uid", "")),
-                "name": str(getattr(doc, "name", "")), "dungeon": place}
+            active_event = (events.get("active") or [{}])[-1]
+            pending = events.setdefault("pending_broadcasts", [])
+            pending.append({
+                "id": str(active_event.get("id") or ""),
+                "text": event_text,
+                "created_at": float(now),
+                "expires_at": float(active_event.get("expires_at") or now),
+                "attempts": 0,
+                "next_attempt_at": float(now),
+            })
+            events["pending_broadcasts"] = pending[-32:]
             event_mod.commit(event_state, events, event_mod.pass_state(event_state)[0])
 
     # The source applies hostile retaliation after regular drops and discoveries.
