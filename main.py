@@ -2300,10 +2300,19 @@ class ZhutianPlugin(Star):
                 platform_id, group_id = result.get("platform_id"), result.get("group_id")
                 if platform_id and group_id:
                     self._remember_qq_group_scene(str(platform_id), str(group_id))
-                    await self.context.send_message(
+                    sent = await self.context.send_message(
                         f"{platform_id}:GroupMessage:{group_id}",
                         MessageChain(chain=[Plain(str(result.get("message") or "四极护道结算完成。"))]),
                     )
+                    if sent is False:
+                        logger.warning(
+                            f"[zhutian] 四极护道结算通知发送失败 {platform_id}/{group_id}: "
+                            "AstrBot 未找到匹配的平台会话路由。")
+                        retry = True
+                    else:
+                        logger.info(
+                            f"[zhutian] 四极护道结算通知已交由平台适配器处理 "
+                            f"{platform_id}/{group_id}。")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2408,10 +2417,19 @@ class ZhutianPlugin(Star):
                     message = MessageChain(chain=chain).use_markdown(True)
                 else:
                     message = MessageChain(chain=chain)
-                await self.context.send_message(
+                sent = await self.context.send_message(
                     f"{platform_id}:GroupMessage:{gid}", message,
                 )
+                if sent is False:
+                    logger.warning(
+                        f"[zhutian] 群推送发送失败 {platform_id}/{gid} ({category}): "
+                        "AstrBot 未找到匹配的平台会话路由。")
+                    failed = True
+                    continue
                 delivered = True
+                logger.info(
+                    f"[zhutian] 群推送已交由平台适配器处理 "
+                    f"{platform_id}/{gid} ({category})。")
             except Exception as e:  # 单群失败不影响其它群（QQ 主动消息有额度限制）
                 logger.warning(f"[zhutian] 群推送发送失败 {platform_id}/{gid} ({category}): {e}")
                 failed = True
@@ -2428,10 +2446,18 @@ class ZhutianPlugin(Star):
         from astrbot.api.message_components import Plain
         try:
             self._remember_qq_group_scene(platform_id, group_id)
-            await self.context.send_message(
+            sent = await self.context.send_message(
                 f"{platform_id}:GroupMessage:{group_id}",
                 MessageChain(chain=[Plain(text)]),
             )
+            if sent is False:
+                logger.warning(
+                    f"[zhutian] 群推送发送失败 {platform_id}/{group_id} ({category}): "
+                    "AstrBot 未找到匹配的平台会话路由。")
+            else:
+                logger.info(
+                    f"[zhutian] 群推送已交由平台适配器处理 "
+                    f"{platform_id}/{group_id} ({category})。")
         except Exception as exc:
             logger.warning(f"[zhutian] 群推送发送失败 {platform_id}/{group_id} ({category}): {exc}")
 
@@ -2445,7 +2471,13 @@ class ZhutianPlugin(Star):
                 f'{platform_id}:FriendMessage:{user_id}',
                 MessageChain(chain=[Plain(text)]),
             )
-            return result is not False
+            if result is False:
+                logger.warning(
+                    f'[zhutian] 私聊延迟结算发送失败 {platform_id}/{user_id}: '
+                    'AstrBot 未找到匹配的平台会话路由。')
+                return False
+            logger.info(f'[zhutian] 私聊消息已交由平台适配器处理 {platform_id}/{user_id}。')
+            return True
         except Exception as exc:
             logger.warning(f'[zhutian] 私聊延迟结算发送失败 {platform_id}/{user_id}: {exc}')
             return False
@@ -2475,7 +2507,15 @@ class ZhutianPlugin(Star):
                     f"{platform_id}:GroupMessage:{group_id}",
                     MessageChain(chain=chain),
                 )
-                return result is not False
+                if result is False:
+                    logger.warning(
+                        f"[zhutian] 群聊结算@玩家发送失败 {platform_id}/{group_id} "
+                        f"({len(ids)} 人): AstrBot 未找到匹配的平台会话路由。")
+                    return False
+                logger.info(
+                    f"[zhutian] 群聊结算@玩家消息已交由平台适配器处理 "
+                    f"{platform_id}/{group_id} ({len(ids)} 人)。")
+                return True
             except Exception as exc:
                 logger.warning(
                     f"[zhutian] 群聊结算@玩家发送失败 "
@@ -2507,7 +2547,15 @@ class ZhutianPlugin(Star):
                     f"{platform_id}:GroupMessage:{group_id}",
                     MessageChain(chain=[At(qq=user_id), Plain("\n" + text)]),
                 )
-                return result is not False
+                if result is False:
+                    logger.warning(
+                        f"[zhutian] 打坐疗伤群通知发送失败 {platform_id}/{group_id}: "
+                        "AstrBot 未找到匹配的平台会话路由。")
+                    return False
+                logger.info(
+                    f"[zhutian] 打坐疗伤群通知已交由平台适配器处理 "
+                    f"{platform_id}/{group_id}。")
+                return True
             except Exception as exc:
                 logger.warning(f"[zhutian] 打坐疗伤群通知发送失败 {platform_id}/{group_id}: {exc}")
                 return False
@@ -3742,8 +3790,16 @@ class ZhutianPlugin(Star):
         from astrbot.api.event import MessageChain
         from astrbot.api.message_components import Plain
         self._remember_qq_group_scene(platform_id, group_id)
-        await self.context.send_message(
+        sent = await self.context.send_message(
             f"{platform_id}:GroupMessage:{group_id}", MessageChain(chain=[Plain(text)]))
+        if sent is False:
+            logger.warning(
+                f"[zhutian] 黑暗动乱公告发送失败 {platform_id}/{group_id}: "
+                "AstrBot 未找到匹配的平台会话路由。")
+            return False
+        logger.info(
+            f"[zhutian] 黑暗动乱公告已交由平台适配器处理 "
+            f"{platform_id}/{group_id}。")
         return True
 
     async def _start_scheduled_dark_revolt(self, day_key_value: str,
