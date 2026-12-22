@@ -616,6 +616,28 @@ def make_event(kind: str, spot: tuple[str, str, dict], now: float,
                     props=stock_data.get("props") or (), rng=rng)
             except (TypeError, ValueError):
                 event["stock"] = []
+        elif merchant_name == "矮胖道人":
+            # The original route has no dedicated interaction for this merchant,
+            # but older clients and saved event snapshots still read its preview
+            # stock. Keep the compatibility payload without exposing a new buy
+            # command or changing the original participation semantics.
+            pool = [row for row in merchant_gongfa
+                    if isinstance(row, Mapping) and row.get("name")
+                    and str(row.get("class") or "") == "功法"
+                    and int(row.get("稀有度", 0) or 0) >= 5
+                    and int(row.get("出售价", 0) or 0) > 0]
+            picked = []
+            candidates = list(pool)
+            for _ in range(min(3, len(candidates))):
+                picked.append(candidates.pop(rng.randrange(len(candidates))))
+            event["stock"] = [
+                {"id": index, "name": str(row.get("name")),
+                 "price": max(100_000, int(row.get("稀有度", 0) or 0) * 100_000),
+                 "desc": str(row.get("desc") or
+                             f"修炼加成 {row.get('修炼加成', 0)}"),
+                 "quantity": 1, "soldTo": ""}
+                for index, row in enumerate(picked, 1)
+            ]
     elif kind == "prodigyRise":
         event.update(_prodigy_payload(prodigy_candidates, rng) or {
             "player": None, "level": 0, "levelName": "未知",
@@ -699,7 +721,7 @@ def spawn_text(e: Mapping) -> str:
     site_name = str(e.get("location") or "无名之地")
     coord_x, coord_y = e.get("x", "?"), e.get("y", "?")
     location = f"{plane_name}·{site_name}（坐标 {coord_x},{coord_y}）"
-    travel = f"先穿梭至{plane_name}，再发送 #前往{coord_x},{coord_y}"
+    travel = f"先穿梭至{plane_name}，再发送 #前往 {coord_x},{coord_y}"
     if str(e.get("type")) == "merchantVisit":
         merchant = e.get("merchant") if isinstance(e.get("merchant"), Mapping) else {}
         name = str(merchant.get("name") or "云游商人")
@@ -707,7 +729,7 @@ def spawn_text(e: Mapping) -> str:
             "白须仙翁": "抵达后发送 #白须仙翁 查看仙炉藏品。",
             "黑衣神秘人": "抵达后发送 #黑衣神秘人 查看黑市货单。",
             "绝美仙子": "抵达后发送 #绝美仙子 求取红尘仙缘签。",
-            "矮胖道人": "「有缘者可得其青睐」",
+            "矮胖道人": "抵达后发送 #矮胖道人 查看功法货单。",
         }.get(name, "「有缘者可得其青睐」")
         return ("【神秘来客·云游商人】\n\n"
                 f"{location}传来消息：\n"

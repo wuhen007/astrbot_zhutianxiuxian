@@ -1959,7 +1959,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.1.18",
+    "0.1.19",
     "",
 )
 class ZhutianPlugin(Star):
@@ -9628,7 +9628,9 @@ class ZhutianPlugin(Star):
             return
         if m.group(1) == "沉迷":
             # 原版沉迷（SecretPlaceplus.js）：10N 轮、7 分钟一轮，资源 10N 计 + 秘境之匙 N（岁云免费）。
-            doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+            clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+            if callable(clear_settled):
+                doc = await clear_settled(doc.uid) or doc
             conflict = self._active_addiction_conflict(doc, current="forbidden")
             if conflict:
                 yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
@@ -9852,7 +9854,9 @@ class ZhutianPlugin(Star):
         latest = await self.db.get_player(doc.uid)
         if latest:
             doc = PlayerDoc(**latest)
-        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        if callable(clear_settled):
+            doc = await clear_settled(doc.uid) or doc
         rec_active = isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict)
         out = [msg] if msg else []
         raw = (m.group(2) or "").strip()
@@ -9939,7 +9943,9 @@ class ZhutianPlugin(Star):
         latest = await self.db.get_player(doc.uid)
         if latest:
             doc = PlayerDoc(**latest)
-        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        if callable(clear_settled):
+            doc = await clear_settled(doc.uid) or doc
         rec_active = isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict)
         out = [msg] if msg else []
         raw = (m.group(2) or "").strip()
@@ -15362,7 +15368,9 @@ class ZhutianPlugin(Star):
         if not count.strip().isdigit():
             yield event.plain_result("次数须为 1~12 的整数。")
             return
-        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        if callable(clear_settled):
+            doc = await clear_settled(doc.uid) or doc
         conflict = self._active_addiction_conflict(doc, current="shengxu")
         if conflict:
             yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
@@ -15644,7 +15652,9 @@ class ZhutianPlugin(Star):
             yield event.plain_result(
                 "上苍禁地仅：" + "、".join(str(r.get("name")) for r in rows))
             return
-        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        if callable(clear_settled):
+            doc = await clear_settled(doc.uid) or doc
         st = sc_mod.state_of(doc)
         conflict = self._active_addiction_conflict(doc, current="shangcang")
         if conflict:
@@ -21849,7 +21859,9 @@ class ZhutianPlugin(Star):
                 yield r
             return
 
-        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        if callable(clear_settled):
+            doc = await clear_settled(doc.uid) or doc
         conflict = self._active_addiction_conflict(doc)
         if conflict:
             yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算后再出发。")
@@ -22010,7 +22022,9 @@ class ZhutianPlugin(Star):
             # otherwise a later settlement save can resurrect an already-sent
             # notice (especially for forbidden-land actions).
             doc = PlayerDoc(**latest)
-        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        if callable(clear_settled):
+            doc = await clear_settled(doc.uid) or doc
         from .core import dungeon as dg_mod, shengxu as sx_mod, shangcang as sc_mod
         if isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict):
             now = time.time()
@@ -22115,8 +22129,9 @@ class ZhutianPlugin(Star):
                     doc.uid, player_lock_held=True)
                 yield event.plain_result(text)
                 return
-        cleared = await self._clear_settled_ordinary_addiction(
-            doc.uid, return_settlement_text=True)
+        clear_settled = getattr(self, "_clear_settled_ordinary_addiction", None)
+        cleared = (await clear_settled(doc.uid, return_settlement_text=True)
+                   if callable(clear_settled) else None)
         if isinstance(cleared, tuple):
             doc, superseded_text = cleared
             if superseded_text:
