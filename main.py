@@ -359,7 +359,7 @@ EXTRA_ALIASES = {
     "#练气境界", "#炼体境界",
     "#打散雷劫",
     "#灵市帮助", "#副本掉落", "#去", "#探索仙府",
-    "#禁地", "#仙境", "#下界八域", "#九天十地",
+    "#禁地", "#仙境", "#下界八域", "#九天十地", "#遮天位面",
     "#镇守仙境", "#献祭魂与血",
 }
 CMD_LINGSHI = "#灵市"
@@ -384,6 +384,7 @@ CMD_SHOP = "#商店"
 CMD_BUY = "#购买"
 CMD_SELL = "#出售"
 CMD_USE = "#使用"
+CMD_SCROLL_EXCHANGE = "#兑换残卷"
 CMD_EQUIP = "#装备"
 CMD_UNEQUIP = "#卸下装备"
 CMD_MY_EQUIP = "#我的装备"
@@ -1951,6 +1952,7 @@ ITEM_TABLES = (
     "特殊装备列表", "食材列表", "宝石", "盒子列表", "帝兵列表", "锻造杂类",
     "锻造武器", "锻造护具", "锻造宝物", "锻造材料", "炼丹师丹药", "常驻", "限定",
     "仙宠列表", "仙宠口粮列表", "精神宇宙掉落", "花粉", "异果", "本命材料", "至宝信物",
+    "八品",
 )
 
 @register(
@@ -2653,6 +2655,84 @@ class ZhutianPlugin(Star):
                 and sc_action.get("addict")):
             return "上苍之上沉迷"
         return ""
+
+    async def _clear_settled_ordinary_addiction(
+            self, uid: str, *, return_settlement_text: bool = False
+    ) -> PlayerDoc | tuple[PlayerDoc, str | None] | None:
+        """Remove an ordinary slot only when a terminal settlement proves it is stale.
+
+        Older saves can contain a completed plane/forbidden/etc. settlement beside
+        the ordinary slot it superseded.  Keep that compatibility path, but require
+        a terminal status, non-empty receipt/text, and ``ended_at >= ordinary start``
+        so a newer ordinary run is never removed by an older settlement.
+        """
+        latest = await self.db.get_player(str(uid))
+        if not latest:
+            return None
+        doc = PlayerDoc(**latest)
+
+        def matching_settlement(current: PlayerDoc):
+            record = current.ext.get("addiction")
+            settlement = current.ext.get("last_addiction_settlement")
+            if not isinstance(record, Mapping) or not isinstance(settlement, Mapping):
+                return None
+            settlement_kind = str(settlement.get("kind") or "").strip()
+            settlement_receipt = str(settlement.get("receipt") or "").strip()
+            settlement_text = str(settlement.get("text") or "").strip()
+            if (not settlement_kind or not settlement_receipt
+                    or str(settlement.get("status") or "") not in {"completed", "died"}
+                    or not settlement_text):
+                return None
+            try:
+                start = float(record.get("start", record.get("start_time", 0)) or 0)
+                ended_at = float(settlement.get("ended_at", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if start <= 0 or ended_at < start:
+                return None
+            ordinary_receipt = addict.settlement_id(current.uid, record)
+            if settlement_kind == "秘境" and settlement_receipt != ordinary_receipt:
+                return None
+            return settlement_receipt, start, ended_at, settlement_text
+
+        match = matching_settlement(doc)
+        if not match:
+            return (doc, None) if return_settlement_text else doc
+
+        async with self.db.transaction(immediate=True):
+            current_raw = await self.db.get_player(str(uid))
+            if not current_raw:
+                return None
+            current = PlayerDoc(**current_raw)
+            current_match = matching_settlement(current)
+            if not current_match:
+                return (current, None) if return_settlement_text else current
+            receipt, ordinary_start, ended_at, settlement_text = current_match
+            record = dict(current.ext.get("addiction") or {})
+            record.update({
+                "status": "superseded",
+                "end": ended_at,
+                "end_time": ended_at,
+            })
+            current = addict.push_history(current, record)
+            current.ext.pop("addiction", None)
+            owner = current.ext.get("addiction_state_owner")
+            if isinstance(owner, Mapping):
+                try:
+                    owner_start = float(owner.get("action_state_start", -1) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    owner_start = -1.0
+                if (str(owner.get("settlement_id") or "") == receipt
+                        or owner_start == ordinary_start):
+                    if current.state == "沉迷中" and float(current.state_start or 0) == owner_start:
+                        current.state = str(owner.get("state") or "空闲")
+                        current.state_start = float(owner.get("state_start", 0) or 0)
+                    current.ext.pop("addiction_state_owner", None)
+            elif (current.state == "沉迷中"
+                  and float(current.state_start or 0) == ordinary_start):
+                current.state, current.state_start = "空闲", 0.0
+            await self.db.save_player(current.model_dump())
+        return (current, settlement_text) if return_settlement_text else current
 
     async def _deliver_addiction_round_notifications(
             self, uid: str, *, player_lock_held: bool = False) -> bool:
@@ -5972,6 +6052,114 @@ class ZhutianPlugin(Star):
         async for r in self._trade(event, "", 1, "sell"):
             yield r
 
+    def _residual_scroll_choices(self) -> list[str]:
+        rows = self.content.table("item/八品") or []
+        return [str(row.get("name")) for row in rows
+                if isinstance(row, Mapping) and row.get("name")
+                and row.get("class") == "功法" and int(row.get("稀有度", 0) or 0) == 8]
+
+    async def _residual_scroll_exchange(self, uid: str, selection: str = "", *,
+                                        require_pending: bool = False) -> str | None:
+        """Exchange ten exact-name residual scrolls for one eighth-grade technique original."""
+        pending_key = "pending_residual_scroll_exchange"
+        if require_pending:
+            raw = await self.db.get_player(str(uid))
+            if not raw or not isinstance(
+                    (raw.get("ext") or {}).get(pending_key), Mapping):
+                return None
+        choices = self._residual_scroll_choices()
+        if not choices:
+            return "当前没有可兑换的八品功法。"
+        selection = str(selection or "").strip()
+
+        if selection in {"还是算了", "取消", "取消兑换"}:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(str(uid))
+                if not raw:
+                    return "尚未踏入仙途。"
+                doc = PlayerDoc(**raw)
+                if not isinstance(doc.ext.get(pending_key), Mapping):
+                    return None if require_pending else "当前没有待确认的残卷兑换。"
+                doc.ext.pop(pending_key, None)
+                await self.db.save_player(doc.model_dump())
+            return "已取消残卷兑换，残卷没有消耗。"
+
+        if not selection:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(str(uid))
+                if not raw:
+                    return "尚未踏入仙途。"
+                doc = PlayerDoc(**raw)
+                inventory = await self.db.get_inventory(str(uid))
+                held = int(inventory.get("残卷", 0) or 0)
+                if held < 10:
+                    return f"残卷不足：兑换一门八品功法需 10 个，当前有 {held} 个。"
+                if not isinstance(doc.ext.get(pending_key), Mapping):
+                    doc.ext[pending_key] = {"created_at": time.time(), "choices": choices}
+                    await self.db.save_player(doc.model_dump())
+            return (f"【残卷兑换】当前持有残卷×{held}，每次兑换消耗 10 个并获得一门八品功法原本。\n"
+                    f"可选：{'、'.join(choices)}\n"
+                    "回复「兑换*功法名」选择，或发送「还是算了」取消；"
+                    f"也可直接发送「{CMD_SCROLL_EXCHANGE} 功法名」。")
+
+        if selection.startswith("兑换*"):
+            selection = selection[len("兑换*"):].strip()
+        if selection not in choices:
+            return f"未找到这门八品功法。可选：{'、'.join(choices)}"
+        if not self._gongfa_data(selection):
+            return f"「{selection}」当前没有可参悟的功法数据，兑换未执行。"
+
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(str(uid))
+            if not raw:
+                return "尚未踏入仙途。"
+            doc = PlayerDoc(**raw)
+            pending = doc.ext.get(pending_key)
+            if require_pending and not isinstance(pending, Mapping):
+                return None
+            inventory = await self.db.get_inventory(str(uid))
+            held = int(inventory.get("残卷", 0) or 0)
+            if held < 10:
+                return f"残卷不足：兑换一门八品功法需 10 个，当前有 {held} 个。"
+            if not await self.db.remove_item(str(uid), "残卷", 10):
+                return "残卷数量已变化，兑换未完成，请重新查看纳戒。"
+            await self.db.add_items(str(uid), {selection: 1})
+            doc.ext.pop(pending_key, None)
+            await self.db.save_player(doc.model_dump())
+        return (f"兑换成功：消耗残卷×10，获得「{selection}」功法原本×1。\n"
+                f"发送「{CMD_GONGFA_LEARN} {selection}」参悟；参悟仍需满足功法条件并支付静室灵石。")
+
+    @filter.command(CMD_SCROLL_EXCHANGE, "消耗 10 个残卷，自选一门八品功法原本")
+    @_serialized_player_command
+    async def handle_residual_scroll_exchange(self, event: AstrMessageEvent, name: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        message = await self._residual_scroll_exchange(doc.uid, name)
+        if message:
+            yield event.plain_result(message)
+
+    @filter.regex(r"^(?:兑换\*.+|还是算了)$")
+    @_serialized_player_command
+    async def handle_residual_scroll_exchange_reply(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            return
+        current = await self.db.get_player(str(doc.uid))
+        if not current or not isinstance(
+                (current.get("ext") or {}).get("pending_residual_scroll_exchange"), Mapping):
+            return
+        text = self._msg_of(event).strip()
+        message = await self._residual_scroll_exchange(
+            doc.uid, text, require_pending=True)
+        if message:
+            yield event.plain_result(message)
+
     @filter.command(CMD_USE, "使用物品")
     @_serialized_player_command
     async def handle_use(self, event: AstrMessageEvent):
@@ -5983,6 +6171,19 @@ class ZhutianPlugin(Star):
                 raw, known_names=self.item_index.keys())
         except ValueError as exc:
             yield event.plain_result(f"{exc} 格式：{CMD_USE} 物品名 1（或 物品名*1）。")
+            return
+        if item_name == "残卷":
+            if qty != 1:
+                yield event.plain_result(
+                    f"每次兑换一门八品功法需残卷×10。发「{CMD_SCROLL_EXCHANGE}」后选择功法名。")
+                return
+            doc, err = await self._require_player(event)
+            if err:
+                yield event.plain_result(err)
+                return
+            message = await self._residual_scroll_exchange(doc.uid)
+            if message:
+                yield event.plain_result(message)
             return
         item = self.item_index.get(item_name)
         if item and str(item.get("type") or "") == "秘境结算":
@@ -9427,6 +9628,7 @@ class ZhutianPlugin(Star):
             return
         if m.group(1) == "沉迷":
             # 原版沉迷（SecretPlaceplus.js）：10N 轮、7 分钟一轮，资源 10N 计 + 秘境之匙 N（岁云免费）。
+            doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
             conflict = self._active_addiction_conflict(doc, current="forbidden")
             if conflict:
                 yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
@@ -9650,6 +9852,7 @@ class ZhutianPlugin(Star):
         latest = await self.db.get_player(doc.uid)
         if latest:
             doc = PlayerDoc(**latest)
+        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
         rec_active = isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict)
         out = [msg] if msg else []
         raw = (m.group(2) or "").strip()
@@ -9736,6 +9939,7 @@ class ZhutianPlugin(Star):
         latest = await self.db.get_player(doc.uid)
         if latest:
             doc = PlayerDoc(**latest)
+        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
         rec_active = isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict)
         out = [msg] if msg else []
         raw = (m.group(2) or "").strip()
@@ -15158,6 +15362,7 @@ class ZhutianPlugin(Star):
         if not count.strip().isdigit():
             yield event.plain_result("次数须为 1~12 的整数。")
             return
+        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
         conflict = self._active_addiction_conflict(doc, current="shengxu")
         if conflict:
             yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
@@ -15439,6 +15644,8 @@ class ZhutianPlugin(Star):
             yield event.plain_result(
                 "上苍禁地仅：" + "、".join(str(r.get("name")) for r in rows))
             return
+        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
+        st = sc_mod.state_of(doc)
         conflict = self._active_addiction_conflict(doc, current="shangcang")
         if conflict:
             yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算。")
@@ -21642,6 +21849,7 @@ class ZhutianPlugin(Star):
                 yield r
             return
 
+        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
         conflict = self._active_addiction_conflict(doc)
         if conflict:
             yield event.plain_result(f"已有「{conflict}」正在进行，请先发送 #沉迷收获结算后再出发。")
@@ -21802,6 +22010,7 @@ class ZhutianPlugin(Star):
             # otherwise a later settlement save can resurrect an already-sent
             # notice (especially for forbidden-land actions).
             doc = PlayerDoc(**latest)
+        doc = await self._clear_settled_ordinary_addiction(doc.uid) or doc
         from .core import dungeon as dg_mod, shengxu as sx_mod, shangcang as sc_mod
         if isinstance((doc.ext or {}).get(dg_mod.PLANE_ADDICT_KEY), dict):
             now = time.time()
@@ -21906,45 +22115,15 @@ class ZhutianPlugin(Star):
                     doc.uid, player_lock_held=True)
                 yield event.plain_result(text)
                 return
-        latest = await self.db.get_player(doc.uid)
-        if latest:
-            doc = PlayerDoc(**latest)
-        ordinary_rec = doc.ext.get("addiction")
-        latest_settlement = doc.ext.get("last_addiction_settlement")
-        if isinstance(ordinary_rec, Mapping) and isinstance(latest_settlement, Mapping):
-            try:
-                ordinary_start = float(
-                    ordinary_rec.get("start", ordinary_rec.get("start_time", 0)) or 0)
-                settlement_end = float(latest_settlement.get("ended_at", 0) or 0)
-            except (TypeError, ValueError, OverflowError):
-                ordinary_start, settlement_end = 0.0, 0.0
-            if (settlement_end > 0 and settlement_end >= ordinary_start
-                    and latest_settlement.get("text")):
-                # Migrate legacy overlapping records lazily: a newer completed
-                # action is authoritative, so never settle/display the old
-                # Qingmingshan record after that result has already been saved.
-                staged = doc.model_copy(deep=True)
-                archived = dict(ordinary_rec)
-                archived.update({"status": "superseded", "end": settlement_end,
-                                 "end_time": settlement_end})
-                staged = addict.push_history(staged, archived)
-                staged.ext.pop("addiction", None)
-                owner = staged.ext.get("addiction_state_owner")
-                if isinstance(owner, Mapping):
-                    try:
-                        owner_start = float(owner.get("action_state_start", -1) or 0)
-                    except (TypeError, ValueError, OverflowError):
-                        owner_start = -1.0
-                    if (staged.state == "沉迷中" and owner_start == ordinary_start):
-                        staged.state = str(owner.get("state") or "空闲")
-                        staged.state_start = float(owner.get("state_start", 0) or 0)
-                    staged.ext.pop("addiction_state_owner", None)
-                elif (staged.state == "沉迷中"
-                      and float(staged.state_start or 0) == ordinary_start):
-                    staged.state, staged.state_start = "空闲", 0.0
-                await self.db.save_player(staged.model_dump())
-                yield event.plain_result(str(latest_settlement["text"]))
+        cleared = await self._clear_settled_ordinary_addiction(
+            doc.uid, return_settlement_text=True)
+        if isinstance(cleared, tuple):
+            doc, superseded_text = cleared
+            if superseded_text:
+                yield event.plain_result(superseded_text)
                 return
+        elif cleared is not None:
+            doc = cleared
 
         settled_now, settlement_text = await self._settle_ordinary_addiction(
             doc.uid, time.time(), notify=False, player_lock_held=True)
@@ -31793,13 +31972,24 @@ class ZhutianPlugin(Star):
         dynamic = getattr(self, "_dynamic_gongfa", {}).get(wanted)
         if isinstance(dynamic, dict):
             return dynamic
-        for table_name in ("item/功法列表", "Timelimit/限定功法"):
+        for table_name in ("item/功法列表", "Timelimit/限定功法", "item/八品"):
             rows = self.content.table(table_name) or []
             for row in rows if isinstance(rows, list) else []:
                 if isinstance(row, dict) and row.get("name") == wanted and row.get("class") == "功法":
                     return row
         row = self.item_index.get(wanted)
         return row if isinstance(row, dict) and row.get("class") == "功法" else None
+
+    @staticmethod
+    def _gongfa_bonus_percent(value: Any) -> str:
+        """Render the stored cultivation multiplier as a human percentage."""
+        try:
+            percent = float(value or 0) * 100
+        except (TypeError, ValueError, OverflowError):
+            percent = 0.0
+        if percent.is_integer():
+            return str(int(percent))
+        return f"{percent:.2f}".rstrip("0").rstrip(".")
 
     def _gongfa_cultivation_bonus(self, doc: PlayerDoc) -> float:
         from .core import gongfa_teaching as gt_mod
@@ -34355,7 +34545,7 @@ class ZhutianPlugin(Star):
             await self.db.save_player(d.model_dump())
             if not await self.db.remove_item(doc.uid, name, 1):
                 raise RuntimeError("INSUFFICIENT")
-        bonus = int(g.get("修炼加成") or 0)
+        bonus = self._gongfa_bonus_percent(g.get("修炼加成"))
         yield event.plain_result(
             f"参悟「{name}」成功！闭关修炼效率 +{bonus}%（耗 {cost} 灵石，功法原本化为感悟）。\n"
             f"已学功法 {len(learned)} 门。"
@@ -34378,10 +34568,13 @@ class ZhutianPlugin(Star):
         total = 0
         for n in learned:
             g = self._gongfa_data(n) or {}
-            b = int(g.get("修炼加成") or 0)
+            try:
+                b = float(g.get("修炼加成") or 0)
+            except (TypeError, ValueError, OverflowError):
+                b = 0.0
             total += b
-            lines.append(f"· {n}（闭关效率 +{b}%）")
-        lines.append(f"合计：闭关效率 +{total}%")
+            lines.append(f"· {n}（闭关效率 +{self._gongfa_bonus_percent(b)}%）")
+        lines.append(f"合计：闭关效率 +{self._gongfa_bonus_percent(total)}%")
         async for _r in self._smart(event, "\n".join(lines)):
             yield _r
     async def _sect_power(self, name: str) -> tuple[int, list[str]]:
