@@ -222,6 +222,7 @@ def _default_event(world_year: int = 0) -> dict[str, Any]:
         "history": [],
         "pending_broadcasts": [],
         "last_world_year": int(world_year) - EVENT_COOLDOWN_YEARS,
+        "last_processed_world_year": int(world_year) - EVENT_COOLDOWN_YEARS,
         "stats": {},
         "spawned_year": int(world_year),
     }
@@ -274,6 +275,7 @@ def event_state(cal: dict, world_year: int) -> tuple[dict, bool]:
     s.setdefault("pending_broadcasts", [])
     s.setdefault("stats", {})
     s.setdefault("last_world_year", int(world_year) - EVENT_COOLDOWN_YEARS)
+    s.setdefault("last_processed_world_year", int(s.get("last_world_year", world_year) or 0))
     s.setdefault("spawned_year", int(world_year))
     for collection_name in ("active", "history"):
         collection = s.get(collection_name)

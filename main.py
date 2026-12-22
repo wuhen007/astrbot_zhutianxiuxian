@@ -1976,6 +1976,8 @@ class ZhutianPlugin(Star):
         self._tianjiao_battle_lock = asyncio.Lock()
         # 自动巡界与玩家操作共用全服状态锁，避免重复开启、重复结算。
         self._rift_lock = asyncio.Lock()
+        # 世界年 tick 与管理员时代修改共用单一所有者锁；普通读取不推进历法。
+        self._era_tick_lock = asyncio.Lock()
         self._xiangu_notice_lock = asyncio.Lock()
         self._boss_spawn_last_try = 0.0
         plugin_data_dir = StarTools.get_data_dir(PLUGIN_NAME)
@@ -2898,9 +2900,9 @@ class ZhutianPlugin(Star):
         except Exception as exc:
             logger.debug(f"[zhutian] QQ 群会话路由缓存恢复失败 {platform_id}/{group_id}: {exc}")
 
-    async def _era_broadcast(self, text: str) -> None:
+    async def _era_broadcast(self, text: str) -> bool:
         """时代变化仅推送到群管理员明确订阅的群。"""
-        await self._push_to_subscribers("era", text)
+        return await self._push_to_subscribers("era", text)
 
     async def _qq_group_can_push(self, platform_id: str, group_id: str) -> bool | None:
         """读取 QQ 官方群主动推送开关；其他平台或接口无权限时返回 None。"""
@@ -2936,64 +2938,191 @@ class ZhutianPlugin(Star):
         return result
 
     async def _era_push_loop(self) -> None:
-        """后台监听世界历法：每 60s 懒推进一次，跨时代/跨纪元或满千年即推送（W34）。
+        """后台唯一推进世界历法并处理 tick 副作用；时代广播失败时保留待发队列。
 
-        对齐原版 EraChangeTask：每 tick（默认 2h/1000 年）发进度播报，跨时代发
-        broadcastNewEra 变迁推送；玩家指令触发的懒推进也在此兜底感知。
+        原版 EraChangeTask：每 tick（默认 2h/1000 年）发进度播报，跨时代发变迁推送。
+        查询和玩法命令只能读取历法，不能先推进并消费本循环的 tick。
         """
         try:
             while True:
                 await asyncio.sleep(60)
                 try:
-                    now = time.time()
-                    quiet = self._night_quiet(now)
-                    span, step = self._era_tick_args()
-                    raw = await self.db.get_era()
-                    st, info = era_mod.tick(raw, now,
-                                            tick_seconds=span, years_per_tick=step)
-                    try:
-                        raw_version = int((raw or {}).get("schedule_version", 0) or 0)
-                    except (TypeError, ValueError, OverflowError):
-                        raw_version = 0
-                    if (not raw or info["ticks"] or raw_version < era_mod.SCHEDULE_VERSION
-                            or (raw or {}).get("last_tick_slot") != st.get("last_tick_slot")):
-                        await self.db.save_era(st)
-                    if info["ticks"]:
-                        step = max(1, int(self._era_tick_args()[1]))
-                        first_year = max(0, int(info["new"].get("years_total", 0) or 0)
-                                         - int(info["years"]))
-                        for tick_index in range(int(info["ticks"])):
-                            tick_year = first_year + (tick_index + 1) * step
-                            await self._realm_event_era_tick(
-                                tick_year, now, notify=True)
-                            await self._xg_world(
-                                world_year=tick_year, notify=False)
-                    # 位面大事件属于已订阅的活动通知，即使处于夜间静默也要及时播报。
-                    await self._flush_pending_realm_event_broadcasts()
-                    await self._bz_tick_and_notify(now)
-                    # 普通时代进度和仙古阶段消息仍遵守夜间静默。
-                    if quiet:
-                        continue
-                    await self._flush_xiangu_lifecycle_notice()
-                    key = era_mod.era_key(st)
-                    changed_text = era_mod.push_text(info)
-                    crossed = (key != getattr(self, "_last_era_push_key", "") and self._last_era_push_key)
-                    if changed_text and (crossed or self._last_era_push_key == ""):
-                        await self._era_broadcast(changed_text)
-                    if key != getattr(self, "_last_era_push_key", ""):
-                        self._last_era_push_key = key
-                    # 每满一个 tick 年数（默认 1000 年）发一次进度播报（原版每千年通知）
-                    if (self._val("ERA_PROGRESS_PUSH", 1) and info["ticks"]
-                            and st["years_total"] - self._last_era_push_total >= step):
-                        self._last_era_push_total = st["years_total"]
-                        await self._era_broadcast(
-                            era_mod.progress_text(info["new"], info["years"]))
-                    if self._last_era_push_total < 0:
-                        self._last_era_push_total = st["years_total"]
-                    dark_notes = await self._dark_world_tick()
-                    if dark_notes:
-                        await self._push_to_subscribers("game", "\n".join(dark_notes))
-                    await self._forbidden_event_tick(rev_mod.world_year_of(st))
+                    async with self._era_tick_lock:
+                        now = time.time()
+                        quiet = self._night_quiet(now)
+                        span, step = self._era_tick_args()
+                        raw = await self.db.get_era()
+                        st, info = era_mod.tick(
+                            raw, now, tick_seconds=span, years_per_tick=step)
+                        try:
+                            raw_version = int((raw or {}).get("schedule_version", 0) or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            raw_version = 0
+
+                        # Stage era notices before dependent side effects. If the
+                        # process stops while generating an event or opening
+                        # Xiangu, the notification remains durable and the next
+                        # loop can retry the world-year reconciliation.
+                        if info["ticks"]:
+                            push_state = st.get("push_state")
+                            if not isinstance(push_state, dict):
+                                base = era_mod.ensure(raw, now)
+                                push_state = {
+                                    "era_key": era_mod.era_key(base),
+                                    "pushed_years": int(base.get("years_total", 0) or 0),
+                                    "pending": [],
+                                }
+                                st["push_state"] = push_state
+                            pending = push_state.get("pending")
+                            if not isinstance(pending, list):
+                                pending = []
+                                push_state["pending"] = pending
+                            key = era_mod.era_key(st)
+                            changed_text = era_mod.push_text(info)
+                            if changed_text and key != str(push_state.get("era_key") or ""):
+                                notice_id = f"era:{int(st.get('last_tick_slot', 0) or 0)}:{key}"
+                                if not any(str(row.get("id") or "") == notice_id
+                                           for row in pending if isinstance(row, Mapping)):
+                                    pending.append({"id": notice_id, "kind": "era",
+                                                    "key": key,
+                                                    "years": int(st.get("years_total", 0) or 0),
+                                                    "text": changed_text})
+                            pushed_years = int(push_state.get("pushed_years", 0) or 0)
+                            queued_years = max(
+                                [pushed_years] + [int(row.get("years", 0) or 0)
+                                                  for row in pending
+                                                  if isinstance(row, Mapping)
+                                                  and row.get("kind") == "progress"])
+                            if (self._val("ERA_PROGRESS_PUSH", 1)
+                                    and int(st.get("years_total", 0) or 0) - queued_years >= step):
+                                notice_id = f"progress:{int(st.get('last_tick_slot', 0) or 0)}"
+                                if not any(str(row.get("id") or "") == notice_id
+                                           for row in pending if isinstance(row, Mapping)):
+                                    pending.append({"id": notice_id, "kind": "progress",
+                                                    "years": int(st.get("years_total", 0) or 0),
+                                                    "text": era_mod.progress_text(
+                                                        info["new"], info["years"])})
+                            push_state["pending"] = pending[-48:]
+                            await self.db.save_era(st)
+
+                        if info["ticks"]:
+                            step = max(1, int(self._era_tick_args()[1]))
+                            first_year = max(
+                                0, int(info["new"].get("years_total", 0) or 0)
+                                - int(info["years"]))
+                            # Apply dependent world-year effects before committing the
+                            # era watermark. If one fails, the same slot is retried next
+                            # minute; Xiangu already guards each world year with its own
+                            # last_tick_year, and realm-event randomness is year-seeded.
+                            for tick_index in range(int(info["ticks"])):
+                                tick_year = first_year + (tick_index + 1) * step
+                                await self._era_apply_world_year(tick_year, now)
+                        elif int(st.get("years_total", 0) or 0) > 0:
+                            # Reconcile a world year already advanced by an older
+                            # multi-writer build. Subsystems keep their own processed
+                            # watermarks, so this is one catch-up attempt, not a replay
+                            # of every skipped historical tick.
+                            current_year = int(st.get("years_total", 0) or 0)
+                            cal = await self.db.get_calamity()
+                            event = cal.get(rev_mod.EVENT_KEY) if isinstance(cal, Mapping) else None
+                            if not isinstance(event, Mapping):
+                                needs_event_reconcile = True
+                            else:
+                                try:
+                                    processed_year = int(event.get(
+                                        "last_processed_world_year",
+                                        event.get("last_world_year", -1)) or 0)
+                                except (TypeError, ValueError, OverflowError):
+                                    processed_year = -1
+                                needs_event_reconcile = current_year > processed_year
+                            if needs_event_reconcile:
+                                await self._realm_event_era_tick(
+                                    current_year, now, notify=True)
+                            await self._xg_world(world_year=current_year, notify=False)
+
+                        if (not raw or info["ticks"]
+                                or raw_version < era_mod.SCHEDULE_VERSION
+                                or (raw or {}).get("last_tick_slot") != st.get("last_tick_slot")):
+                            await self.db.save_era(st)
+
+                        # Realm-event broadcasts already queued by a world-year tick
+                        # are independent of the quiet window and can be retried here.
+                        await self._flush_pending_realm_event_broadcasts()
+                        await self._bz_tick_and_notify(now)
+                        if not quiet:
+                            await self._flush_xiangu_lifecycle_notice()
+
+                        # Pending era notices live in the era row with the tick so a
+                        # failed route does not consume the only notification attempt.
+                        push_state = st.get("push_state")
+                        if not isinstance(push_state, dict):
+                            base = era_mod.ensure(raw, now)
+                            push_state = {
+                                "era_key": era_mod.era_key(base),
+                                "pushed_years": int(base.get("years_total", 0) or 0),
+                                "pending": [],
+                            }
+                            st["push_state"] = push_state
+                        pending = push_state.get("pending")
+                        if not isinstance(pending, list):
+                            pending = []
+                            push_state["pending"] = pending
+                        if info["ticks"]:
+                            key = era_mod.era_key(st)
+                            changed_text = era_mod.push_text(info)
+                            if changed_text and key != str(push_state.get("era_key") or ""):
+                                notice_id = f"era:{int(st.get('last_tick_slot', 0) or 0)}:{key}"
+                                if not any(str(row.get("id") or "") == notice_id
+                                           for row in pending if isinstance(row, Mapping)):
+                                    pending.append({"id": notice_id, "kind": "era",
+                                                    "key": key,
+                                                    "years": int(st.get("years_total", 0) or 0),
+                                                    "text": changed_text})
+                            pushed_years = int(push_state.get("pushed_years", 0) or 0)
+                            queued_years = max(
+                                [pushed_years] + [int(row.get("years", 0) or 0)
+                                                  for row in pending
+                                                  if isinstance(row, Mapping)
+                                                  and row.get("kind") == "progress"])
+                            if (self._val("ERA_PROGRESS_PUSH", 1)
+                                    and int(st.get("years_total", 0) or 0) - queued_years >= step):
+                                notice_id = f"progress:{int(st.get('last_tick_slot', 0) or 0)}"
+                                if not any(str(row.get("id") or "") == notice_id
+                                           for row in pending if isinstance(row, Mapping)):
+                                    pending.append({"id": notice_id, "kind": "progress",
+                                                    "years": int(st.get("years_total", 0) or 0),
+                                                    "text": era_mod.progress_text(
+                                                        info["new"], info["years"])})
+                        # Bound recovery after a long offline period; the newest
+                        # progress/change notices remain available for delivery.
+                        push_state["pending"] = pending[-48:]
+                        if push_state["pending"]:
+                            await self.db.save_era(st)
+                        if not quiet:
+                            for notice in list(push_state["pending"]):
+                                delivered = await self._era_broadcast(str(notice.get("text") or ""))
+                                if not delivered:
+                                    break
+                                latest = era_mod.ensure(await self.db.get_era())
+                                latest_push = latest.get("push_state")
+                                if not isinstance(latest_push, dict):
+                                    break
+                                latest_pending = list(latest_push.get("pending") or [])
+                                latest_push["pending"] = [
+                                    row for row in latest_pending
+                                    if str(row.get("id") or "") != str(notice.get("id") or "")
+                                ]
+                                if notice.get("kind") == "era":
+                                    latest_push["era_key"] = str(notice.get("key") or "")
+                                if notice.get("kind") == "progress":
+                                    latest_push["pushed_years"] = max(
+                                        int(latest_push.get("pushed_years", 0) or 0),
+                                        int(notice.get("years", 0) or 0))
+                                await self.db.save_era(latest)
+                        dark_notes = await self._dark_world_tick()
+                        if dark_notes:
+                            await self._push_to_subscribers("game", "\n".join(dark_notes))
+                        await self._forbidden_event_tick(rev_mod.world_year_of(st))
                 except Exception as exc:
                     logger.warning(f"[zhutian] 时代推送轮询异常：{exc}")
         except asyncio.CancelledError:
@@ -3009,6 +3138,10 @@ class ZhutianPlugin(Star):
         async with self.db.calamity_lock:
             cal = await self.db.get_calamity()
             events, fresh = rev_mod.event_state(cal, world_year)
+            processed_year = int(events.get("last_processed_world_year", 0) or 0)
+            if int(world_year) <= processed_year:
+                return ""
+            events["last_processed_world_year"] = int(world_year)
             era_index = int(era_mod.state_of(world_year).get("index") or 0)
             rng = random.Random(f"realm-event-era:{int(world_year)}")
             text, changed = rev_mod.maybe_spawn(
@@ -3035,13 +3168,24 @@ class ZhutianPlugin(Star):
                     "next_attempt_at": float(now),
                 })
                 events["pending_broadcasts"] = pending[-32:]
-            if fresh or changed:
+            if fresh or changed or int(world_year) != processed_year:
                 cal[rev_mod.EVENT_KEY] = events
                 async with self.db.transaction():
                     await self.db.save_calamity(cal)
         if changed and text and notify:
             await self._flush_pending_realm_event_broadcasts()
         return text if changed else ""
+
+    async def _era_apply_world_year(self, world_year: int, now: float) -> str:
+        """Apply the world-year-driven event and Xiangu transitions once.
+
+        Caller must hold ``_era_tick_lock``. Each subsystem persists its own
+        processed-year watermark, making retries after an era save safe.
+        """
+        event_text = await self._realm_event_era_tick(
+            int(world_year), float(now), notify=True)
+        await self._xg_world(world_year=int(world_year), notify=False)
+        return event_text
 
     async def _realm_event_candidate_context(self, world_year: int,
                                              now: float | None = None
@@ -23914,20 +24058,25 @@ class ZhutianPlugin(Star):
             state = calamity.ensure(await self.db.get_calamity())
             res = calamity.advance_era(state, avg, rng, now)
             await self.db.save_calamity(state)
-        # 世界历法同步走一千年（可能跨时代）：灾厄与天地同频
-        wst, winfo = era_mod.advance_years(await self._era_state(), 1_000)
-        await self.db.save_era(wst)
-        if winfo["changed"]:
-            await self._era_broadcast(era_mod.push_text(winfo))
+        # 世界历法同步走一千年（可能跨时代）；共用年度玩法副作用处理。
+        async with self._era_tick_lock:
+            raw = await self.db.get_era()
+            wst, winfo = era_mod.advance_years(era_mod.ensure(raw, now), 1_000)
+            tick_year = int(wst.get("years_total", 0) or 0)
+            await self.db.save_era(wst)
+            realm_event_text = await self._era_apply_world_year(tick_year, now)
+            if winfo["changed"]:
+                await self._era_broadcast(era_mod.push_text(winfo))
         yield event.plain_result(
-            f"【纪元轮转】第 {res['index']} 纪元（第 {res['years']} 年）降临。\n"
-            f"绝灵压制加深至 {int(res['suppression'] * 100)}%，新增灾厄 {res['spawned']} 尊。\n"
-            f"{res['loss']['note']}\n"
-            f"世界时代：{winfo['new']['icon']}{winfo['new']['name']}"
-            f"（第 {winfo['new']['epoch']} 纪元·第 {_format_game_number(winfo['new']['years'])} 年）"
-            + (f"\n天地法则已变：练气 {winfo['new']['qi_rate'] * 100:+.0f}% / "
-               f"×{winfo['new']['qi_cost']:.1f}｜炼体 {winfo['new']['body_rate'] * 100:+.0f}% / "
-               f"×{winfo['new']['body_cost']:.1f}" if winfo["changed"] else "")
+            (f"【纪元轮转】第 {res['index']} 纪元（第 {res['years']} 年）降临。\n"
+             f"绝灵压制加深至 {int(res['suppression'] * 100)}%，新增灾厄 {res['spawned']} 尊。\n"
+             f"{res['loss']['note']}\n"
+             + (realm_event_text + "\n" if realm_event_text else "")
+             + f"世界时代：{winfo['new']['icon']}{winfo['new']['name']}"
+             f"（第 {winfo['new']['epoch']} 纪元·第 {_format_game_number(winfo['new']['years'])} 年）"
+             + (f"\n天地法则已变：练气 {winfo['new']['qi_rate'] * 100:+.0f}% / "
+                f"×{winfo['new']['qi_cost']:.1f}｜炼体 {winfo['new']['body_rate'] * 100:+.0f}% / "
+                f"×{winfo['new']['body_cost']:.1f}" if winfo["changed"] else ""))
         )
 
     @filter.command(CMD_ERA_LOSSES, "查看损失")
@@ -23989,19 +24138,9 @@ class ZhutianPlugin(Star):
         return max(1, int(round(hours))) * 3600.0, max(1, years)
 
     async def _era_state(self) -> dict:
-        """读世界历法并原地懒推进；只有真的跨年才落库（读指令不白写盘）。"""
+        """只读世界历法；墙钟 tick 由 `_era_push_loop` 唯一消费。"""
         raw = await self.db.get_era()
-        now = time.time()
-        span, step = self._era_tick_args()
-        st, info = era_mod.tick(raw, now, tick_seconds=span, years_per_tick=step)
-        try:
-            raw_version = int((raw or {}).get("schedule_version", 0) or 0)
-        except (TypeError, ValueError, OverflowError):
-            raw_version = 0
-        if (not raw or info["ticks"] or raw_version < era_mod.SCHEDULE_VERSION
-                or (raw or {}).get("last_tick_slot") != st.get("last_tick_slot")):
-            await self.db.save_era(st)
-        return st
+        return era_mod.ensure(raw, time.time())
 
     def _night_quiet(self, now: float) -> bool:
         return night_quiet_mod.is_quiet(
@@ -24049,14 +24188,18 @@ class ZhutianPlugin(Star):
         if not event.is_admin:
             yield event.plain_result("此权柄唯管理员可执。")
             return
-        st = await self._era_state()
-        before = era_mod.state_of(st["years_total"])
-        st, info = era_mod.to_next_era(st)
-        await self.db.save_era(st)
-        realm_event_text = await self._realm_event_era_tick(
-            int(st.get("years_total", 0) or 0), time.time(), notify=True)
-        if info["changed"]:
-            await self._era_broadcast(era_mod.push_text(info))
+        async with self._era_tick_lock:
+            now = time.time()
+            st = era_mod.ensure(await self.db.get_era(), now)
+            before = era_mod.state_of(st["years_total"])
+            st, info = era_mod.to_next_era(st)
+            await self.db.save_era(st)
+            realm_event_text = await self._era_apply_world_year(
+                int(st.get("years_total", 0) or 0), now)
+            # The helper above is also the recovery path if dependent effects
+            # fail after this manual world-year change has been persisted.
+            if info["changed"]:
+                await self._era_broadcast(era_mod.push_text(info))
         span, step = self._era_tick_args()
         sealed = await self._era_sealed_count(st)
         yield event.plain_result(
@@ -24083,10 +24226,12 @@ class ZhutianPlugin(Star):
         if not 0 <= idx < len(era_mod.ERAS):
             yield event.plain_result(f"索引需在 0-{len(era_mod.ERAS) - 1} 之间。")
             return
-        st, info = era_mod.set_era(await self._era_state(), idx, years)
-        await self.db.save_era(st)
-        if info["changed"]:
-            await self._era_broadcast(era_mod.push_text(info))
+        async with self._era_tick_lock:
+            st, info = era_mod.set_era(era_mod.ensure(await self.db.get_era(), time.time()), idx, years)
+            await self.db.save_era(st)
+            await self._era_apply_world_year(int(st.get("years_total", 0) or 0), time.time())
+            if info["changed"]:
+                await self._era_broadcast(era_mod.push_text(info))
         yield event.plain_result(
             f"【天地改易】世界已拨至 {info['new']['icon']}{info['new']['name']}"
             f"（第 {info['new']['epoch']} 纪元·第 {info['new']['years']} 年）。\n"
@@ -24115,8 +24260,10 @@ class ZhutianPlugin(Star):
         if len(vals) != 3 or any(not 0.0 <= v <= 1.0 for v in vals):
             yield event.plain_result("格式：#重塑天地大道 [低级] [中级] [高级]（各 0-1）")
             return
-        st, info = era_mod.set_seal_rates(await self._era_state(), *vals)
-        await self.db.save_era(st)
+        async with self._era_tick_lock:
+            st, info = era_mod.set_seal_rates(
+                era_mod.ensure(await self.db.get_era(), time.time()), *vals)
+            await self.db.save_era(st)
         old, new = info["old"], info["new"]
         yield event.plain_result(
             f"【准仙帝伟力·重塑天地大道】\n{doc.name}以无上伟力改写秘境法则！\n"
