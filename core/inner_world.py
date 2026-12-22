@@ -92,7 +92,7 @@ def open_world(doc: Any) -> tuple[bool, str]:
         return False, f"开辟内景地需 {_format_game_number(OPEN_COST)} 灵石（当前 {_format_game_number(int(doc.stones))}）。"
     doc.stones -= OPEN_COST
     set_state(doc, {"level": 1, "items": {}})
-    return True, (f"识海轰鸣，一方内景地自虚无中展开——容量 {CAPACITY_PER_LEVEL} 格。\n"
+    return True, (f"识海仓库已开启：消耗 {_format_game_number(OPEN_COST)} 灵石，初始容量 {CAPACITY_PER_LEVEL} 格。\n"
                   f"#存入内景地 物品 [数量]｜#一键存入内景地｜#我的内景地")
 
 

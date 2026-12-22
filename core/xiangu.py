@@ -1485,7 +1485,7 @@ def lifecycle_brief(lc: Mapping, world_year: int) -> str:
     icon = {"open": "🌺", "preparing": "🌱", "closed": "❄️"}.get(stage, "❄️")
     if stage == "open":
         remain = max(0, int(lc.get("close_year", 0)) - year)
-        return f"{icon} 仙古花蕾·绽放中（ session {lc.get('session') or '-'}｜余 {remain} 年）"
+        return f"{icon} 仙古花蕾·绽放中（门户已开｜预计余 {remain} 世界年）"
     if stage == "preparing":
         remain = max(0, int(lc.get("prep_end_year", 0)) - year)
         return f"{icon} 仙古花蕾·现世凝聚（尚需 {remain} 年绽放）"
@@ -1499,22 +1499,24 @@ def entry_gate(doc: Any, st: Mapping, lc: Mapping, world_year: int, now: float,
                plane_name: str) -> str | None:
     """#进入仙古秘境 四重门：生命周期 / 境界带 / 位面 / 冷却。"""
     if lc.get("stage") != "open":
-        return ("【仙古未开·时机未至】\n仙古花蕾尚未绽放，秘境壁垒坚如仙金。\n"
+        return ("【仙古未开·时机未至】\n仙古花蕾尚在凝聚，秘境门户尚未开启。\n"
+                "可发送「#仙古秘境」查看花蕾状态；开放后再用「#进入仙古秘境」。\n"
                 + lifecycle_brief(lc, world_year))
     lv = xg_level_of(doc)
     if lv < XG_ENTRY_MIN:
-        return (f"【仙古未开·境界不足】非铭文境不可撼动秘境壁垒！\n"
+        return (f"【境界不足·仙古秘境拒绝接引】仙古壁垒尚未向低阶修士打开。\n"
                 f"当前仙古境界：{realm_name(lv)}（{lv}/11），"
-                f"需 {realm_name(XG_ENTRY_MIN)}（主轨第 {(XG_ENTRY_MIN - 2) * XG_LEVEL_DIV + 1} 境）。")
+                f"需达到 {realm_name(XG_ENTRY_MIN)}（主轨第 {(XG_ENTRY_MIN - 2) * XG_LEVEL_DIV + 1} 境）才可进入。")
     if lv > XG_ENTRY_MAX:
-        return ("【境界超限·秘境排斥】尊者境以上威能会破坏秘境平衡。\n"
-                f"当前仙古境界：{realm_name(lv)}——请以天骄之身另寻机缘。")
+        return ("【境界超限·秘境排斥】仙古秘境只接引第 5 境铭文至第 7 境尊者之间的修士。\n"
+                f"当前仙古境界：{realm_name(lv)}；此境界无法进入仙古秘境，请前往其他区域寻觅机缘。")
     if plane_name != "九天十地":
-        return f"【时空错乱·位面不符】仙古秘境只在九天十地位面显现（当前：{plane_name}）。"
+        return (f"【位面不符·仙古门户未显】仙古花蕾只在九天十地位面绽放，"
+                f"你当前位于【{plane_name}】。请先返回九天十地，再发送「#进入仙古秘境」。")
     cd_until = float((st.get("cd") or {}).get("enter_until", 0) or 0)
     if now < cd_until:
-        remain_h = (cd_until - now) / 3600
-        return f"【秘境休整·冷却中】还需 {remain_h:.1f} 小时方可再入。"
+        remain_h = (cd_until - now) / 3_600_000
+        return f"【秘境休整·冷却中】上次探索后的休整尚未结束，还需 {remain_h:.1f} 小时方可再次进入。"
     return None
 
 
@@ -2598,8 +2600,16 @@ def generate_npc(location: str, infamy: int, rng: Callable[[], float],
 def status_text(doc: Any, st: Mapping, lc: Mapping, world_year: int) -> str:
     """#秘境状态：位置 / 收获 / 撤离读条 / 生命周期。"""
     if not st.get("active"):
-        return ("【仙古秘境·未入】\n使用 #进入仙古秘境 踏入秘境。\n"
-                + lifecycle_brief(lc, world_year))
+        cd_until = float((st.get("cd") or {}).get("enter_until", 0) or 0)
+        remain_h = max(0.0, (cd_until - time.time() * 1000) / 3_600_000)
+        cooldown = f"个人冷却：还需 {remain_h:.1f} 小时。" if remain_h > 0 else "个人冷却：已结束。"
+        return "\n".join([
+            "【仙古秘境·未入】",
+            "准入条件：仙古境界须在第 5 境铭文至第 7 境尊者之间｜所在位面：九天十地｜进入后冷却 12 小时。",
+            cooldown,
+            lifecycle_brief(lc, world_year),
+            "门户开启且满足条件后，发送「#进入仙古秘境」入境探索。",
+        ])
     map_st = st.get("map") or {}
     frag = FRAGMENTS.get(map_st.get("fragment_id", ""), {})
     bag = bag_summary(st.get("bag") or {})

@@ -495,7 +495,7 @@ def fusion_intent(doc: Any, st: dict, name_or_idx: str,
         f"品质：{selected.get('品质')}｜类型：{selected.get('类型')}",
         f"专属技能：{selected.get('专属技能') or '无'}", "",
         f"【最终成功率】：{rate * 100:.1f}%（基础 50% + 道韵加成 + 核心区域 +15% + 品质加成）",
-        f"【失败惩罚】道种损毁（三成概率遭禁制打断，另损血气）",
+        f"【失败惩罚】道种损毁；融合有 30% 概率被秘境禁制打断，打断时另损当前血量的 20%",
         (f"【顶级仙种】融合达成 → {ext}（修出第一道仙气）" if ext else ""), "",
         "【确认提示】60 秒内发送 #确认融合道种 或 #取消融合道种"]), st["fusion"]
 
@@ -542,7 +542,7 @@ def fusion_confirm(doc: Any, st: dict, rng: Callable[[], float], now_ms: float,
             "【道种融合·被打断！】", "",
             "一股狂暴气息袭来——有人在附近触发秘境禁制！",
             "你心神失守，融合失败！", "",
-            f"【损失】道种：{seed_name}（已损毁）｜血气 -{_format_game_number(hp_loss)}"]), events
+            f"【损失】道种：{seed_name}（已损毁）｜当前血量 -{_format_game_number(hp_loss)}"]), events
     if rng.random() >= rate:
         return "\n".join([
             "【道种融合·失败】", "",
