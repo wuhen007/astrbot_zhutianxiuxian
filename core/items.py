@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import copy
 import math
+import random
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 # W7-1：原版「道心果按品阶加道心、上限 500、按需服用不浪费」；数据表已有 6 种道心果。
@@ -14,6 +15,45 @@ RARITY_LABELS = {1: "凡", 2: "凡", 3: "玄", 4: "玄", 5: "灵",
                  6: "灵", 7: "仙", 8: "圣", 9: "圣", 10: "帝"}
 _HIGH_REALM_CONSUMABLE_TYPES = frozenset(("修为", "血气", "神药"))
 _HIGH_REALM_CONSUMABLE_MESSAGE = "「自荒古岁月至今...」\n「本座早已不需要这等外物了」"
+REINFORCEMENT_STAT_DELTAS: dict[str, tuple[int, int, int]] = {
+    # Mirrors item/强化列表.json (攻击, 防御, 血量), the data source used by
+    # Yunzai's qianghua branch. ITEM_TABLES carries only type/description cards.
+    "攻击强化": (100_000, 0, 0),
+    "防御强化": (0, 100_000, 0),
+    "生命强化": (0, 0, 1_000_000),
+    "大道传承": (100_000_000, 0, 0),
+    "不朽传承": (0, 100_000_000, 0),
+    "轮回传承": (0, 0, 1_000_000_000),
+    "森罗万象": (1_000_000_000, 0, 0),
+    "纪元加护": (0, 1_000_000_000, 0),
+    "天命之力": (0, 0, 10_000_000_000),
+}
+REINFORCEMENT_ITEM_TYPES: dict[str, str] = {
+    "攻击强化": "强化武器提供攻击力",
+    "防御强化": "强化护具提供防御",
+    "生命强化": "强化法宝提供生命",
+    "大道传承": "强化武器提供攻击力",
+    "不朽传承": "强化护具提供防御",
+    "轮回传承": "强化法宝提供生命",
+    "森罗万象": "强化攻击",
+    "纪元加护": "强化防御",
+    "天命之力": "强化生命",
+}
+REINFORCEMENT_CAP = 10_000_000_000_000
+
+
+def _reinforcement_delta(item: Mapping[str, Any]) -> tuple[int, int, int] | None:
+    """Get the canonical attack/defense/health gain for a legacy reinforcement item."""
+    kind = str(item.get("type") or "")
+    name = str(item.get("name") or "")
+    expected_type = REINFORCEMENT_ITEM_TYPES.get(name)
+    if not expected_type:
+        return None
+    valid_type = (kind.startswith(expected_type)
+                  if expected_type in {"强化武器提供攻击力", "强化护具提供防御",
+                                       "强化法宝提供生命"}
+                  else kind == expected_type)
+    return REINFORCEMENT_STAT_DELTAS.get(name) if valid_type else None
 
 def consumable_use_restriction(doc, item: dict[str, Any]) -> str | None:
     """Return the original high-realm refusal for restricted pill types, else None.
@@ -298,6 +338,8 @@ def use_item(
     linggen_table: list[dict[str, Any]] | None = None,
     rng: Any = None,
     now: float | None = None,
+    *,
+    occupation_table: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[bool, str, Any, bool | int]:
     """使用物品。返回 (ok, msg, doc, 消耗数量；False 表示不消耗)。
 
@@ -337,11 +379,191 @@ def use_item(
     if restriction:
         return False, restriction, doc, False
 
+    if name == "炼气士留下的药液":
+        # Original UserHome.js: rolls each bottle independently. The source
+        # conditions are >.95 jackpot, >.1 ordinary, otherwise stale medicine.
+        rng = rng or random.Random()
+        total_exp = 0
+        total_xueqi = 0
+        outcomes = {"jackpot": 0, "normal": 0, "bad": 0}
+        for _ in range(int(qty)):
+            roll = float(rng.random())
+            if roll > 0.95:
+                gain = (int(rng.random() * 111) + 90) * 10_000
+                total_exp += gain
+                total_xueqi += gain
+                outcomes["jackpot"] += 1
+            elif roll > 0.1:
+                total_exp += 1_000_000
+                total_xueqi += 1_000_000
+                outcomes["normal"] += 1
+            else:
+                total_exp -= 500_000
+                total_xueqi -= 500_000
+                outcomes["bad"] += 1
+
+        d = doc.model_copy(deep=True)
+        d.exp = max(0, int(d.exp) + total_exp)
+        # The port stores blood growth in the non-negative xueqi accumulator.
+        current_xueqi = max(0, int(float(d.ext.get("xueqi", 0) or 0)))
+        d.ext["xueqi"] = max(0, current_xueqi + total_xueqi)
+        actual_xueqi = int(d.ext["xueqi"]) - current_xueqi
+        exp_change = int(d.exp) - int(doc.exp)
+        outcome_text = "、".join(
+            f"{label}{outcomes[key]}瓶"
+            for key, label in (("jackpot", "效果超群"), ("normal", "效果正常"), ("bad", "药液变质"))
+            if outcomes[key]
+        )
+        return (True,
+                f"服用了 {int(qty)} 瓶炼气士留下的药液（{outcome_text or '没有产生效果'}）。"
+                f"\n修为 {exp_change:+,}、血气 {actual_xueqi:+,}。",
+                d, int(qty))
+
+    if name == "书架" and str(item.get("class") or "") == "材料":
+        d = doc.model_copy(deep=True)
+        legacy = d.ext.get("legacy_source")
+        previous = int(d.ext.get("bookshelf", 0) or 0)
+        if isinstance(legacy, Mapping):
+            previous = max(previous, int(legacy.get("书架", 0) or 0))
+        total = previous + int(qty)
+        d.ext["bookshelf"] = total
+        legacy = dict(legacy) if isinstance(legacy, Mapping) else {}
+        legacy["书架"] = total
+        d.ext["legacy_source"] = legacy
+        return True, f"放置书架×{int(qty)}，当前共放置 {total} 个书架。", d, int(qty)
+
     # deep=True：ext 是嵌套 dict，浅拷贝会与原 doc 共享同一 dict，
     # 写 ext["xueqi"]/["hp"] 会污染调用方档案（纯函数性）。
     d = doc.model_copy(deep=True)
     parts: list[str] = []
     consume_qty = int(qty)
+
+    if name == "至尊血池浸泡资格" and t == "洗礼机会":
+        from . import activity as _activity
+
+        rng = rng or random.Random()
+        current_aptitude = _activity.aptitude_of(d)
+        if current_aptitude == "岁云":
+            current_aptitude = "无演无尽"
+        elif current_aptitude == "生而愚痴":
+            current_aptitude = "生而痴傻"
+
+        # The original branch grants this base wash before handling special
+        #天资, including the locked 无化如是 branch.
+        fixed_gain = 50_000_000
+        total_gain = fixed_gain
+        d.exp = int(d.exp or 0) + fixed_gain
+        d.ext["xueqi"] = max(0, int(float(d.ext.get("xueqi", 0) or 0))) + fixed_gain
+        result_lines = []
+
+        if current_aptitude == "无化如是":
+            result_lines.extend((
+                "〖至尊血池·天道排斥〗至尊真血避开了你的天资，天资没有改变。",
+                "本源修为与血气各 +50,000,000。",
+            ))
+            return True, "\n".join(result_lines), d, 1
+
+        if current_aptitude == "生而痴傻":
+            if float(rng.random()) < 0.5:
+                _store_aptitude(d, "天弃之人")
+                d.ext["至尊血池提升标记"] = True
+                legacy = d.ext.get("legacy_source")
+                if isinstance(legacy, dict):
+                    legacy["至尊血池提升标记"] = True
+                result_lines.append("〖至尊血池·开智成功〗天资「生而痴傻」→「天弃之人」。")
+            else:
+                result_lines.append("〖至尊血池·开智失败〗真血未能改变天资，肉身仍得到强化。")
+            # The original special branch applies a second fixed reward block
+            # in either outcome, in addition to the common base reward above.
+            total_gain += fixed_gain
+            d.exp = int(d.exp) + fixed_gain
+            d.ext["xueqi"] = int(d.ext.get("xueqi", 0) or 0) + fixed_gain
+            result_lines.append(
+                f"修为与血气各 +{total_gain:,}（含生而痴傻分支额外奖励）。")
+            return True, "\n".join(result_lines), d, 1
+
+        legacy = d.ext.get("legacy_source")
+        legacy = legacy if isinstance(legacy, Mapping) else {}
+        has_aptitude_boost = bool(
+            d.ext.get("至尊血池提升标记") or legacy.get("至尊血池提升标记"))
+        sequence = _activity.APTITUDE_SEQUENCE
+        if current_aptitude not in sequence:
+            current_aptitude = "平庸之资"
+        rank = sequence.index(current_aptitude)
+        limit_rank = sequence.index("天纵之资")
+        if not has_aptitude_boost and rank < limit_rank:
+            next_aptitude = sequence[rank + 1]
+            _store_aptitude(d, next_aptitude)
+            d.ext["至尊血池提升标记"] = True
+            if isinstance(d.ext.get("legacy_source"), dict):
+                d.ext["legacy_source"]["至尊血池提升标记"] = True
+            result_lines.append(
+                f"〖至尊血池·天资蜕变〗「{current_aptitude}」→「{next_aptitude}」。")
+        elif has_aptitude_boost:
+            result_lines.append(
+                f"至尊血池再度滋养肉身；天资「{current_aptitude}」的首次提升已使用。")
+        else:
+            result_lines.append(
+                f"天资「{current_aptitude}」已达血池可提升上限天纵之资，天资不变。")
+        result_lines.append(f"修为与血气各 +{total_gain:,}。")
+        return True, "\n".join(result_lines), d, 1
+
+    if t in {"炼丹感悟", "炼器感悟"}:
+        required_job = "炼丹师" if t == "炼丹感悟" else "炼器师"
+        if str(d.ext.get("occupation") or "") != required_job:
+            return False, f"你并非{required_job}，无法从中获得领悟；本次未消耗。", doc, False
+        if not occupation_table:
+            return False, "当前缺少职业经验数据，无法结算心得；本次未消耗。", doc, False
+        try:
+            from . import occupation as _occupation
+
+            old_level = max(0, int(d.ext.get("occupation_level", 0) or 0))
+            old_exp = max(0, int(d.ext.get("occupation_exp", 0) or 0))
+            new_level, new_exp = _occupation.add_exp(
+                old_level, old_exp, 1_000 * int(qty), occupation_table)
+        except (TypeError, ValueError, OverflowError):
+            return False, "职业经验数据无效，无法结算心得；本次未消耗。", doc, False
+        d.ext["occupation_level"] = int(new_level)
+        d.ext["occupation_exp"] = int(new_exp)
+        level_note = (f"，职业等级 {old_level}→{new_level}" if new_level > old_level else "")
+        return (True,
+                f"使用「{name}」×{int(qty)}，{required_job}职业经验 +{1_000 * int(qty)}{level_note}。",
+                d, int(qty))
+
+    if t == "气运":
+        if bool(d.ext.get("天地气运")):
+            return False, "你已受天地气运加持，不可重复获得；本次未消耗。", doc, False
+        d.ext["天地气运"] = 1
+        return (True,
+                "【天地气运加持】十世冠军气运加身，后续秘境机缘有概率翻倍；气运加身亦遭天妒。",
+                d, 1)
+
+    if name == "书架" and str(item.get("class") or "") == "材料":
+        shelves = max(0, int(d.ext.get("bookshelf", 0) or 0))
+        d.ext["bookshelf"] = shelves + int(qty)
+        legacy = d.ext.get("legacy_source")
+        if isinstance(legacy, dict):
+            legacy["书架"] = int(legacy.get("书架", 0) or 0) + int(qty)
+        return True, f"放置书架×{int(qty)}，当前共有 {shelves + int(qty)} 个书架。", d, int(qty)
+
+    if name == "轮回阵旗" and t == "轮回圣物":
+        if bool(d.ext.get("reincarnation_ward")):
+            return False, "你已有轮回阵旗护持的轮回因果；本次未消耗。", doc, False
+        d.ext["reincarnation_ward"] = True
+        return True, "轮回阵旗已立于命轮之前；下一次轮回若遭反噬，可抵御寿元与道伤之苦。", d, 1
+
+    if t == "补根":
+        # Original UserHome.js writes this root directly; it is deliberately
+        # distinct from type=补天, which produces 天五灵根.
+        from . import linggen as _lg
+
+        d.ext["linggen"] = _lg.snapshot({
+            "id": 70001, "name": "垃圾五灵根", "type": "伪灵根",
+            "eff": 0.01, "法球倍率": 0.01,
+            "攻击": 0, "防御": 0, "生命": 0, "生命本源": 0, "稀有度": 1,
+        })
+        parts.append("灵根重塑为「垃圾五灵根」，获得证道成帝资格")
+        consume_qty = 1
 
     if t == "补天":
         if not linggen_table:
@@ -360,6 +582,36 @@ def use_item(
         d.ext["linggen"] = target
         parts.append("灵根重塑为「天五灵根」，获得证道成帝资格")
         consume_qty = 1
+
+    reinforcement_delta = _reinforcement_delta(item)
+    reinforcement_type = t.startswith((
+        "强化武器提供攻击力", "强化护具提供防御", "强化法宝提供生命"))
+    if reinforcement_delta is not None or reinforcement_type:
+        if reinforcement_delta is None:
+            return False, f"「{name}」没有对应的强化属性配置；本次未消耗。", doc, False
+        current = d.ext.get("tribulation_bonus")
+        current = dict(current) if isinstance(current, Mapping) else {}
+        try:
+            current_values = {
+                "atk": max(0, int(float(current.get("atk", 0) or 0))),
+                "defense": max(0, int(float(current.get("defense", 0) or 0))),
+                "hp": max(0, int(float(current.get("hp", 0) or 0))),
+            }
+        except (TypeError, ValueError, OverflowError):
+            return False, f"「{name}」的强化属性档案无效；本次未消耗。", doc, False
+        gains = tuple(int(value) * int(qty) for value in reinforcement_delta)
+        labels = {"atk": "攻击", "defense": "防御", "hp": "生命"}
+        for key, gain in zip(("atk", "defense", "hp"), gains):
+            if gain and current_values[key] >= REINFORCEMENT_CAP:
+                return False, (f"你的{labels[key]}强化已达诸天上限 "
+                               f"{REINFORCEMENT_CAP:,}，本次未消耗物品。"), doc, False
+            current_values[key] += gain
+        d.ext["tribulation_bonus"] = {**current, **current_values}
+        detail = "、".join(
+            f"{label} +{gain:,}"
+            for label, gain in zip(("攻击", "防御", "生命"), gains) if gain
+        )
+        parts.append(f"永久属性强化 {detail}（属性上限 {REINFORCEMENT_CAP:,}）")
 
     if t == "探灵" and name == "定灵珠":
         if qty != 1:

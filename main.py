@@ -2040,6 +2040,49 @@ class ZhutianPlugin(Star):
                 if isinstance(item, dict) and item.get('name') and ('class' in item):
                     self.item_index.setdefault(item['name'], item)
                     self.sell_item_index.setdefault(item['name'], item)
+        # Some rare items are defined only inside dungeon/Boss reward arrays.
+        # Keep these in a separate command lookup so they never affect global
+        # selling, combat lookups, or the procedural secret-place drop pool.
+        self.dungeon_item_index: dict[str, dict] = {}
+        dungeon_drop_tiers = frozenset((
+            "one", "two", "three", "four", "掉落物", "特殊掉落"))
+
+        def collect_dungeon_drop_items(value: Any) -> None:
+            if isinstance(value, Mapping):
+                for key, child in value.items():
+                    if key in dungeon_drop_tiers and isinstance(child, list):
+                        for item in child:
+                            if (isinstance(item, Mapping) and item.get("name")
+                                    and item.get("class")):
+                                self.dungeon_item_index.setdefault(str(item["name"]), dict(item))
+                            collect_dungeon_drop_items(child)
+                    elif key != "Best" and isinstance(child, (Mapping, list)):
+                        collect_dungeon_drop_items(child)
+            elif isinstance(value, list):
+                for child in value:
+                    if isinstance(child, (Mapping, list)):
+                        collect_dungeon_drop_items(child)
+
+        for dungeon_table in (
+            "item/副本/地点列表", "item/副本/禁地列表", "item/副本/仙境列表",
+            "item/副本/下界八域列表", "item/副本/遮天宇宙列表",
+            "item/副本/界海列表", "item/副本/上苍之上列表",
+            "item/副本/九天十地", "item/副本/宗门秘境",
+            "item/副本/时间长河列表",
+            "item/位面boss列表",
+        ):
+            collect_dungeon_drop_items(self.content.table(dungeon_table))
+
+        # Limited equipment is loaded by the command lookup only. The primary
+        # item_index remains authoritative when a name exists in both places.
+        self.limited_equipment_index: dict[str, dict] = {}
+        for item in self.content.table("Timelimit/限定装备") or []:
+            if isinstance(item, Mapping) and item.get("name") and item.get("class"):
+                self.limited_equipment_index.setdefault(str(item["name"]), dict(item))
+
+        self.use_item_index = dict(self.dungeon_item_index)
+        self.use_item_index.update(self.limited_equipment_index)
+        self.use_item_index.update(self.item_index)
         self._furn_mats = {e['name']: e for e in self.content.table('item/锻造材料') or [] if isinstance(e, dict) and e.get('name')}
         self._xg_pools = {'official': [e for e in self.content.table('item/星阁拍卖行列表') or [] if isinstance(e, dict) and e.get('name')], 'inner': [e for e in self.content.table('item/星阁内场拍卖行') or [] if isinstance(e, dict) and e.get('name')]}
         shop_table = self.content.table('item/商店/商品列表')
@@ -2047,7 +2090,6 @@ class ZhutianPlugin(Star):
         self.shop_item_index = {e['name']: e for e in self.shop_stock}
         logger.info(f'[zhutian] 物品索引 {len(self.item_index)} 条（去重 {dupes}），坊市货架 {len(self.shop_stock)} 件')
         self.pet_by_id = {int(e['id']): e for e in self.item_index.values() if e.get('class') == '仙宠' and str(e.get('id') or '').isdigit()}
-        self.drop_pool = [e for e in self.item_index.values() if e.get('class') in ('材料', '草药', '丹药')]
         self.linggen_table = [e for e in self.content.table('item/灵根列表') or [] if isinstance(e, dict) and e.get('name')]
         self.occ_exp_table = [e for e in self.content.table('occupation/experience') or [] if isinstance(e, dict) and e.get('id') is not None]
         self.job_names = [str(e.get('name')) for e in self.content.table('occupation/职业列表') or [] if isinstance(e, dict) and e.get('name')]
@@ -2064,6 +2106,82 @@ class ZhutianPlugin(Star):
         logger.info(f'[zhutian] 炼丹配方 {len(self.recipes)} 条，开放 {len(self.craftable)} 条')
         self.forge_recipes = [r for r in self.content.table('occupation/装备图纸') or [] if isinstance(r, dict) and r.get('name') and (r['name'] in self.item_index)]
         logger.info(f'[zhutian] 锻造图纸 {len(self.forge_recipes)} 条开放（原版 7 条）')
+
+        # Keep procedural drops to resources with a concrete, existing use path:
+        # direct item-use metadata/consumption types, actual recipe ingredients,
+        # or the dedicated nine-stat锻造 materials. This pool is intentionally
+        # separate from item_index so command lookup and selling stay unchanged.
+        recipe_input_names: set[str] = set()
+        active_recipe_sets = (
+            self.craftable,
+            self.content.table("occupation/制符列表") or [],
+            self.forge_recipes,
+            self.content.table("item/合成列表") or [],
+        )
+        for recipes in active_recipe_sets:
+            for recipe in recipes:
+                if not isinstance(recipe, Mapping):
+                    continue
+                materials = recipe.get("materials")
+                if isinstance(materials, Mapping):
+                    recipe_input_names.update(str(name) for name in materials if str(name))
+                elif isinstance(materials, list):
+                    recipe_input_names.update(
+                        str(material.get("name")) for material in materials
+                        if isinstance(material, Mapping) and material.get("name"))
+
+        direct_use_fields = (
+            "exp", "xueqi", "HP", "HPp", "linggen", "yuanshen", "biguan",
+            "机缘", "lianshen", "gailv", "概率", "modao", "天赋", "额外数量",
+            "potential", "wudao", "heart", "heartMax", "insight", "xingyun",
+            "道心", "shouyuan",
+        )
+        direct_use_types = {
+            "补根", "补天", "洗髓", "天资洗炼", "闭关", "凝仙", "炼神", "仙缘",
+            "神赐", "魔道值", "入魔",
+            "器灵", "锻造上限", "心神恢复", "心神上限", "功法感悟", "寿命",
+        }
+        furnace_material_names = {
+            str(row.get("name")) for row in self.content.table("item/锻造材料") or []
+            if isinstance(row, Mapping) and row.get("name")
+            and str(row.get("type") or "") == "锻造"
+        }
+
+        def has_direct_use(item: Mapping) -> bool:
+            item_type = str(item.get("type") or "")
+            name = str(item.get("name") or "")
+            if item_type == "天药":
+                try:
+                    return int(item.get("yuanshen") or 0) > 0
+                except (TypeError, ValueError, OverflowError):
+                    return False
+            if item_type == "出金率":
+                try:
+                    return float(item.get("chujin") or 0) > 0
+                except (TypeError, ValueError, OverflowError):
+                    return False
+            if item_type == "探灵" and name == "定灵珠":
+                return True
+            if name == "破境丹":
+                return True
+            if item_type in direct_use_types:
+                return True
+            for field_name in direct_use_fields:
+                try:
+                    if float(item.get(field_name) or 0) > 0:
+                        return True
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            return name in {"神火丹", "九转神丹"}
+
+        self.drop_pool = [
+            item for item in self.item_index.values()
+            if (item.get("class") == "材料"
+                or (item.get("class") in ("草药", "丹药")
+                    and (has_direct_use(item)
+                         or str(item.get("name") or "") in recipe_input_names
+                         or str(item.get("name") or "") in furnace_material_names)))
+        ]
 
     async def _recover_other_shore_state(self) -> None:
         from .core import other_shore_expedition as expedition_mod
@@ -4788,8 +4906,7 @@ class ZhutianPlugin(Star):
         # 本命帝兵 / 锻炉神兵都是玩家私有数据（不在全局 item_index），
         # 按玩家注入 lookup 避免跨玩家同名污染。
         def base_lookup(n: str):
-            art = dzl_mod.item_card(doc, n)
-            return art if art is not None else self.item_index.get(n)
+            return self._item_card(doc, n)
 
         w = dibing.system_of(doc)
         if w:
@@ -4862,9 +4979,189 @@ class ZhutianPlugin(Star):
         return "属性变化：" + ("、".join(changes) if changes else "攻击、防御、生命与暴击均无变化")
 
     def _item_card(self, doc: PlayerDoc, name: str):
-        return (dt_mod.item_card(doc, name)
+        name = str(name or "")
+        item = (dt_mod.item_card(doc, name)
                 or xt_mod.eternal_item_card(doc, name)
-                or self.item_index.get(str(name or "")))
+                or dzl_mod.item_card(doc, name)
+                or self._crafted_emperor_weapon_card(doc, name)
+                or self.item_index.get(name)
+                or self.limited_equipment_index.get(name)
+                or self.dungeon_item_index.get(name))
+        overrides = doc.ext.get("equipment_recast_overrides")
+        override = overrides.get(name) if isinstance(overrides, Mapping) else None
+        if isinstance(item, Mapping) and isinstance(override, Mapping):
+            return {**dict(item), **dict(override), "name": name}
+        return item
+
+    @staticmethod
+    def _crafted_emperor_weapon_card(doc: PlayerDoc, name: str) -> dict[str, Any] | None:
+        """Read a per-player ordinary emperor-weapon card without global registration."""
+        rows = doc.ext.get("crafted_emperor_weapons")
+        if not isinstance(rows, Mapping):
+            return None
+        card = rows.get(str(name or ""))
+        if not isinstance(card, Mapping) or str(card.get("name") or "") != str(name or ""):
+            return None
+        return dict(card)
+
+    async def _use_star_peak_token(self, doc: PlayerDoc, quantity: int) -> str:
+        """Open the original one-time 星峰传承令 cache and grant its listed rewards."""
+        if int(quantity) != 1:
+            return "星峰传承令每次使用 1 枚。"
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if raw is None:
+                return "角色档案已变化，请重新踏入仙途。"
+            fresh = PlayerDoc(**raw)
+            legacy = fresh.ext.get("legacy_source")
+            if bool(fresh.ext.get("star_peak_inheritance_claimed")
+                    or (isinstance(legacy, Mapping) and legacy.get("星峰传承"))):
+                return "星峰传承已被你开启过一次，请留给下一位有缘人；令牌没有消耗。"
+            inventory = await self.db.get_inventory(fresh.uid)
+            if int(inventory.get("星峰传承令", 0) or 0) < 1:
+                return "纳戒中没有「星峰传承令」。"
+
+            xg_level = xgm_mod.xg_level_of(fresh)
+            from .core import extra_cultivation as extra_mod
+            mijing_level = extra_mod.level_of(fresh, "mijing")
+            reward_basis = ((int(fresh.realm_index) + 1)
+                            * (int(fresh.physique_index) + 1)
+                            + int(mijing_level) + int(xg_level))
+            resource_gain = max(0, int(reward_basis) * 10_000)
+            fresh.exp = int(fresh.exp or 0) + resource_gain
+            wallet_mod.set_xueqi(fresh, wallet_mod.xueqi(fresh) + resource_gain)
+            fresh.ext["star_peak_inheritance_claimed"] = True
+            if not await self.db.remove_item(fresh.uid, "星峰传承令", 1):
+                return "星峰传承令数量已变化，本次没有开启传承。"
+            await self.db.save_player(fresh.model_dump())
+            rewards = {
+                "星辰剑": 1, "星辰袍": 1, "星耀天地": 1,
+                "上品源石": 50_000, "神源石": 5_000, "星峰宝丹": 10,
+            }
+            await self.db.add_items(fresh.uid, rewards)
+        return ("【星峰传承】传承宝库已开启。\n"
+                f"修为与血气各 +{_format_game_number(resource_gain)}\n"
+                "获得：星辰剑×1、星辰袍×1、星耀天地×1、上品源石×50000、"
+                "神源石×5000、星峰宝丹×10。")
+
+    async def _use_ancient_blood_crystal(self, doc: PlayerDoc, quantity: int) -> str:
+        """原版荒古源血晶转荒古圣体，清除轮回进度并授圣体秘术。"""
+        if int(quantity) != 1:
+            return "荒古源血晶每次使用 1 枚。"
+        from .core import life_source as life_source_mod
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if raw is None:
+                return "角色档案已变化，请重新踏入仙途。"
+            fresh = PlayerDoc(**raw)
+            inventory = await self.db.get_inventory(fresh.uid)
+            if int(inventory.get("荒古源血晶", 0) or 0) < 1:
+                return "纳戒中没有「荒古源血晶」。"
+            current = life_source_mod.current(fresh)
+            maximum = life_source_mod.maximum(fresh)
+            if current + 1e-6 < maximum:
+                return (f"你的生命本源亏空（当前 {current:g}/{maximum:g}），"
+                        "先恢复至上限后再炼化荒古源血晶；本次未消耗。")
+
+            from .core import physique as physique_mod
+            from .core import bloodline as bloodline_mod
+            root_row = next((row for row in self.linggen_table
+                             if isinstance(row, Mapping)
+                             and str(row.get("name") or "") == "荒古圣体"), None)
+            if root_row is None:
+                return "灵根表缺少「荒古圣体」，本次未消耗荒古源血晶。"
+
+            samsara_state = physique_mod.state_of(fresh)
+            samsara_count = max(0, min(9, int(samsara_state.get("samsara", 0) or 0)))
+            turn_gongfa = {f"{turn}转轮回" for turn in range(1, samsara_count + 1)}
+            learned = [str(name) for name in fresh.ext.get("gongfa") or []]
+            removed_turn_gongfa = turn_gongfa.intersection(learned)
+            fresh.ext["gongfa"] = [name for name in learned if name not in turn_gongfa]
+            fresh.ext["linggen"] = linggen.snapshot(root_row)
+            fresh.ext["古地府"] = 1
+            life_source_mod.reset_to_root_base(fresh)
+            pstate = physique_mod.state_of(fresh)
+            pstate["samsara"] = 0
+            pstate["points"] = 0
+            physique_mod.save(fresh, pstate)
+            bl_state = bloodline_mod.state_of(fresh)
+            bl_state["line"] = "圣体"
+            bl_state["stage"] = 0
+            bloodline_mod.set_state(fresh, bl_state)
+
+            if not await self.db.remove_item(fresh.uid, "荒古源血晶", 1):
+                return "荒古源血晶数量已变化，本次未消耗。"
+            for technique in removed_turn_gongfa:
+                if int(inventory.get(technique, 0) or 0) > 0:
+                    await self.db.remove_item(fresh.uid, technique, 1)
+            if int(inventory.get("圣体秘术", 0) or 0) < 1:
+                await self.db.add_items(fresh.uid, {"圣体秘术": 1})
+            fresh.ext["gongfa"] = list(dict.fromkeys([*fresh.ext["gongfa"], "圣体秘术"]))
+            await self.db.save_player(fresh.model_dump())
+
+        return ("【荒古圣体·现世】你炼化了荒古源血晶，灵根蜕变为「荒古圣体」，"
+                "轮回进度与轮回点归零，生命本源恢复至新灵根上限。\n"
+                "已参悟《圣体秘术》，古地府因果已记入命途。")
+
+    async def _use_recast_stone(self, doc: PlayerDoc, quantity: int) -> str:
+        """Original 重铸石: reroll equipped 武器/护具/法宝 pinji tiers once."""
+        if int(quantity) != 1:
+            return "重铸石每次使用 1 枚。"
+        tier_multipliers = (0.8, 1.0, 1.1, 1.2, 1.3, 1.5)
+        rng = random.Random(f"{doc.uid}:recast-stone:{time.time_ns()}")
+        results: list[str] = []
+        # Caller handle_use already holds this player's serialization lock.
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if raw is None:
+                return "角色档案已变化，请重新踏入仙途。"
+            fresh = PlayerDoc(**raw)
+            inventory = await self.db.get_inventory(fresh.uid)
+            if int(inventory.get("重铸石", 0) or 0) < 1:
+                return "纳戒中没有「重铸石」。"
+            equipment_slots = fresh.ext.get("equipment")
+            equipment_slots = dict(equipment_slots) if isinstance(equipment_slots, Mapping) else {}
+            overrides = fresh.ext.get("equipment_recast_overrides")
+            overrides = dict(overrides) if isinstance(overrides, Mapping) else {}
+            for slot in ("武器", "护具", "法宝"):
+                name_value = equipment_slots.get(slot)
+                equipped_name = (str(name_value.get("name") or "")
+                                 if isinstance(name_value, Mapping) else str(name_value or ""))
+                if not equipped_name:
+                    continue
+                card = self._item_card(fresh, equipped_name)
+                if not isinstance(card, Mapping):
+                    continue
+                try:
+                    old_tier = int(card.get("pinji"))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not (0 <= old_tier < len(tier_multipliers)):
+                    continue
+                new_tier = int(rng.random() * len(tier_multipliers))
+                old_factor, new_factor = tier_multipliers[old_tier], tier_multipliers[new_tier]
+                recast = dict(overrides.get(equipped_name) or {})
+                fixed_stats = any(float(card.get(key, 0) or 0) > 499
+                                  for key in ("atk", "def", "HP"))
+                for key in ("atk", "def", "HP"):
+                    try:
+                        value = float(recast.get(key, card.get(key, 0)) or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        value = 0.0
+                    value = value / old_factor * new_factor
+                    if not fixed_stats:
+                        value = min(value, 499.0)
+                    recast[key] = value
+                recast["pinji"] = new_tier
+                overrides[equipped_name] = recast
+                results.append(
+                    f"{slot}「{equipped_name}」品级 {old_tier}→{new_tier}（属性倍率 {new_factor:g}）")
+            if not await self.db.remove_item(fresh.uid, "重铸石", 1):
+                return "重铸石数量已变化，本次没有重铸。"
+            fresh.ext["equipment_recast_overrides"] = overrides
+            await self.db.save_player(fresh.model_dump())
+        return "【装备重铸结果】\n" + ("\n".join(results) if results else
+                                           "当前武器、护具、法宝没有可重铸的品级。")
 
     def _dao_treasure_authority(self, doc: PlayerDoc, state: dict) -> str:
         treasure = dt_mod.world_of(state).get("treasure")
@@ -6074,8 +6371,9 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        use_lookup = getattr(self, "use_item_index", self.item_index)
         lookup = (self.shop_item_index if mode == "buy" else
-                  self.sell_item_index if mode == "sell" else self.item_index)
+                  self.sell_item_index if mode == "sell" else use_lookup)
         command = CMD_BUY if mode == "buy" else CMD_SELL if mode == "sell" else CMD_USE
         raw = command_tail(self._msg_of(event), (command,), item_name)
         try:
@@ -6111,6 +6409,16 @@ class ZhutianPlugin(Star):
 
         held = inv.get(item_name, 0)
         lack = f"纳戒中「{item_name}」只有 {held} 件，不足 {qty}。"
+
+        if mode == "use" and item_name == "星峰传承令":
+            yield event.plain_result(await self._use_star_peak_token(doc, qty))
+            return
+        if mode == "use" and item_name == "荒古源血晶":
+            yield event.plain_result(await self._use_ancient_blood_crystal(doc, qty))
+            return
+        if mode == "use" and item_name == "重铸石":
+            yield event.plain_result(await self._use_recast_stone(doc, qty))
+            return
 
         if mode == "sell":
             if item_name in items.locked_of(doc):
@@ -6218,6 +6526,7 @@ class ZhutianPlugin(Star):
             linggen_table=self.linggen_table,
             rng=_random.Random(f"{doc.uid}:{time.time()}"),
             now=time.time(),
+            occupation_table=self.occ_exp_table,
         )
         if not ok or not consume:
             yield event.plain_result(msg)
@@ -6365,10 +6674,11 @@ class ZhutianPlugin(Star):
     async def handle_use(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
+        use_lookup = getattr(self, "use_item_index", self.item_index)
         raw = command_tail(self._msg_of(event), (CMD_USE,))
         try:
             item_name, qty = parse_name_quantity(
-                raw, known_names=self.item_index.keys())
+                raw, known_names=use_lookup.keys())
         except ValueError as exc:
             yield event.plain_result(f"{exc} 格式：{CMD_USE} 物品名 1（或 物品名*1）。")
             return
@@ -6385,7 +6695,7 @@ class ZhutianPlugin(Star):
             if message:
                 yield event.plain_result(message)
             return
-        item = self.item_index.get(item_name)
+        item = use_lookup.get(item_name)
         if item and str(item.get("type") or "") == "秘境结算":
             yield event.plain_result(await self._accelerate_dungeon_with_cards(
                 str(event.get_sender_id()), item_name=item_name, quantity=qty))
@@ -16861,6 +17171,72 @@ class ZhutianPlugin(Star):
                 raise RuntimeError("INSUFFICIENT")
         async for r in self._smart(event, msg, "帝兵出世"):
             yield r
+
+    @_serialized_player_command
+    @filter.regex(r"^#以.+炼制帝兵.+$")
+    async def handle_db_forge_material(self, event: AstrMessageEvent):
+        """原版通用材料帝兵；保持与仙金本命帝兵分开的存档和门槛。"""
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        match = re.match(r"^#以(.+?)炼制帝兵(.+)$", self._msg_of(event).strip())
+        if not match:
+            yield event.plain_result("格式：#以材料名炼制帝兵名称（需先学习《神纹锤炼法》）。")
+            return
+        material_name = match.group(1).strip()
+        weapon_name = match.group(2).strip().strip("「」『』\"'“”")
+        item = (self.item_index.get(material_name)
+                or getattr(self, "dungeon_item_index", {}).get(material_name))
+        if not item or item.get("class") != "材料":
+            yield event.plain_result(f"「{material_name}」不是可投入的材料，或当前没有对应物品资料。")
+            return
+
+        inventory = await self.db.get_inventory(doc.uid)
+        held = int(inventory.get(material_name, 0) or 0)
+        if held < 1:
+            yield event.plain_result(f"纳戒中没有「{material_name}」材料。")
+            return
+        if (weapon_name in self.item_index
+                or weapon_name in getattr(self, "dungeon_item_index", {})
+                or weapon_name in getattr(self, "limited_equipment_index", {})
+                or weapon_name in dict(doc.ext.get("crafted_emperor_weapons") or {})):
+            yield event.plain_result(f"帝兵名称「{weapon_name}」已被物品或你的既有器物占用，请换一个名字。")
+            return
+
+        ok, message, delta = dibing.forge_from_material(
+            item, weapon_name, doc.ext.get("gongfa") or (), author_name=doc.name or doc.uid)
+        if not ok:
+            yield event.plain_result(message)
+            return
+        updated = doc.model_copy(deep=True)
+        cards = dict(updated.ext.get("crafted_emperor_weapons") or {})
+        cards[weapon_name] = dict(delta["item"])
+        updated.ext["crafted_emperor_weapons"] = cards
+        transaction_error = ""
+        async with self.db.transaction(immediate=True):
+            latest = await self.db.get_player(doc.uid)
+            if latest is None:
+                transaction_error = "角色档案已变化，帝兵尚未炼成，请重新操作。"
+            else:
+                fresh = PlayerDoc(**latest)
+                if weapon_name in dict(fresh.ext.get("crafted_emperor_weapons") or {}):
+                    transaction_error = f"帝兵名称「{weapon_name}」已被占用，请重新命名。"
+                elif not await self.db.remove_item(doc.uid, material_name, 1):
+                    transaction_error = f"「{material_name}」数量已变化，本次没有消耗材料。"
+                else:
+                    fresh_cards = dict(fresh.ext.get("crafted_emperor_weapons") or {})
+                    fresh_cards[weapon_name] = dict(delta["item"])
+                    fresh.ext["crafted_emperor_weapons"] = fresh_cards
+                    await self.db.save_player(fresh.model_dump())
+                    await self.db.add_items(doc.uid, {weapon_name: 1})
+        if transaction_error:
+            yield event.plain_result(transaction_error)
+            return
+        async for result in self._smart(event, message, "材料帝兵出世"):
+            yield result
 
     @filter.command(CMD_DB_FUSE, "融合帝兵")
     async def handle_db_fuse(self, event: AstrMessageEvent, gold: str = ""):
@@ -32194,6 +32570,8 @@ class ZhutianPlugin(Star):
                 if isinstance(row, dict) and row.get("name") == wanted and row.get("class") == "功法":
                     return row
         row = self.item_index.get(wanted)
+        if not (isinstance(row, dict) and row.get("class") == "功法"):
+            row = self.dungeon_item_index.get(wanted)
         return row if isinstance(row, dict) and row.get("class") == "功法" else None
 
     @staticmethod

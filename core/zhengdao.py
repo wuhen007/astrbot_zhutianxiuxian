@@ -67,7 +67,11 @@ REPAIR_GONGFA: dict[str, float] = {
 }
 REALM_CAP = 63                 # 练气境界表 64 阶，顶境「无境」
 CHARGE_BASE = 120_000
-EXTREME_BLOODS = ("真龙真血", "真凰真血", "朱雀真血")
+EXTREME_BLOODS = (
+    "朱雀真血", "狻猊真血", "饕餮真血", "真龙真血", "真凰真血",
+    "鲲鹏真血", "雷帝真血", "朱厌真血", "螭龙真血",
+)
+EXTREME_BLOOD_COUNT = 3
 EXTREME_XUEQI = 1_000_000
 PROVE_GATE = 20                # 折算准帝九重天
 PROVE_WOUND_GATE = 2.0
@@ -452,12 +456,13 @@ def charge(doc: Any, inv: Mapping[str, int], now: float | None = None,
     cost = int(CHARGE_BASE * (cur + 1) * (3 if extreme else 1))
     delta: dict[str, int] = {}
     if extreme:
-        missing = [b for b in EXTREME_BLOODS if int((inv or {}).get(b, 0) or 0) < 1]
-        if missing:
-            return _no("极境冲关需三种太古遗种真血各 1 份，尚缺：" + "、".join(missing) + "。")
+        available = [b for b in EXTREME_BLOODS if int((inv or {}).get(b, 0) or 0) > 0]
+        if len(available) < EXTREME_BLOOD_COUNT:
+            missing = EXTREME_BLOOD_COUNT - len(available)
+            return _no(f"极境冲关需至少 {EXTREME_BLOOD_COUNT} 种太古遗种真血（当前 {len(available)} 种），尚缺 {missing} 种。")
         if _xueqi(doc) < EXTREME_XUEQI:
             return _no(f"极境冲关需血气 ≥{_format_game_number(EXTREME_XUEQI)}（当前 {_format_game_number(_xueqi(doc))}）。")
-        for b in EXTREME_BLOODS:
+        for b in available[:EXTREME_BLOOD_COUNT]:
             delta[b] = -1
     if int(getattr(doc, "exp", 0) or 0) < cost or _xueqi(doc) < cost:
         return _no(f"冲关需修为与血气各 {_format_game_number(cost)}（当前 "

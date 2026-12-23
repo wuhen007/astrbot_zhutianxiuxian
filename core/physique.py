@@ -185,24 +185,41 @@ def reincarnate(doc: PlayerDoc, now: float | None = None,
     if shouyuan <= 500:
         return False, "轮回一转需燃烧 500 年寿元（现有不足）——先延寿。"
     n = st["samsara"] + 1
+    ext = getattr(doc, "ext", {})
+    ward = bool(ext.get("reincarnation_ward")) if isinstance(ext, dict) else False
     if rng.random() >= SAMSARA_CHANCE:
-        ext = getattr(doc, "ext", {})
-        from .lifespan import spend as spend_lifespan
-        spend_lifespan(doc, 500)
+        if not ward:
+            from .lifespan import spend as spend_lifespan
+            spend_lifespan(doc, 500)
+        elif isinstance(ext, dict):
+            ext.pop("reincarnation_ward", None)
         st["points"] = int(st["points"]) - 1
         save(doc, st)
-        try:
-            from . import zhengdao as _dz
-            _dz.add_wounds(doc, 1.0, "轮回失败", now)
-        except Exception:
-            pass
+        if not ward:
+            try:
+                from . import zhengdao as _dz
+                _dz.add_wounds(doc, 1.0, "轮回失败", now)
+            except Exception:
+                pass
+        else:
+            ext["reincarnation_ward_consumed_at"] = now
         return True, (f"【轮回 · 第 {n} 转】轮回通道崩碎一角——寿元 -500 年、"
-                      f"道伤 +1，轮回点已耗。"), {}
+                      f"道伤 +1，轮回点已耗。" if not ward else
+                      f"【轮回 · 第 {n} 转】轮回阵旗崩碎，替你挡下寿元与道伤反噬；轮回点已耗。"), {}
     st["points"] = int(st["points"]) - 1
     st["samsara"] = n
+    if ward and isinstance(ext, dict):
+        # The original successful path consumes the flag and applies its
+        # lighter 10-million resource penalty instead of the ordinary reset.
+        ext.pop("reincarnation_ward", None)
+        from .wallet import xueqi as _ward_xueqi, set_xueqi as _ward_set_xueqi
+        doc.exp = max(0, int(doc.exp or 0) - 10_000_000)
+        _ward_set_xueqi(doc, max(0, _ward_xueqi(doc) - 10_000_000))
     save(doc, st)
     _rename(doc, f"九转轮回体·{n}转", 1.0, SAMSARA_EFF.get(n, 0.5))
     tail = "九转功成！生死已超脱，可 #消耗轮回道果 问鼎命运。" if n == SAMSARA_MAX else ""
+    if ward:
+        tail += " 轮回阵旗随此转消散，为你护住了轮回道基。"
     return True, (f"≡≡≡ 轮回 · 第 {n} 转 ≡≡≡\n"
                   f"灵根蜕变为【九转轮回体·{n}转】（eff ×{SAMSARA_EFF.get(n, 0.5):g}）"
                   f"｜寿元 -500 年。{tail}"), {}

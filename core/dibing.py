@@ -27,6 +27,29 @@ GOLD_RARITY = {
     "九彩神金": 12, "万物母气": 10, "太初源金": 11, "混沌母金": 11, "万物源金": 11,
 }
 
+# 原版 apps/Occupation/Occupation.js:48-63 的通用材料帝兵稀有度。
+# 该体系与本命仙金帝兵分开：名单外的 class=材料 仍按原版默认稀有度 5，
+# 但绝不因此加入 GOLD_RARITY 或九金融合计数。
+MATERIAL_RARITY = {
+    "大罗银精": 9,
+    "仙泪绿金": 9,
+    "凰血赤金": 9,
+    "龙纹黑金": 9,
+    "永恒蓝金": 9,
+    "神痕紫金": 9,
+    "道劫黄金": 9,
+    "羽化青金": 9,
+    "混沌石精": 9,
+    "九彩神金": 12,
+    "万物母气": 10,
+    "太初源金": 11,
+    "混沌母金": 11,
+    "万物源金": 11,
+    "天衍唯一": 21,
+}
+
+MATERIAL_FORGE_TECHNIQUE = "神纹锤炼法"
+
 STAGES = ("雏形", "通灵", "铭刻道与理", "斩道王兵", "圣兵", "准帝兵", "极道帝兵",
           "仙器", "仙王器", "准仙帝器", "仙帝器", "祭道器")
 
@@ -71,6 +94,57 @@ def forge(gold: str, name: str) -> tuple[bool, str, dict]:
         f"品阶：雏形｜三维 {_format_game_number(rar * 800)}｜全属性 +{d['all']}｜暴击 +3%｜潜力 {d['potential']}/40\n"
         f"九金融合可提升潜力，齐备后 #雷劫洗礼帝兵 终极一跃。"
     ), d
+
+
+def forge_from_material(
+    material: Mapping[str, Any],
+    name: str,
+    learned_gongfa: Sequence[str],
+    author_name: str = "",
+) -> tuple[bool, str, dict[str, Any]]:
+    """Original `#以<材料>炼制帝兵<名称>` as a pure item-and-cost plan.
+
+    The caller supplies the resolved item card and the player's learned techniques.
+    On success, `delta` contains one material to consume and one ordinary equipment
+    card to grant. This plan does not mutate the player's `dibing` singleton and
+    cannot make a general material satisfy the separate nine-immortal-gold fuse gate.
+    """
+    if not isinstance(material, Mapping) or str(material.get("class") or "") != "材料":
+        return False, "炼制帝兵的主材必须是纳戒中的「材料」。", {}
+    material_name = str(material.get("name") or "").strip()
+    if not material_name:
+        return False, "炼制帝兵的主材缺少物品名称。", {}
+    learned = {str(item) for item in (learned_gongfa or ())}
+    if MATERIAL_FORGE_TECHNIQUE not in learned:
+        return False, f"你没有炼制本命帝兵的法门「{MATERIAL_FORGE_TECHNIQUE}」。", {}
+    weapon_name = str(name or "").strip()
+    if not name_ok(weapon_name):
+        return False, f"帝兵名称必须含形态字之一：{'、'.join(FORMS)}（如「混沌剑」）。", {}
+
+    rarity = int(MATERIAL_RARITY.get(material_name, 5))
+    card: dict[str, Any] = {
+        "id": 1997,
+        "name": weapon_name,
+        "author_name": str(author_name or ""),
+        "class": "装备",
+        "type": "帝兵",
+        "品阶": "雏形",
+        "主材料": material_name,
+        "atk": int(rarity * 800),
+        "def": int(rarity * 800),
+        "HP": int(rarity * 800),
+        "全属性": rarity * 0.1,
+        "出售价": rarity * 120_000,
+        "bao": 0.03,
+        "潜力": rarity * 0.3,
+        "成长次数": 0,
+    }
+    delta = {"consume": {material_name: 1}, "item": card}
+    return True, (
+        f"神纹交织，炉火冲霄——帝兵「{weapon_name}」以「{material_name}」炼成！\n"
+        f"品阶：雏形｜三维 {_format_game_number(rarity * 800)}｜"
+        f"全属性 +{card['全属性']:g}｜暴击 +3%｜潜力 {card['潜力']:g}"
+    ), delta
 
 
 def fuse(d: Mapping, gold: str) -> tuple[bool, str, dict]:
