@@ -170,6 +170,23 @@ def stage_of(doc: Any) -> int:
     return max(0, min(5, int(st.get("stage", 1) or 1))) if st else 0
 
 
+def _blocked_avatar(doc: Any) -> bool:
+    ext = getattr(doc, "ext", {}) or {}
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    zhutian = ext.get("zhutian") if isinstance(ext, Mapping) else None
+    zhutian = zhutian if isinstance(zhutian, Mapping) else {}
+    return bool(
+        zhutian.get("current") or ext.get("avatar_buff")
+        or ext.get("_tahua_type") or ext.get("_yiqihua_entity")
+        or ext.get("_万灵魔幡主魂") or ext.get("_帝骑分身") or ext.get("_圆神分身")
+        or ext.get("分身") is True
+        or legacy.get("_tahua_type") or legacy.get("_yiqihua_entity")
+        or legacy.get("_万灵魔幡主魂") or legacy.get("_帝骑分身")
+        or legacy.get("_圆神分身") or legacy.get("分身") is True
+    )
+
+
 def has_moon_palace_authority(doc: Any) -> bool:
     """Whether the equipped Suiyun branch has all nine source seals unlocked."""
     ext = getattr(doc, "ext", {}) or {}
@@ -180,9 +197,36 @@ def has_moon_palace_authority(doc: Any) -> bool:
     return bool(
         equipped_name == TREASURE
         and st
+        and not _blocked_avatar(doc)
         and stage_of(doc) >= 5
         and all(name in (st.get("seals") or {}) for name, *_ in SEALS)
     )
+
+
+def has_authority(doc: Any, name: str) -> bool:
+    """Check an original Suiyun authority against the equipped branch and seals."""
+    ext = getattr(doc, "ext", {}) or {}
+    equipment = ext.get("equipment") if isinstance(ext, Mapping) else None
+    slot = equipment.get("至宝") if isinstance(equipment, Mapping) else None
+    if isinstance(slot, Mapping):
+        equipped_name = str(slot.get("name") or slot.get("先天至宝本体") or "")
+    else:
+        equipped_name = str(slot or "")
+    st = state_of(doc)
+    if equipped_name != TREASURE or not st or _blocked_avatar(doc):
+        return False
+    seals = st.get("seals") if isinstance(st, Mapping) else None
+    seals = seals if isinstance(seals, Mapping) else {}
+    if name in SEAL_BY_NAME:
+        return name in seals
+    return name in {"无上", "月宫", "霜华", "岁云降世"} and all(
+        seal_name in seals for seal_name, *_ in SEALS
+    )
+
+
+def has_cultivation_lifespan_immunity(doc: Any) -> bool:
+    """Source 悟道/己道寿元豁免 for an active, non-avatar Suiyun inheritor."""
+    return stage_of(doc) > 0 and not _blocked_avatar(doc)
 
 
 def stage_name(doc: Any) -> str:

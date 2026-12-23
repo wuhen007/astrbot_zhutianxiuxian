@@ -8089,6 +8089,7 @@ class ZhutianPlugin(Star):
 
     # ---- W2-1：渡劫 / 登仙 / 功法熟练度 ----
 
+    @_serialized_player_command
     @filter.command(CMD_TRIB, "渡劫")
     async def handle_trib(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36780,6 +36781,72 @@ class ZhutianPlugin(Star):
                     if not await self.db.remove_item(doc.uid, name, -qty):
                         raise RuntimeError(f"活动材料数量变化：{name}")
 
+    async def _fl_persist_state_only(self, doc: PlayerDoc) -> None:
+        """Persist a lazy flower-state settlement without overwriting newer player fields."""
+        latest_raw = await self.db.get_player(doc.uid)
+        if not latest_raw:
+            return
+        latest = PlayerDoc(**latest_raw)
+        flower_state = doc.ext.get("flower") if isinstance(doc.ext, Mapping) else None
+        if not isinstance(flower_state, Mapping):
+            return
+        latest.ext["flower"] = copy.deepcopy(dict(flower_state))
+        async with self.db.transaction():
+            await self.db.save_player(latest.model_dump())
+
+    async def _flower_tribulation_locked(self, doc: PlayerDoc, now: float) -> bool:
+        if flower_mod.tribulation_lock_active(doc, now):
+            return True
+        # Accept both the portable reservation key and the original Redis key
+        # shape so an in-flight migration/worker cannot bypass this guard.
+        for key in (f"tribulation:{doc.uid}",
+                    f"xiuxian:player:{doc.uid}:tribulation_lock"):
+            reservation = await self.db.get_action_reservation(key)
+            if reservation and float(reservation.get("expires_at", 0) or 0) > now:
+                return True
+        return False
+
+    async def _flower_wudao_gain_options(self, doc: PlayerDoc, now: float) -> dict[str, Any]:
+        """Load only explicit learned-technique/item factors for source flower DAO gain."""
+        rows: list[dict] = []
+        for table_name in ("item/功法列表", "Timelimit/限定功法", "item/玩家自创帝经"):
+            table = self.content.table(table_name) or []
+            if isinstance(table, list):
+                rows.extend(row for row in table if isinstance(row, dict))
+        from .core import ownway as ownway_mod
+        custom = ownway_mod.emperor_sutra_definition(doc, now)
+        custom_names = ()
+        if isinstance(custom, Mapping):
+            rows.append(dict(custom))
+            custom_names = (str(custom.get("name") or ""),)
+        technique_bonus = flower_mod.technique_wudao_bonus(
+            doc, rows, custom_names=custom_names)
+
+        equipped = doc.ext.get("equipment")
+        cards: dict[str, Any] = {}
+        if isinstance(equipped, Mapping):
+            for slot, raw_name in equipped.items():
+                if isinstance(raw_name, Mapping):
+                    name = str(raw_name.get("name") or raw_name.get("先天至宝本体") or "")
+                else:
+                    name = str(raw_name or "")
+                if name:
+                    cards[str(slot)] = self._item_card(doc, name) or raw_name
+        equipment_bonus, treasure_bonus = flower_mod.equipment_wudao_bonuses(cards)
+        ext = doc.ext if isinstance(doc.ext, Mapping) else {}
+        legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+        world = xt_mod.world_of(await self.db.get_calamity())
+        return {
+            "technique_bonus": technique_bonus,
+            "equipment_bonus": equipment_bonus,
+            "treasure_bonus": treasure_bonus,
+            "title_bonus": ext.get("title_wudao_bonus", 0),
+            "world_bonus": ext.get("超维星界悟道加成",
+                                   ext.get("superdim_wudao_bonus",
+                                           legacy.get("超维星界悟道加成", 0))),
+            "world": world,
+        }
+
     @_serialized_player_command
     @filter.command(CMD_FL_START, "踏上花粉路")
     async def handle_fl_start(self, event: AstrMessageEvent):
@@ -36953,16 +37020,23 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if await self._flower_tribulation_locked(doc, time.time()):
+            yield event.plain_result("当前渡劫正在进行，结束后再参悟花粉道则；已有道则进度保留。")
+            return
         inv = await self.db.get_inventory(doc.uid)
         unique_owners = await self._flower_unique_owners(doc.uid)
         era_state = await self._era_state()
         era_index = max(0, min(4, int(era_mod.state_of(
             int(era_state.get("years_total", 0) or 0))["index"])))
+        now = time.time()
         ok, msg, delta = flower_mod.wudao(
-            doc, inv, time.time(), random.Random(), era_index=era_index,
+            doc, inv, now, random.Random(), era_index=era_index,
             ancestor_seed_owned=unique_owners.get(sx_mod.SEED) == str(doc.uid),
-            stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid))
+            stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid),
+            gain_options=await self._flower_wudao_gain_options(doc, now))
         if not ok:
+            if "__flower_state_only__" in delta:
+                await self._fl_persist_state_only(doc)
             yield event.plain_result(msg)
             return
         await self._fl_apply(doc, delta)
@@ -36978,16 +37052,23 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        if await self._flower_tribulation_locked(doc, time.time()):
+            yield event.plain_result("当前渡劫正在进行，结束后再进行祖种悟道；已有道则进度保留。")
+            return
         inv = await self.db.get_inventory(doc.uid)
         unique_owners = await self._flower_unique_owners(doc.uid)
         era_state = await self._era_state()
         era_index = max(0, min(4, int(era_mod.state_of(
             int(era_state.get("years_total", 0) or 0))["index"])))
+        now = time.time()
         ok, msg, delta = flower_mod.wudao(
-            doc, inv, time.time(), random.Random(), ancestor=True, era_index=era_index,
+            doc, inv, now, random.Random(), ancestor=True, era_index=era_index,
             ancestor_seed_owned=unique_owners.get(sx_mod.SEED) == str(doc.uid),
-            stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid))
+            stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid),
+            gain_options=await self._flower_wudao_gain_options(doc, now))
         if not ok:
+            if "__flower_state_only__" in delta:
+                await self._fl_persist_state_only(doc)
             yield event.plain_result(msg)
             return
         await self._fl_apply(doc, delta)
@@ -39199,6 +39280,10 @@ class ZhutianPlugin(Star):
     async def _dl_finish(self, event, doc: PlayerDoc, result, title: str):
         """帝路通用落库：玩家档 + 物品增减（成功出面板，失败出纯文本）。"""
         ok, msg, delta = result
+        if not ok and "__flower_state_only__" in (delta or {}):
+            await self._fl_persist_state_only(doc)
+            yield event.plain_result(msg)
+            return
         async with self.db.transaction():
             await self.db.save_player(doc.model_dump())
             for name, qty in (delta or {}).items():
@@ -39298,6 +39383,11 @@ class ZhutianPlugin(Star):
         route = extra_mod.selected_track(doc) or extra_mod.active_route(doc)
         now = time.time()
         if route == "huafen":
+            if await self._flower_tribulation_locked(doc, now):
+                result = (False, "当前渡劫正在进行，结束后再悟道；已有道则进度保留。", {})
+                async for r in self._dl_finish(event, doc, result, "悟道"):
+                    yield r
+                return
             era_state = await self._era_state()
             era_index = max(0, min(4, int(era_mod.state_of(
                 int(era_state.get("years_total", 0) or 0))["index"])))
@@ -39306,7 +39396,8 @@ class ZhutianPlugin(Star):
                 doc, inv, now, random.Random(f"{doc.uid}:flower-wudao:{int(now)}"),
                 era_index=era_index,
                 ancestor_seed_owned=unique_owners.get(sx_mod.SEED) == str(doc.uid),
-                stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid))
+                stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid),
+                gain_options=await self._flower_wudao_gain_options(doc, now))
         else:
             result = wd_mod.attempt(
                 doc, inv, now,

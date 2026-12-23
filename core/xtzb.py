@@ -109,7 +109,7 @@ CATALOG: dict[str, dict[str, Any]] = {
     "万道神炉": {"title": "万道归炉", "passive": "炼丹炼器耗时 -20% / 炉容 +5",
              "auth": ("万道开炉",), "yield": {"alchemy": 0.20}},
     "菩提祖树": {"title": "菩提道祖", "passive": "修炼大幅加成（本移植压到 ×3）",
-             "auth": ("菩提悟道",), "yield": {"cultivate": 2.0}},
+             "auth": ("菩提悟道",), "yield": {"cultivate": 2.0, "wudao": 2.0}},
     "因果神灯": {"title": "照见因果", "passive": "因果债获取 -25%",
              "auth": ("因果净照",), "yield": {"debt": -0.25}},
     "万劫天碑": {"title": "万劫留痕", "passive": "渡劫伤害 -15%",
@@ -128,7 +128,7 @@ ETERNAL_COMPONENTS: tuple[str, ...] = (
     "太初仙刃", "无量天尺", "逐日仙辇", "造化仙池", "周天星辰旗",
     "万道神炉", "菩提祖树", "因果神灯", "万劫天碑",
 )
-YIELD_KINDS = ("cultivate", "dungeon", "raid", "smallworld", "innerworld",
+YIELD_KINDS = ("cultivate", "dungeon", "raid", "smallworld", "innerworld", "wudao",
                "treasure", "alchemy", "debt")
 
 # ── CD（原版毫秒 → 本移植秒；AUTHORITY_COOLDOWNS :318-343） ─────────────────

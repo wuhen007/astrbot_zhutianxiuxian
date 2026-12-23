@@ -124,6 +124,10 @@ def create_player(
         "base_attack": entry.get("基础攻击", 0),
         "base_defense": entry.get("基础防御", 0),
         "base_hp": entry.get("基础血量", 0),
+        # New saves carry the source default explicitly; old imported/test
+        # documents without this field retain their pre-heart behavior until
+        # the shared dao-heart system initializes them.
+        "daoxin": 100,
     }
     if linggen_table:
         # 延迟导入避免 player 与灵根纯函数模块之间形成导入环。
