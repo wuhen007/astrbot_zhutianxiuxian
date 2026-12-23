@@ -1213,6 +1213,7 @@ CMD_PHY_KING = "#神王体觉醒"
 CMD_PHY_OFFER = "#供奉奇怪的石头"
 CMD_PHY_REBORN = "#轮回"
 CMD_PHY_FRUIT = "#消耗轮回道果"
+CMD_PHY_WUZU = "#寻找武祖"
 CMD_PHY_LF = "#消耗光阴火"
 CMD_PHY_LS = "#消耗光阴石"
 CMD_PHY_LW = "#消耗光阴水"
@@ -1589,6 +1590,8 @@ CMD_FURN_SHOW_FIRE = "#炉火"
 CMD_FURN_LIGHT_FIRE = "#点燃炉火"
 CMD_FURN_RECIPE = "#参悟时光令配方"
 CMD_FURN_SYNTH = "#合成时光令"
+CMD_LIFE_FURNACE_PROCESS = "#加工"
+CMD_LIFE_FURNACE_STATUS = "#熔炉状态"
 # W7-4：养成深度（灵根觉醒 / 寿元救援 / 帝兵铭文 / 职业产线 / 道法卡）
 CMD_LG_AWAKEN = "#灵根觉醒"
 CMD_RESCUE = "#轮回救人"
@@ -3801,21 +3804,96 @@ class ZhutianPlugin(Star):
                     group_id = str(team.get('group_id') or '')
                     platform_id = str(team.get('platform_id') or '')
                     awarded_map = team.setdefault('awarded_era_by_member', {})
-                    for uid, doc in docs.items():
-                        doc.ext['hp'] = max(0, int(team.get('member_hp', {}).get(uid, 0) or 0))
-                        if event.get('kind') != 'rescue_window':
-                            gained = fashan.add_era(doc, int(event.get('reward_delta', 0) or 0))
-                            doc.ext.setdefault('river', {})['last'] = time.time()
-                            if gained:
-                                doc.ext['river']['crystal'] = int(doc.ext['river'].get('crystal', 0) or 0) + gained
-                                awarded_map[str(uid)] = (
-                                    int(awarded_map.get(str(uid), 0) or 0) + gained)
-                        if event.get('kind') in {'settled', 'refined'}:
-                            doc.state = '空闲'
-                            doc.ext.pop('time_river_action', None)
-                        await self.db.save_player(doc.model_dump())
-                    if event.get('kind') in {'settled', 'next_stage'}:
-                        team.setdefault('stage_reports', []).append({'stage': event.get('stage'), 'winner': result.winner, 'primary': names[0], 'enemy_names': names, 'log': list(result.log[-30:]), 'at': time.time()})
+                    past_body_talisman_names: list[str] = []
+                    past_body_exposed: list[str] = []
+                    past_body_resisted: list[str] = []
+                    award_summary = ""
+                    async with self.db.transaction():
+                        for uid, doc in docs.items():
+                            doc.ext['hp'] = max(0, int(team.get('member_hp', {}).get(uid, 0) or 0))
+                            if event.get('kind') == 'settled' \
+                                    and event.get('outcome') == 'defeat' \
+                                    and event.get('stage') == 'initial' \
+                                    and authority_mod.authority_21(doc) < 21:
+                                inventory = await self.db.get_inventory(uid)
+                                past_rng = random.Random(
+                                    f"time-river-past-body:{team_id}:{uid}:"
+                                    f"{team.get('phase_end', 0)}")
+                                triggered, protected, delta = wl_mod.try_past_body_talisman(
+                                    inventory, past_rng)
+                                if triggered and protected:
+                                    for item_name, quantity in delta.items():
+                                        if quantity < 0 and not await self.db.remove_item(
+                                                uid, item_name, -quantity):
+                                            raise RuntimeError(
+                                                f"时间长河败局物品库存已变化：{item_name}"
+                                            )
+                                    past_body_talisman_names.append(
+                                        doc.name or uid)
+                                elif triggered:
+                                    legacy = doc.ext.get('legacy_source')
+                                    legacy = legacy if isinstance(legacy, Mapping) else {}
+                                    ownway = (doc.ext.get('ownway') or doc.ext.get('己道推演')
+                                              or legacy.get('己道推演') or {})
+                                    ownway = ownway if isinstance(ownway, Mapping) else {}
+                                    power = max(int(doc.realm_index or 0),
+                                                int(doc.physique_index or 0))
+                                    if power >= 20 and ownway.get('divineEmbryo') == '已结出' \
+                                            and past_rng.random() < 0.5:
+                                        past_body_resisted.append(doc.name or uid)
+                                    else:
+                                        positive_items = [
+                                            (str(name), int(amount))
+                                            for name, amount in inventory.items()
+                                            if int(amount or 0) > 0
+                                        ]
+                                        lost_items: list[str] = []
+                                        if positive_items:
+                                            take = min(len(positive_items),
+                                                       past_rng.randint(1, min(12, len(positive_items))))
+                                            for item_name, amount in past_rng.sample(positive_items, take):
+                                                lost = min(
+                                                    amount,
+                                                    max(1, math.floor(
+                                                        amount * (0.1 + past_rng.random() * 0.4))))
+                                                if await self.db.remove_item(uid, item_name, lost):
+                                                    lost_items.append(f"{item_name}×{lost}")
+                                        level_loss = past_rng.randint(1, 5)
+                                        physique_loss = past_rng.randint(1, 5)
+                                        old_level = int(doc.realm_index or 0)
+                                        old_physique = int(doc.physique_index or 0)
+                                        doc.realm_index = max(0, old_level - level_loss)
+                                        doc.physique_index = max(0, old_physique - physique_loss)
+                                        collapse = wl_mod.collapse_past_artifacts(
+                                            doc, past_rng, self.item_index.get)
+                                        destroyed = wl_mod.destroy_past(
+                                            doc, f"时间长河过去身:{team_id}:{uid}", time.time())
+                                        details = (
+                                            f"{doc.name or uid} 遭过去身推演：炼气境界 {old_level + 1}→"
+                                            f"{doc.realm_index + 1}、炼体境界 {old_physique + 1}→"
+                                            f"{doc.physique_index + 1}，道果影响 {destroyed.get('present_effect')}。")
+                                        if lost_items:
+                                            details += "遗失 " + "、".join(lost_items) + "。"
+                                        if collapse.get('destroyed'):
+                                            details += f"未锁定{collapse.get('slot')}「{collapse.get('name')}」被摧毁。"
+                                        past_body_exposed.append(details)
+                            if event.get('kind') != 'rescue_window':
+                                gained = fashan.add_era(doc, int(event.get('reward_delta', 0) or 0))
+                                doc.ext.setdefault('river', {})['last'] = time.time()
+                                if gained:
+                                    doc.ext['river']['crystal'] = int(doc.ext['river'].get('crystal', 0) or 0) + gained
+                                    awarded_map[str(uid)] = (
+                                        int(awarded_map.get(str(uid), 0) or 0) + gained)
+                            if event.get('kind') in {'settled', 'refined'}:
+                                doc.state = '空闲'
+                                doc.ext.pop('time_river_action', None)
+                            await self.db.save_player(doc.model_dump())
+                        award_summary = self._time_river_award_text(team, member_names)
+                        if event.get('kind') in {'settled', 'next_stage'}:
+                            team.setdefault('stage_reports', []).append({'stage': event.get('stage'), 'winner': result.winner, 'primary': names[0], 'enemy_names': names, 'log': list(result.log[-30:]), 'at': time.time()})
+                        if event.get('kind') == 'settled':
+                            river_team.finish_team(latest, str(team_id), time.time())
+                        await self.db.save_calamity(latest)
                     notice = ""
                     if event.get('kind') == 'rescue_window':
                         notice = (
@@ -3824,16 +3902,30 @@ class ZhutianPlugin(Star):
                             f"{event.get('message') or '全队进入待援窗口。'}\n"
                             f"{self._time_river_award_text(team, member_names)}"
                         )
+                    elif event.get('kind') == 'settled' and event.get('outcome') == 'defeat':
+                        notice = (
+                            "【时间长河·终局结算】\n"
+                            "结果：初段战败，探索结束\n"
+                            f"阶段：{event.get('stage')}｜敌手：{'、'.join(names)}\n"
+                            f"{award_summary}"
+                        )
+                        if past_body_talisman_names:
+                            notice += ("\n【诸世无痕符】符箓燃尽，挡下了厄土仙帝对过去身的推演："
+                                       + "、".join(past_body_talisman_names)
+                                       + " 的过去身与道果未受本次毁灭惩罚。")
+                        if past_body_resisted:
+                            notice += ("\n【神胎护道】神胎道韵弹开推演："
+                                       + "、".join(past_body_resisted)
+                                       + " 的过去身安然无恙。")
+                        if past_body_exposed:
+                            notice += "\n【过去身被灭】\n" + "\n".join(past_body_exposed)
                     elif event.get('kind') == 'settled':
                         notice = (
                             "【时间长河·终局结算】\n"
                             "结果：全部通关\n"
                             f"阶段：{event.get('stage')}｜敌手：{'、'.join(names)}\n"
-                            f"{self._time_river_award_text(team, member_names)}"
+                            f"{award_summary}"
                         )
-                    if event.get('kind') == 'settled':
-                        river_team.finish_team(latest, str(team_id), time.time())
-                    await self.db.save_calamity(latest)
                     if notice and platform_id:
                         notifications.append(
                             (platform_id, group_id, member_ids, notice))
@@ -6420,8 +6512,12 @@ class ZhutianPlugin(Star):
         if not item_name:
             yield event.plain_result(f"格式：{command} 名字 数量（数量可省略）")
             return
+        life_furnace_names = {
+            "熔炉", "煤炭", "木炭", "原木", "木棍", "羊毛", "皮革", "羽毛", "岩浆",
+        }
+        special_use = mode == "use" and item_name in (life_furnace_names | {"武祖权柄"})
         item = lookup.get(item_name)
-        if not item:
+        if not item and not special_use:
             message = (f"坊市货架中没有「{item_name}」。" if mode == "buy"
                        else f"坊市与行囊中都找不到「{item_name}」。")
             yield event.plain_result(message)
@@ -6442,6 +6538,70 @@ class ZhutianPlugin(Star):
 
         held = inv.get(item_name, 0)
         lack = f"纳戒中「{item_name}」只有 {held} 件，不足 {qty}。"
+
+        if special_use:
+            from .core import furnace as furnace_mod
+
+            class _SpecialUseInventoryChanged(Exception):
+                pass
+
+            if item_name == "武祖权柄" and qty != 1:
+                yield event.plain_result("武祖权柄每次只能使用 1 枚。")
+                return
+            if item_name == "熔炉" and qty != 1:
+                yield event.plain_result("生活熔炉只能逐座放置，每次使用 1 个即可。")
+                return
+
+            action_message = ""
+            action_ok = False
+            action_delta: dict[str, int] = {}
+            action_patch: dict[str, Any] = {}
+            missing_player = False
+            stale_inventory = False
+            try:
+                async with self.db.transaction(immediate=True):
+                    latest = await self.db.get_player(doc.uid)
+                    if not latest:
+                        missing_player = True
+                    else:
+                        current = PlayerDoc(**latest)
+                        current_inventory = await self.db.get_inventory(doc.uid)
+                        if item_name == "武祖权柄":
+                            action_ok, action_message, action_delta = ph_mod.consume_wuzu_authority(
+                                current, current_inventory)
+                            if action_ok:
+                                self._phy_sync(current)
+                        elif item_name == "熔炉":
+                            action_ok, action_message, action_delta, action_patch = furnace_mod.place_furnace(
+                                current.ext, current_inventory)
+                        else:
+                            action_ok, action_message, action_delta, action_patch = furnace_mod.add_fuel(
+                                current.ext, current_inventory, item_name, qty)
+                        if action_ok:
+                            for name, change in (action_delta or {}).items():
+                                if change < 0 and not await self.db.remove_item(
+                                        doc.uid, name, -int(change)):
+                                    raise _SpecialUseInventoryChanged(name)
+                            additions = {
+                                name: int(change)
+                                for name, change in (action_delta or {}).items()
+                                if change > 0
+                            }
+                            if additions:
+                                await self.db.add_items(doc.uid, additions)
+                            if action_patch:
+                                current.ext.update(action_patch)
+                            await self.db.save_player(current.model_dump())
+            except _SpecialUseInventoryChanged:
+                stale_inventory = True
+            if missing_player:
+                yield event.plain_result("角色存档不存在，请重新踏入仙途。")
+                return
+            if stale_inventory:
+                yield event.plain_result("纳戒物品数量刚刚发生变化，本次使用已回滚，请重新发送指令。")
+                return
+            yield event.plain_result(action_message)
+            return
 
         if mode == "use" and item_name == "星峰传承令":
             yield event.plain_result(await self._use_star_peak_token(doc, qty))
@@ -37642,6 +37802,30 @@ class ZhutianPlugin(Star):
         previous_effects = doc.ext.pop("tribulation_effects", None)
         previous_revived = doc.ext.pop("_xiangu_tribulation_revived", None)
         memory_state = memory_mod.create_tribulation_state()
+        liquid_checked = False
+        liquid_pending = 0
+
+        class _LeiChiLiquidInventoryChanged(RuntimeError):
+            pass
+
+        async def save_wave_checkpoint():
+            """Commit the wave checkpoint and its one-time liquid charge atomically."""
+            nonlocal liquid_pending
+            consume = max(0, int(liquid_pending or 0))
+            async with self.db.transaction():
+                if consume and not await self.db.remove_item(
+                        doc.uid, tribulation_mod.LEI_CHI_LIQUID_NAME, consume):
+                    raise _LeiChiLiquidInventoryChanged
+                await self.db.save_player(doc.model_dump())
+            if consume:
+                liquid_pending = 0
+
+        def restore_wave_snapshot(snapshot: PlayerDoc) -> None:
+            doc.exp = snapshot.exp
+            doc.stones = snapshot.stones
+            doc.state = snapshot.state
+            doc.state_start = snapshot.state_start
+            doc.ext = snapshot.ext
 
         def restore_transient_effects():
             if isinstance(previous_effects, dict):
@@ -37673,6 +37857,7 @@ class ZhutianPlugin(Star):
                 continue
 
             wave_no = int(item.get("wave", len(logs) + 1) or len(logs) + 1)
+            wave_snapshot = doc.model_copy(deep=True)
             memory_mod.tick_tribulation_round(memory_state)
             trib.tick_revival_cooldowns(doc)
             rng = random.Random(f"{doc.uid}:xiangu-wave:{item.get('route')}:{item.get('stage')}:{wave_no}")
@@ -37682,6 +37867,20 @@ class ZhutianPlugin(Star):
             damage = max(1, int(defended.get("damage", item.get("damage", 1)) or 1))
             notes = [str(row) for row in (defended.get("messages") or [])]
             notes.extend(str(row) for row in (defended.get("adaptations") or []))
+            if not liquid_checked:
+                liquid_checked = True
+                try:
+                    inventory = await self.db.get_inventory(doc.uid)
+                    available_liquid = max(0, int(inventory.get(
+                        tribulation_mod.LEI_CHI_LIQUID_NAME, 0) or 0))
+                except Exception as exc:
+                    available_liquid = 0
+                    logger.warning(f"[zhutian] 读取雷池真液库存失败，当前渡劫不应用该减伤: {exc}")
+                liquid = tribulation_mod.apply_lei_chi_liquid(damage, available_liquid)
+                damage = max(1, int(liquid.get("damage", damage) or damage))
+                liquid_pending = max(0, int(liquid.get("used", 0) or 0))
+                if liquid.get("message"):
+                    notes.append(str(liquid["message"]))
             dead = damage >= hp
             avoided = False
 
@@ -37753,8 +37952,18 @@ class ZhutianPlugin(Star):
                     text = (f"第 {wave_no} 道·{item.get('note', '仙古劫光')}：承受 {_format_game_number(damage)} 劫伤，"
                             f"气血 {_format_game_number(hp)}/{_format_game_number(max_hp)}；未能复活，仙古劫中断。\n" + "\n".join(notes))
                     logs.append(text)
-                    async with self.db.transaction():
-                        await self.db.save_player(doc.model_dump())
+                    try:
+                        await save_wave_checkpoint()
+                    except _LeiChiLiquidInventoryChanged:
+                        restore_wave_snapshot(wave_snapshot)
+                        if logs:
+                            logs.pop()
+                        abort_text = ("【雷池真液·纳戒库存变化】本次渡劫未能安全扣除护道材料，"
+                                      "该劫关已中止；本轮未消耗雷池真液。")
+                        logs.append(abort_text)
+                        yield {"text": abort_text}
+                        yield {"success": False, "logs": logs}
+                        return
                     yield {"text": text}
                     yield {"success": False, "logs": logs}
                     return
@@ -37767,14 +37976,23 @@ class ZhutianPlugin(Star):
             if notes:
                 text += "\n" + "\n".join(notes)
             logs.append(text)
-            async with self.db.transaction():
-                await self.db.save_player(doc.model_dump())
+            try:
+                await save_wave_checkpoint()
+            except _LeiChiLiquidInventoryChanged:
+                restore_wave_snapshot(wave_snapshot)
+                if logs:
+                    logs.pop()
+                abort_text = ("【雷池真液·纳戒库存变化】本次渡劫未能安全扣除护道材料，"
+                              "该劫关已中止；本轮未消耗雷池真液。")
+                logs.append(abort_text)
+                yield {"text": abort_text}
+                yield {"success": False, "logs": logs}
+                return
             yield {"text": text}
 
         consume_one_shot_protection()
         restore_transient_effects()
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
+        await save_wave_checkpoint()
         yield {"success": True, "logs": logs}
     def _xiangu_theoretical_attack(self, doc: PlayerDoc, level: int) -> int:
         from .core import extra_cultivation as extra_mod
@@ -37928,15 +38146,72 @@ class ZhutianPlugin(Star):
                 await self.db.add_items(updated.uid, delta)
         reward = "\n获得：" + "、".join(f"{name}×{qty}" for name, qty in delta.items()) if delta else ""
         yield event.plain_result(f"【仙古极境·{route}渡尽】境界仍为第 {level} 境，仙道潜力 -{potential_cost}、修为/血气各 -{_format_game_number(energy_cost)}。{reward}")
-    async def _xiangu_route_charge(self, event: AstrMessageEvent, doc: PlayerDoc):
+    async def _xiangu_route_charge(self, event: AstrMessageEvent, doc: PlayerDoc,
+                                   *, extreme: bool = False):
         """按固定原版阶段表结算独立仙古冲关；战斗效果层保留已声明的端口适配。"""
         from .core import extra_cultivation as extra_mod, wallet as wallet_mod, selfdao as selfdao_mod
         from .core import xiangu_tribulation as tribulation_mod, wudao as wudao_mod
+        from .core import xiangu_early_route as early_route_mod
         from .core import plane as plane_mod, grand_universe as gu_mod, dao_heart as dao_heart_mod
         from .core import worldline as worldline_mod
 
         level = extra_mod.level_of(doc, "xiangu")
         now = time.time()
+        if 2 <= level <= 7:
+            class _XianguInventoryChanged(Exception):
+                pass
+
+            message = "角色存档不存在，请重新踏入仙途。"
+            missing_player = False
+            stale_inventory = False
+            try:
+                async with self.db.transaction(immediate=True):
+                    raw = await self.db.get_player(doc.uid)
+                    if not raw:
+                        missing_player = True
+                    else:
+                        current = PlayerDoc(**raw)
+                        inventory = await self.db.get_inventory(current.uid)
+                        current_level = extra_mod.level_of(current, "xiangu")
+                        route_stats = (self._stats(current)
+                                       if extreme and current_level == 7 else None)
+                        ok, message, item_delta, updated = early_route_mod.breakthrough(
+                            current,
+                            inventory,
+                            extreme=extreme,
+                            now=now,
+                            rng=random.Random(
+                                f"{current.uid}:xiangu-early:{current_level}:{int(now)}"),
+                            defense=int(route_stats.defense) if route_stats else None,
+                            max_hp=int(route_stats.hp) if route_stats else None,
+                        )
+                        resources_paid = (
+                            int(updated.exp or 0) != int(current.exp or 0)
+                            or wallet_mod.xueqi(updated) != wallet_mod.xueqi(current)
+                        )
+                        if ok or item_delta or resources_paid:
+                            for item_name, quantity in (item_delta or {}).items():
+                                if quantity < 0 and not await self.db.remove_item(
+                                        current.uid, item_name, -int(quantity)):
+                                    raise _XianguInventoryChanged(item_name)
+                            additions = {
+                                name: int(quantity)
+                                for name, quantity in (item_delta or {}).items()
+                                if quantity > 0
+                            }
+                            if additions:
+                                await self.db.add_items(current.uid, additions)
+                            await self.db.save_player(updated.model_dump())
+            except _XianguInventoryChanged:
+                stale_inventory = True
+            if missing_player:
+                yield event.plain_result("角色存档不存在，请重新踏入仙途。")
+                return
+            if stale_inventory:
+                yield event.plain_result("纳戒物品数量刚刚发生变化，本次冲关已回滚，请重新发送指令。")
+                return
+            yield event.plain_result(message)
+            return
         if level < 8:
             yield event.plain_result(f"仙古第 {level} 境的极境与突破阶段暂未开放；本次未扣费。")
             return
@@ -38168,14 +38443,14 @@ class ZhutianPlugin(Star):
                     yield response
                 return
             if level >= 9:
-                async for response in self._xiangu_route_charge(event, doc):
+                async for response in self._xiangu_route_charge(event, doc, extreme=True):
                     yield response
                 return
             # Older saves can have the main realm capped without a persisted
             # route marker.  They still belong to the Xiangu progression; let
             # the route handler return the stage-specific prerequisite instead
             # of falling through to the ordinary realm cap message.
-            async for response in self._xiangu_route_charge(event, doc):
+            async for response in self._xiangu_route_charge(event, doc, extreme=True):
                 yield response
             return
         if selected_track in ("mijing", "huafen") and doc.realm_index >= dz_mod.REALM_CAP:
@@ -38689,6 +38964,45 @@ class ZhutianPlugin(Star):
         inv = await self.db.get_inventory(doc.uid)
         async for r in self._phy_finish(event, doc, ph_mod.consume_samsara_fruit(doc, inv), "命运神道体"):
             yield r
+
+    @filter.command(CMD_PHY_WUZU, "持仙武界坐标，献彼岸轮回果与纪元之力求见武祖")
+    @_serialized_player_command
+    async def handle_phy_seek_wuzu(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+
+        ok = False
+        message = "角色存档不存在，请重新踏入仙途。"
+        try:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(doc.uid)
+                if raw:
+                    doc = PlayerDoc(**raw)
+                    inventory = await self.db.get_inventory(doc.uid)
+                    ok, message, delta = ph_mod.seek_wuzu(doc, inventory)
+                    if ok:
+                        self._phy_sync(doc)
+                        for item_name, quantity in (delta or {}).items():
+                            if quantity > 0:
+                                await self.db.add_items(doc.uid, {item_name: quantity})
+                            elif quantity < 0:
+                                if not await self.db.remove_item(doc.uid, item_name, -quantity):
+                                    raise RuntimeError(f"武祖求见物品库存已变化：{item_name}")
+                        await self.db.save_player(doc.model_dump())
+        except Exception as exc:
+            logger.warning(f"[zhutian] 武祖求见事务失败 uid={doc.uid}: {exc}")
+            yield event.plain_result("求见武祖未能完成，纳戒资源未扣除，请稍后重试。")
+            return
+
+        if ok:
+            async for r in self._smart(event, message, "武祖认可"):
+                yield r
+        else:
+            yield event.plain_result(message)
 
     @filter.command(CMD_PHY_LF, "消耗光阴火：三维+9000（命运/极道可用）")
     async def handle_phy_lf(self, event: AstrMessageEvent):
@@ -43029,6 +43343,84 @@ class ZhutianPlugin(Star):
                 lambda d, i, w, y, td, t: dt_mod.create_world(d, a, w)):
             yield r
 
+
+    # ─────────────────── 生活熔炉 · 燃料与加工 ───────────────────
+    @filter.command(CMD_LIFE_FURNACE_STATUS, "查看生活熔炉与当前热量（独立于炼器锻炉）")
+    @_serialized_player_command
+    async def handle_life_furnace_status(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import furnace as furnace_mod
+        yield event.plain_result(furnace_mod.panel(doc.ext))
+
+    @filter.command(CMD_LIFE_FURNACE_PROCESS, "生活熔炉加工：名称*数量或名称 数量")
+    @_serialized_player_command
+    async def handle_life_furnace_process(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import furnace as furnace_mod
+
+        recipes = [row for row in self.content.table("item/加工列表") or []
+                   if isinstance(row, Mapping) and row.get("name")]
+        recipe_names = [str(row["name"]) for row in recipes]
+        raw = command_tail(event.get_message_str(), (CMD_LIFE_FURNACE_PROCESS,), arg)
+        try:
+            recipe_name, quantity = parse_name_quantity(
+                raw, default=None, known_names=recipe_names)
+        except ValueError as exc:
+            yield event.plain_result(
+                f"格式：{CMD_LIFE_FURNACE_PROCESS} 物品名*数量（也可写 物品名 数量）。{exc}")
+            return
+        recipe = next((row for row in recipes if str(row.get("name")) == recipe_name), None)
+        if recipe is None:
+            yield event.plain_result(
+                f"没有【{recipe_name}】的加工配方；可加工物品：" + "、".join(recipe_names))
+            return
+
+        class _FurnaceInventoryChanged(Exception):
+            pass
+
+        message = ""
+        missing_player = False
+        stale_inventory = False
+        try:
+            async with self.db.transaction(immediate=True):
+                latest = await self.db.get_player(doc.uid)
+                if not latest:
+                    missing_player = True
+                else:
+                    current = PlayerDoc(**latest)
+                    inventory = await self.db.get_inventory(doc.uid)
+                    ok, message, delta, ext_patch = furnace_mod.process_recipe(
+                        current.ext, inventory, recipe, quantity)
+                    if ok:
+                        updated = current.model_copy(deep=True)
+                        updated.ext.update(ext_patch)
+                        for name, change in delta.items():
+                            if change < 0 and not await self.db.remove_item(
+                                    doc.uid, name, -int(change)):
+                                raise _FurnaceInventoryChanged
+                        additions = {name: int(change) for name, change in delta.items() if change > 0}
+                        if additions:
+                            await self.db.add_items(doc.uid, additions)
+                        await self.db.save_player(updated.model_dump())
+        except _FurnaceInventoryChanged:
+            stale_inventory = True
+        if missing_player:
+            yield event.plain_result("玩家档案已不存在，请重新进入游戏后重试。")
+            return
+        if stale_inventory:
+            yield event.plain_result("纳戒物品数量刚刚发生变化，本次加工已回滚，请重新发送指令。")
+            return
+        yield event.plain_result(message)
 
     # ─────────────────── W8-C4 锻造深层 · 锻炉 · 神兵榜 ───────────────────
     async def _furn_dispatch(self, event, title, fn, need_inv=False, need_board=False):

@@ -332,6 +332,38 @@ EXTREMES = {
 }
 EXTREME_OFFSETS = {"九天十地": (0, 5), "斩仙铡刀": (0, 4)}
 
+LEI_CHI_LIQUID_NAME = "雷池真液"
+LEI_CHI_LIQUID_MAX_PER_TRIBULATION = 5
+LEI_CHI_LIQUID_REDUCTION_PER_DROP = 0.10
+
+
+def apply_lei_chi_liquid(damage: int, available_drops: int) -> dict[str, Any]:
+    """Plan the original once-per-tribulation 雷池真液 reduction.
+
+    The caller owns the inventory transaction and must remove ``used`` drops in
+    the same transaction as saving the first settled wave.  Keeping this helper
+    pure prevents a failed database write from consuming the item without the
+    corresponding combat checkpoint.
+    """
+    incoming = max(1, int(damage))
+    try:
+        stock = max(0, int(available_drops))
+    except (TypeError, ValueError, OverflowError):
+        stock = 0
+    used = min(LEI_CHI_LIQUID_MAX_PER_TRIBULATION, stock)
+    if used <= 0:
+        return {"damage": incoming, "used": 0, "reduction": 0.0, "message": ""}
+    reduction = used * LEI_CHI_LIQUID_REDUCTION_PER_DROP
+    reduced = max(1, math.floor(incoming * (1.0 - reduction)))
+    saved = incoming - reduced
+    return {
+        "damage": reduced,
+        "used": used,
+        "reduction": reduction,
+        "message": (f"【{LEI_CHI_LIQUID_NAME}】淬体护道，减免 {used * 10}% 雷劫伤害 "
+                    f"（消耗 {used} 滴，减免 {_format_game_number(saved)} 劫伤）。"),
+    }
+
 
 def result_metadata(from_level: int | None = None, route: str | None = None) -> dict[str, Any]:
     """Pinned completion metadata for a normal or named extreme route."""

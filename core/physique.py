@@ -10,7 +10,7 @@
   按内容表重算；材料：真经为已学功法，神枝/地命果为道具。
 - 九转轮回同步化：每转一次判定（成功率 90%），失败寿元 -500 + 道伤 +1；
   转生重置等级等原版惩罚未搬。轮回点由【奇怪的石头】供奉。
-- #消耗轮回道果 → 命运神道体（eff 1.75）；武祖权柄进阶未搬。
+- #消耗轮回道果 → 命运神道体（eff 1.75）；#寻找武祖 和武祖权柄进阶沿原版仙武界流程。
 - 光阴三品：命运神道体/极道天魔可用，每枚三维 +9,000（原 9,000 万 ÷1000），
   总量上限 90,000（原 9 亿 ÷1000），直接写入灵根快照三维。
 - 极道天魔：九重魔功（ext.evil.magic ≥9）+【邪神道果】→ 灵根改名（eff 2.0）。
@@ -57,7 +57,8 @@ KING_PATH = {
 
 def _defaults() -> dict[str, Any]:
     return {"sun": 0, "moon": 0, "king": 0, "samsara": 0, "points": 0,
-            "fortune": False, "demon": False, "light_total": 0}
+            "fortune": False, "demon": False, "light_total": 0,
+            "wuzu_approved": False, "wuzu_authority_used": False}
 
 
 def save(doc: Any, st: Mapping[str, Any]) -> None:
@@ -76,6 +77,8 @@ def state_of(doc: Any) -> dict[str, Any]:
         st[k] = int(st.get(k, 0) or 0)
     st["fortune"] = bool(st.get("fortune"))
     st["demon"] = bool(st.get("demon"))
+    st["wuzu_approved"] = bool(st.get("wuzu_approved"))
+    st["wuzu_authority_used"] = bool(st.get("wuzu_authority_used"))
     save(doc, st)
     return st
 
@@ -242,6 +245,99 @@ def consume_samsara_fruit(doc: Any, inv: Mapping[str, int],
                   "eff ×1.75，#消耗光阴火/光阴石/光阴水 已解封。"), {"轮回道果": -1}
 
 
+def seek_wuzu(doc: Any, inv: Mapping[str, int],
+              ) -> tuple[bool, str, dict[str, int]]:
+    """#寻找武祖：持有仙武界坐标后，以 10 枚彼岸轮回果和 10 缕纪元之力求见。"""
+    st = state_of(doc)
+    ext = getattr(doc, "ext", None)
+    ext = ext if isinstance(ext, dict) else {}
+    legacy_raw = ext.get("legacy_source")
+    legacy = legacy_raw if isinstance(legacy_raw, Mapping) else {}
+
+    coordinate_owned = bool(
+        ext.get("immortal_world_coordinate_obtained")
+        or legacy.get("仙武界坐标已获得")
+        or legacy.get("仙武界坐标")
+    )
+    if not coordinate_owned and int((inv or {}).get("仙武界坐标", 0) or 0) < 1:
+        return False, "你尚未寻得仙武界坐标，无法定位武祖叶萧。", {}
+    approved = bool(st.get("wuzu_approved") or legacy.get("武祖叶萧认可"))
+    if approved:
+        return False, "武祖叶萧已认可你的道途，无需再次寻找。", {}
+
+    fruit_count = max(0, int((inv or {}).get("彼岸轮回果", 0) or 0))
+    era_count = max(0, int((inv or {}).get("纪元之力", 0) or 0))
+    if fruit_count < 10 or era_count < 10:
+        return False, (f"武祖叶萧审视着你的积累：彼岸轮回果 {fruit_count}/10，"
+                       f"纪元之力 {era_count}/10。"), {}
+
+    st["wuzu_approved"] = True
+    save(doc, st)
+    legacy_next = dict(legacy)
+    legacy_next["仙武界坐标已获得"] = True
+    legacy_next["武祖叶萧认可"] = True
+    ext["legacy_source"] = legacy_next
+    ext["immortal_world_coordinate_obtained"] = True
+    doc.ext = ext
+    return True, ("你循坐标抵达仙武界。武祖叶萧以武道天心熔炼十枚彼岸轮回果与"
+                  "十缕纪元之力，赐下【武祖权柄】。"), {
+                      "彼岸轮回果": -10,
+                      "纪元之力": -10,
+                      "武祖权柄": 1,
+                  }
+
+
+def consume_wuzu_authority(doc: Any, inv: Mapping[str, int],
+                           ) -> tuple[bool, str, dict[str, int]]:
+    """使用【武祖权柄】：获得原版彼岸·命运神道体，并重置当前生命本源。"""
+    st = state_of(doc)
+    ext = getattr(doc, "ext", None)
+    ext = ext if isinstance(ext, dict) else {}
+    legacy_raw = ext.get("legacy_source")
+    legacy = legacy_raw if isinstance(legacy_raw, Mapping) else {}
+    approved = bool(st.get("wuzu_approved") or legacy.get("武祖叶萧认可"))
+    if not approved:
+        return False, ("武祖权柄尚未承认你的武道真意；需先持仙武界坐标发送"
+                       "【#寻找武祖】，得到武祖叶萧认可。"), {}
+    current_root_name = str(_lg(doc).get("name") or "")
+    if (st.get("wuzu_authority_used") or legacy.get("武祖权柄已使用")
+            or current_root_name == "彼岸·命运神道体"):
+        return False, "武祖权柄已融入你的道果，无需再次使用。", {}
+    if int((inv or {}).get("武祖权柄", 0) or 0) < 1:
+        return False, "你并没有【武祖权柄】。", {}
+
+    from . import linggen, life_source
+
+    root = linggen.snapshot({
+        "id": 7010009,
+        "name": "彼岸·命运神道体",
+        "type": "天命武祖",
+        "eff": 5,
+        "法球倍率": 5,
+        "攻击": 8,
+        "防御": 3,
+        "生命": 8,
+        # UserHome.js explicitly sets the awakened root's life-source value to
+        # 100; the current separate life_source balance is BASE + origin = 200.
+        "生命本源": 100,
+        "稀有度": 9,
+    })
+    ext["linggen"] = root
+    doc.ext = ext
+    life_source.reset_to_root_base(doc)
+    st["fortune"] = True
+    st["wuzu_authority_used"] = True
+    save(doc, st)
+    legacy_next = dict(legacy)
+    legacy_next["武祖权柄已使用"] = True
+    legacy_next["彼岸命运神道体"] = True
+    ext["legacy_source"] = legacy_next
+    return True, ("【武祖权柄·天命加身】灵根极致蜕变为【彼岸·命运神道体】！"
+                  "命运长河显化，彼岸金桥已成；当前生命本源已恢复至新灵根上限。"), {
+                      "武祖权柄": -1,
+                  }
+
+
 def consume_light(doc: Any, kind: str, inv: Mapping[str, int],
                   ) -> tuple[bool, str, dict[str, int]]:
     """#消耗光阴火/光阴石/光阴水：三维 +9,000/枚（上限 90,000）。"""
@@ -298,5 +394,6 @@ def panel(doc: Any) -> str:
              f"｜命运神道体：{'是' if st['fortune'] else '否'}｜极道天魔：{'是' if st['demon'] else '否'}",
              f"光阴三维加成：+{_format_game_number(st['light_total'])}/{_format_game_number(LIGHT_CAP)}",
              "指令：#太阳体觉醒 / #太阴体觉醒 / #神王体觉醒 / #轮回 / #供奉奇怪的石头 / "
-             "#消耗轮回道果 / #消耗光阴火|光阴石|光阴水 / #消耗邪神道果"]
+             "#消耗轮回道果 / #寻找武祖 / #使用 武祖权柄 / "
+             "#消耗光阴火|光阴石|光阴水 / #消耗邪神道果"]
     return "\n".join(lines)

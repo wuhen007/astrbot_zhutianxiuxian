@@ -66,6 +66,11 @@ MAX_HISTORY = 30
 SESSION_TTL = 600               # 原版 10 分钟
 MAX_CLAIMS = 200
 
+# 原版时间长河链战中，非连战落败有 30% 概率触发过去身推演；
+# 诸世无痕符只在该判定触发且库存存在时消耗并挡下推演。
+PAST_BODY_TALISMAN = "诸世无痕符"
+PAST_BODY_TALISMAN_TRIGGER_CHANCE = 0.30
+
 # ---------------------------------------------------------------- 古史线
 
 LINES: tuple[tuple[str, str, float], ...] = (
@@ -163,6 +168,26 @@ def penalty_of(debt: float) -> dict:
 
 def block_left(st: Mapping[str, Any], now: float) -> int:
     return max(0, int(float(st.get("blocked_until") or 0) - now))
+
+
+def try_past_body_talisman(inventory: Mapping[str, Any] | None,
+                           rng: Any = None) -> tuple[bool, bool, dict[str, int]]:
+    """尝试按原版概率用诸世无痕符抵挡一次过去身推演。
+
+    调用方只应在“时间长河战败、非连战、且未受准仙帝以上权柄保护”的
+    结算分支调用。该判定先掷 30% 触发，再检查道具库存；触发且有符时
+    消耗一张并返回道具 delta，未触发或无符都不消费。
+    """
+    rng = rng or random
+    if float(rng.random()) >= PAST_BODY_TALISMAN_TRIGGER_CHANCE:
+        return False, False, {}
+    try:
+        owned = max(0, int((inventory or {}).get(PAST_BODY_TALISMAN, 0) or 0))
+    except (TypeError, ValueError, OverflowError):
+        owned = 0
+    if owned < 1:
+        return True, False, {}
+    return True, True, {PAST_BODY_TALISMAN: -1}
 
 
 # ---------------------------------------------------------------- 古史线（投影）
