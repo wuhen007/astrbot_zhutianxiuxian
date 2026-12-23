@@ -92,10 +92,15 @@ def set_current(doc: Any, value: Any) -> float:
 
 def reset_to_root_base(doc: Any) -> float:
     """原版灵根变化/支线结局规则：当前本源恢复至 100 + 当前灵根本源。"""
+    return set_current(doc, root_base(doc))
+
+
+def root_base(doc: Any) -> float:
+    """Return the exact original root-derived life-source ceiling (100 + root origin)."""
     ext = getattr(doc, "ext", {}) or {}
     root = ext.get("linggen") if isinstance(ext, Mapping) else None
     root = root if isinstance(root, Mapping) else {}
-    return set_current(doc, BASE + _number(root.get("origin")))
+    return round(BASE + _number(root.get("origin")), PRECISION)
 
 
 def restore_to_max(doc: Any) -> float:

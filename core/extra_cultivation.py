@@ -13,7 +13,7 @@ SOURCE_KEYS = {
     "huafen": ("huafenlevel_id",),
 }
 TRACK_NAMES = {"mijing": "人体秘境", "xiangu": "仙古今世法", "huafen": "花粉进化路"}
-INITIAL_TRACK_LEVELS = {"mijing": 1, "xiangu": 2, "huafen": 1}
+INITIAL_TRACK_LEVELS = {"mijing": 1, "xiangu": 1, "huafen": 1}
 
 
 def _ext(doc: Any) -> dict[str, Any]:
@@ -190,7 +190,12 @@ def state_of(doc: Any) -> dict[str, Any]:
                 _level(levels.get(track), projected) + projection_gain,
             )
         else:
-            levels[track] = min(MAX_TRACK_LEVEL, _level(levels.get(track), projected))
+            # Explicit / selected route state is independent from the main-realm
+            # compatibility projection. In particular, begin_track() records the
+            # projection before selecting a fresh route; taking max() here would
+            # immediately undo its source-defined starting realm and could also
+            # resurrect a route after a source-defined realm loss.
+            levels[track] = min(MAX_TRACK_LEVEL, _level(levels.get(track), INITIAL_TRACK_LEVELS[track]))
         # Unselected native routes continue to project realm growth; once a
         # route has independent progress, its persisted level remains authoritative.
         synced[track] = projected
@@ -214,7 +219,27 @@ def authority_level(doc: Any, track: str) -> int:
     return max(0, int(rank) - 1)
 
 def realm_authority_level(doc: Any) -> int:
+    selected = selected_track(doc)
+    if selected:
+        # Once a save commits to one of the mutually exclusive source routes,
+        # every shared route-gated system must use that route's authority too.
+        # Taking the max of unselected compatibility projections would let a
+        # high main realm silently bypass the selected route's stage gates.
+        return authority_level(doc, selected) + 1
     return max(authority_level(doc, track) for track in TRACKS) + 1
+
+
+def active_route(doc: Any) -> str:
+    """Return the route whose progression gates should govern this save."""
+    return selected_track(doc) or realm_authority_path(doc)
+
+
+def route_authority(doc: Any, track: str | None = None) -> int:
+    """Source-style 1-based authority for one maintained extra route."""
+    route = track or active_route(doc)
+    if route not in TRACKS:
+        return 0
+    return authority_level(doc, route) + 1
 
 
 def realm_authority_path(doc: Any) -> str:
@@ -273,6 +298,54 @@ def select_track(doc: Any, track: str) -> tuple[bool, str]:
     # Existing consumers (authority route selection, etc.) use this compatibility key.
     _ext(doc)["extra_track"] = track
     return True, ""
+
+
+def begin_track(doc: Any, track: str) -> tuple[bool, str, int]:
+    """Enter one original extra-cultivation route without projecting main-realm growth.
+
+    Fresh native saves have no legacy route field; their apparent unselected levels
+    are compatibility projections from the main track. Starting a route therefore
+    initializes only that route at its source-defined first realm. Explicit legacy
+    progress and an already-selected route are preserved.
+    """
+    if track not in SOURCE_KEYS:
+        raise ValueError(f"unknown extra cultivation track: {track}")
+    ext = _ext(doc)
+    state = state_of(doc)
+    current = state.get("selected_track")
+    if current and current != track:
+        return False, f"已选择{TRACK_NAMES[current]}，不可兼修{TRACK_NAMES[track]}。", level_of(doc, track)
+
+    legacy_level = _legacy_level(ext, track)
+    flower = ext.get("flower") if track == "huafen" else None
+    flower_level = (_level(flower.get("level"))
+                    if isinstance(flower, Mapping) else None)
+    if current != track and legacy_level is None and flower_level is None \
+            and not bool(state.get("overrides", {}).get(track)):
+        state["levels"][track] = INITIAL_TRACK_LEVELS[track]
+        state["synced"][track] = _projected_level(doc, track)
+
+    for other in TRACKS:
+        if other == track:
+            continue
+        other_level = _level(state.get("levels", {}).get(other), INITIAL_TRACK_LEVELS[other])
+        other_initial = INITIAL_TRACK_LEVELS[other]
+        if bool(state.get("overrides", {}).get(other)) and other_level > other_initial:
+            companion = state.get("companion_tracks")
+            if not (other == "mijing" and isinstance(companion, Mapping)
+                    and companion.get("mijing") == "xiangu"
+                    and track == "xiangu"):
+                return (False,
+                        f"已有{TRACK_NAMES[other]}独立进度（第 {other_level} 境），"
+                        f"不能再开启{TRACK_NAMES[track]}。", level_of(doc, track))
+
+    ok, reason = select_track(doc, track)
+    if not ok:
+        return False, reason, level_of(doc, track)
+    state = state_of(doc)
+    state["selection_source"] = "route_entry"
+    state["overrides"][track] = True
+    return True, f"已踏上{TRACK_NAMES[track]}。", level_of(doc, track)
 
 
 def levels_of(doc: Any) -> dict[str, int]:
@@ -414,7 +487,15 @@ def _preserve_flower_branch_after_reforge(doc: Any, previous_level: int, next_le
 def reforge(doc: Any) -> dict[str, Any]:
     """Drop each independent track once, preserve route history, clear attained extremes."""
     state = state_of(doc)
-    previous = dict(state["levels"])
+    selected = state.get("selected_track")
+    # Unselected, non-overridden levels are only compatibility projections from
+    # the primary realm; they are not earned extra-route progress to burn away.
+    previous = {
+        track: (int(state["levels"][track])
+                if bool(state.get("overrides", {}).get(track)) or selected == track
+                else INITIAL_TRACK_LEVELS[track])
+        for track in TRACKS
+    }
     next_levels = {
         track: max(1, min(INITIAL_TRACK_LEVELS[track], previous[track]),
                    min(MAX_TRACK_LEVEL, previous[track]) - 1)
@@ -458,7 +539,6 @@ def reforge(doc: Any) -> dict[str, Any]:
         xiangu.pop("jiutian_shidi", None)
         xiangu.pop("zhanxian_zhadao", None)
 
-    selected = state.get("selected_track")
     if selected == "huafen" and next_levels["huafen"] > INITIAL_TRACK_LEVELS["huafen"]:
         pass
     else:

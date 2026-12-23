@@ -15,13 +15,19 @@ try:
 except ImportError:
     from infra.number_format import format_large_number as _format_game_number
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 MIJING17_LEVEL = 17
 MIJING17_BASE_COST = 2 ** 17 * 250           # 原版 2^17×250000，按 /1000 口径折算
 DARK_CAGE_SECONDS = 90 * 60
 DARK_CAGE_RESOURCE_RATE = 0.3
+_REALM_NAME_FALLBACK = {
+    17: "仙台秘境——红尘仙", 18: "仙道领域——仙王",
+    19: "仙道领域——仙王巨头", 20: "仙道领域——道祖准仙帝",
+    21: "仙道领域——路尽级仙帝", 22: "祭道", 23: "祭道之上",
+    24: "唯一道之上",
+}
 
 DARK_CAGE_FREED_TEXT = (
     "【黑暗牢笼】\n"
@@ -149,13 +155,21 @@ def _advance17(doc: Any, cost: int) -> int:
 
 
 def _success_messages(*, cost: int, era_rate: float, era_name: str,
-                      target: int) -> list[str]:
-    from .extra_cultivation import MAX_TRACK_LEVEL
-    from . import flower
+                      target: int, realm_names: Sequence[Any] | None = None) -> list[str]:
     era_line, modifier, era_info = _era_note(era_rate, era_name)
     del era_line
-    realm = (flower.LEVELS[target - 1]
-             if 0 < target <= min(len(flower.LEVELS), MAX_TRACK_LEVEL) else f"第 {target} 境")
+    realm = ""
+    for row in realm_names or ():
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            matches = int(row.get("level_id", 0) or 0) == int(target)
+        except (TypeError, ValueError, OverflowError):
+            matches = False
+        if matches:
+            realm = str(row.get("level") or "").strip()
+            break
+    realm = realm or _REALM_NAME_FALLBACK.get(int(target), f"人体秘境第 {target} 境")
     lines = [
         "证道成功！当前时代：" + era_name,
         f"基础消耗：{_format_game_number(MIJING17_BASE_COST)}",
@@ -168,7 +182,8 @@ def _success_messages(*, cost: int, era_rate: float, era_name: str,
 
 
 def attempt_mijing17(doc: Any, *, now: float, era_rate: float, era_name: str,
-                     rng: Any, ideal_authority: bool = False) -> dict[str, Any]:
+                     rng: Any, ideal_authority: bool = False,
+                     realm_names: Sequence[Any] | None = None) -> dict[str, Any]:
     """One original level-17 (#证道) attempt; caller persists doc on advance/notice."""
     from . import extra_cultivation, faction, wallet
     if extra_cultivation.level_of(doc, "mijing") != MIJING17_LEVEL:
@@ -215,7 +230,8 @@ def attempt_mijing17(doc: Any, *, now: float, era_rate: float, era_name: str,
             target = _advance17(doc, cost)
             messages.append(_MOXAOYU_TEXT.format(name=name))
             messages += _success_messages(cost=cost, era_rate=era_rate,
-                                          era_name=era_name, target=target)
+                                          era_name=era_name, target=target,
+                                          realm_names=realm_names)
             return {"kind": "moxaoyu", "messages": messages, "cost": cost, "advance": True}
 
         ok, remaining, source = faction.consume_jyh_dark_cage_protection(
@@ -240,5 +256,6 @@ def attempt_mijing17(doc: Any, *, now: float, era_rate: float, era_name: str,
 
     target = _advance17(doc, cost)
     messages += _success_messages(cost=cost, era_rate=era_rate,
-                                  era_name=era_name, target=target)
+                                  era_name=era_name, target=target,
+                                  realm_names=realm_names)
     return {"kind": "success", "messages": messages, "cost": cost, "advance": True}

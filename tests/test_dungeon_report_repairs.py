@@ -99,25 +99,29 @@ def test_general_material_emperor_forge_is_not_the_nine_gold_singleton():
     assert "真龙骨粉" not in dibing.GOLD_RARITY
 
 
-def test_reincarnation_ward_only_protects_one_failed_roll():
-    # The pure failure branch consumes the ward; a successful turn also applies
-    # the source game's light resource penalty and consumes the same one-shot flag.
-    failed = PlayerDoc(uid="ward-fail", realm_index=41, exp=30_000_000, ext={
-        "shouyuan": 1000, "reincarnation_ward": True,
+def test_reincarnation_ward_protects_the_successful_turn_reset_only():
+    # The original lunhui.js applies the flag after a successful roll. A failed
+    # roll still incurs its jail/resource penalty and does not spend the ward.
+    failed = PlayerDoc(uid="ward-fail", realm_index=41, exp=30_000_000,
+                       stones=30_000_000, ext={
+        "shouyuan": 1000, "xueqi": 30_000_000,
+        "reincarnation_ward": True,
         "physique": {"samsara": 0, "points": 1},
     })
-    ok, message, _delta = physique.reincarnate(failed, now=10, rng=SequenceRandom([0.99]))
-    assert ok and "轮回阵旗崩碎" in message
-    assert "reincarnation_ward" not in failed.ext
+    ok, message, _delta = physique.reincarnate(failed, now=10, rng=SequenceRandom([0.0]))
+    assert ok and "转失败" in message
+    assert failed.ext["reincarnation_ward"] is True
     assert failed.ext["shouyuan"] == 1000
-    assert failed.exp == 30_000_000
+    assert failed.exp == 20_000_000
+    assert failed.ext["xueqi"] == 31_141_919
+    assert failed.stones == 20_000_000
 
     succeeded = PlayerDoc(uid="ward-success", realm_index=41, exp=30_000_000, ext={
         "shouyuan": 1000, "xueqi": 30_000_000, "reincarnation_ward": True,
         "physique": {"samsara": 0, "points": 1},
     })
     success, _success_message, _delta = physique.reincarnate(
-        succeeded, now=11, rng=SequenceRandom([0.0]))
+        succeeded, now=11, rng=SequenceRandom([0.99]))
     assert success
     assert "reincarnation_ward" not in succeeded.ext
     assert succeeded.exp == 20_000_000

@@ -12,10 +12,10 @@ from typing import Any
 
 from . import extra_cultivation, plane as plane_mod, timed_action
 from .player import PlayerDoc
-from .wallet import authority, pay_exp_xq
+from .wallet import pay_exp_xq
 
 RELAY_AUTH = 18
-WUXI_GATE = 14
+WUXI_GATE = 12
 WUXI_COST = 500_000
 WUXI_PLANE = "遮天位面"
 PORTAL_ITEM = "位面传送阵"
@@ -108,7 +108,7 @@ def _open_offer(sender: PlayerDoc, sender_st: Mapping, target: PlayerDoc,
 def wuxi_activate(doc: PlayerDoc, st: dict[str, Any], now: float,
                   ) -> tuple[bool, str]:
     """#激活五色祭坛：圣人以下记下遮天位面坐标。"""
-    if authority(doc) >= WUXI_GATE:
+    if extra_cultivation.realm_authority_level(doc) >= WUXI_GATE:
         return False, "你已是圣人之境——穿梭遮天无需借祭坛之力。"
     if plane_mod.has_coordinate(doc, WUXI_PLANE):
         return False, "五色祭坛早已激活——遮天坐标在册（#穿梭 遮天位面）。"

@@ -28,14 +28,20 @@ import random
 import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from . import authority, zhengdao
+from . import zhengdao
 
 # ---------------------------------------------------------------- 门槛
 
-GATE_WITHDRAW = 42      # 支取：随机一条线，限 1 份（原版权柄 20）
-GATE_TARGET = 45        # 指定线号，份数不限（原版权柄 21，与法身/时间长河同门槛）
-GATE_SCOPE = 47         # 可一次「全部」支取（原版权柄 22）
-GATE_FREE = 49          # 祭道之上：因果债恒 0、纪元消债免费（原版权柄 23）
+GATE_WITHDRAW = 20      # 支取：随机一条线，限 1 份（原版权柄 20）
+GATE_TARGET = 21        # 指定线号，份数不限（原版权柄 21）
+GATE_SCOPE = 22         # 可一次「全部」支取（原版权柄 22）
+GATE_FREE = 23          # 祭道之上：因果债恒 0、纪元消债免费（原版权柄 23）
+
+
+def _realm_authority(doc: Any) -> int:
+    """原版路线等效权柄（人体秘境、仙古、花粉三路线取映射后的最大值）。"""
+    from .extra_cultivation import realm_authority_level
+    return realm_authority_level(doc)
 
 # ---------------------------------------------------------------- 因果债
 
@@ -130,7 +136,7 @@ def _log(st: dict, kind: str, now: float, **extra: Any) -> None:
 
 def gate_of(doc: Any) -> dict:
     """支取权限：mode = none / random / target / scope / free。"""
-    level = authority.authority_of(doc)
+    level = _realm_authority(doc)
     if level >= GATE_FREE:
         return {"level": level, "mode": "free", "limit": 99, "reveal": True}
     if level >= GATE_SCOPE:
@@ -283,7 +289,7 @@ def parse_picks(arg: str, count: int) -> tuple[bool, list[int], str]:
 def add_debt(doc: Any, st: dict, amount: float, reason: str, now: float,
              max_hp: int = 0, rng: Any = None) -> dict:
     """加因果债并即时判定雷劫。返回 {delta, debt, tier, penalty, backlash, free}。"""
-    free = authority.authority_of(doc) >= GATE_FREE
+    free = _realm_authority(doc) >= GATE_FREE
     delta = 0 if free else max(0, int(math.ceil(float(amount or 0))))
     st["debt"] = int(st.get("debt") or 0) + delta
     debt = int(st["debt"])
@@ -341,7 +347,7 @@ def debt_lines(res: Mapping[str, Any]) -> list[str]:
 
 def deduct_rate(doc: Any) -> float:
     """每点纪元积累可消多少因果债；999 = 免费全清（祭道之上）。"""
-    level = authority.authority_of(doc)
+    level = _realm_authority(doc)
     if level >= GATE_FREE:
         return 999.0
     if level >= GATE_SCOPE:
@@ -359,7 +365,7 @@ def reduce_debt(doc: Any, st: dict, requested: int, now: float) -> tuple[bool, s
     debt = int(st.get("debt") or 0)
     if rate <= 0:
         return False, (f"权柄不足：需 {GATE_WITHDRAW} 档才可消债"
-                       f"（当前 {authority.authority_of(doc)}）。")
+                       f"（当前等效权柄 {_realm_authority(doc)}）。")
     if debt <= 0:
         return False, "因果债已清零，不必再消。"
     if rate >= 999:
@@ -426,8 +432,8 @@ def settle_withdraw(doc: Any, st: dict, picks: Sequence[int], unit_weight: int,
 # ---------------------------------------------------------------- 古史打击
 
 def compare_authority(attacker: Any, target: Any) -> dict:
-    atk = authority.authority_of(attacker)
-    tgt = authority.authority_of(target)
+    atk = _realm_authority(attacker)
+    tgt = _realm_authority(target)
     if atk < GATE_WITHDRAW:
         return {"ok": False, "reason": "authority", "atk": atk, "tgt": tgt}
     if tgt > atk:
@@ -585,7 +591,7 @@ def destroy_past(doc: Any, source: str, now: float) -> dict[str, Any]:
     if line_id not in destroyed:
         destroyed.append(line_id)
     state["destroyed_lines"] = destroyed[-MAX_HISTORY:]
-    tier = authority.authority_21(doc)
+    tier = _realm_authority(doc)
     if tier == 20:
         ext["dao_flaw"] = int(ext.get("dao_flaw") or 0) + 1
         ext["ancient_wound"] = int(ext.get("ancient_wound") or 0) + 1
@@ -813,6 +819,6 @@ def help_text() -> str:
         "「#消减因果债 N」花纪元积累降债（别名「#纪元消债」）",
         "「#古史打击 类型*名称 @道友」改写他人既定事实",
         "类型：证道 / 创道 / 造化 / 功法 / 物品 / 至宝 / 关系",
-        "「#重塑形神 @道友」救回形神俱灭者（自身债 +60，需 42 档）",
+        f"「#重塑形神 @道友」救回形神俱灭者（自身债 +60，需等效权柄 {GATE_TARGET}）",
         "「#重试因果代偿」补结算挂起的众生代偿",
     ])

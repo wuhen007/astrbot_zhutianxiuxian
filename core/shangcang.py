@@ -30,7 +30,7 @@ from typing import Any, Mapping
 from . import authority, fashan, yuanshi
 
 TABLE = "item/副本/上苍之上列表"
-GATE_AUTHORITY = 50                  # 与 plane.GATES["上苍之上"] 同门槛（仙帝）
+GATE_AUTHORITY = 21                  # 原版权柄 21（仙帝）
 BASE_MINUTES = 60
 MAX_COUNT = 12
 RECEIPT_CAP = 20
@@ -164,9 +164,11 @@ def duration_minutes(doc: Any, daofa_active: bool = False) -> tuple[int, list[st
 def begin(doc: Any, st: dict, row: Mapping[str, Any], count: int, now: float,
           daofa_active: bool = False) -> tuple[bool, str]:
     name = str(row.get("name"))
-    if authority.authority_of(doc) < GATE_AUTHORITY:
+    from .extra_cultivation import realm_authority_level
+    realm = realm_authority_level(doc)
+    if realm < 21:
         return False, (f"【{name}】需仙帝权柄（{GATE_AUTHORITY} 档），"
-                       f"当前 {authority.authority_of(doc)} 档。")
+                       f"当前路线等效权柄 {realm}。")
     if isinstance(st.get("action"), dict):
         return False, "你已在上苍之上历练中，先发送「#上苍之上」结算。"
     n = max(1, min(MAX_COUNT, int(count or 1)))
@@ -186,7 +188,8 @@ def begin(doc: Any, st: dict, row: Mapping[str, Any], count: int, now: float,
 
 
 def win_rate(doc: Any) -> float:
-    edge = authority.authority_of(doc) - GATE_AUTHORITY
+    # This port-only encounter model is combat strength scaling, not the route gate.
+    edge = authority.authority_of(doc) - 50
     return max(0.25, min(0.90, 0.55 + edge * 0.02))
 
 
@@ -268,11 +271,13 @@ def settle_now(doc: Any, st: dict, place: str, count: int, now: float, rng: Any,
 def panel_text(doc: Any, st: Mapping[str, Any], now: float, content: Any,
                daofa_active: bool = False) -> str:
     rows = place_rows(content)
-    gate = authority.authority_of(doc)
+    from .extra_cultivation import realm_authority_level
+    gate = realm_authority_level(doc)
+    battle_power = authority.authority_of(doc)
     minutes, notes = duration_minutes(doc, daofa_active)
     lines = [
         "--- 上苍之上 ---",
-        f"权柄 {gate} 档（需 {GATE_AUTHORITY}）｜胜率 {win_rate(doc):.0%}"
+        f"路线等效权柄 {gate} 档（需 {GATE_AUTHORITY}）｜战斗强度 {battle_power}｜胜率 {win_rate(doc):.0%}"
         f"｜历练 {minutes} 分钟" + (f"（{'｜'.join(notes)}）" if notes else ""),
         f"胜场 {int(st.get('wins') or 0)}｜纪元进度 {int(st.get('progress') or 0)}/{ERA_PER_WINS}"
         f"（每满 {ERA_PER_WINS} 胜 +{ERA_REWARD} 纪元积累）",
@@ -300,7 +305,7 @@ def rules_text() -> str:
         f"· 门槛：仙帝权柄（{GATE_AUTHORITY} 档）；两处禁地 魂河 / 天帝葬坑。",
         "· 成本：灵石 100 亿、源石 200 万、修为 3 亿、血气 3 亿、寿元 2 万；本玩法不消耗元神。",
         f"· 时长 {BASE_MINUTES} 分钟 − 行字秘 2 / 天璇步法 1 / 道法仙术 2，下限 1 分钟；连探按次数叠加。",
-        f"· 胜率 `0.55 + (权柄 − {GATE_AUTHORITY}) × 0.02`，钳 25%~90%；失败血量降至 1、不掉落。",
+        "· 适配版战斗胜率按双轨战力系数 `0.55 + (战力 − 50) × 0.02`，钳 25%~90%；失败血量降至 1、不掉落。",
         "· 掉落走上苍四档池（one/two/three/four）：guaranteed 必得 1~3 份，其余按 chance。",
         f"· 每胜 纪元进度 +1，满 {ERA_PER_WINS} 换 {ERA_REWARD} 点纪元积累（封顶）。",
         "· 结算惰性：任何「#上苍之上」入口都会补结算到期历练，并写回执（保留 20 条）防重放。",

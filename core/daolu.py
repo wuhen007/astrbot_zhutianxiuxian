@@ -10,14 +10,15 @@
   渡劫中禁外物，可 #打散雷劫、#复活设置 自动/手动。
 
 本移植（shortcut）：
-- 秘境等级轨未开放（core/authority.py 注册制），五档折算为**权柄门槛**
-  10/12/14/16/18（衔接 zhengdao.PROVE_GATE=20 准帝九重天）；同档不可重复渡。
+- 帝路挑战本身仍使用折算后的权柄门槛 10/12/14/16/18 和缩放成本；
+  `run_mijing` 另外将五档成功结算接到人体秘境第 10→15 境。
 - 多阶段异步雷劫同步化：每阶段一次判定，逐段文案聚合输出；威力按双轨境界
   折算，不读「理论最大攻击」。
 - 修为血气 = 256,000（原 2^9×50万 ÷1000）× 2^档 × 时代 qi_cost；
-  潜力 1~5 点（doc.ext["potential"]）。
-- 成功不抬秘境等级，改为**帝威 +0.1/档**（写入 zhengdao.power_bonus，复用既有
-  战斗增伤乘区）；失败道伤 +1（霜华减半）、修为血气 -25%，复活功法链复用 trib。
+  潜力 1~5 点（doc.ext["potential"]），原版语义为挑战前检查、成功后扣除。
+- 成功增加**帝威 +0.1/档**（写入 zhengdao.power_bonus，复用既有战斗增伤乘区）；
+  仅 `run_mijing` 同时推进人体秘境路线等级。失败道伤 +1
+  （霜华减半）、修为血气 -25%，复活功法链复用 trib。
 - #打散雷劫：权柄 ≥16 者对本档**保底通过**，消耗 ×2、帝威翻倍（原版为
   渡劫中提前结束+奖励翻倍，本移植无进行时状态，折算为保底速通）。
 """
@@ -87,6 +88,50 @@ def state_of(doc: Any) -> dict[str, Any]:
     return st
 
 
+def sync_mijing_progress(doc: Any) -> dict[str, Any]:
+    """Reconcile legacy five-tribulation records with the source Mijing route.
+
+    The original route stores the achieved stage directly in ``mijinglevel_id``:
+    10 is the first pending tribulation and 11..15 mean the preceding tribulation
+    has already been passed. Older plugin saves may have either field without the
+    other because the former shortcut tracked only ``daolu.passed``. Preserve the
+    farther authoritative progress and make the pair agree before a new attempt.
+    """
+    from . import extra_cultivation
+
+    level = extra_cultivation.level_of(doc, "mijing")
+    if extra_cultivation.selected_track(doc) != "mijing" or not 10 <= level <= 15:
+        st = state_of(doc)
+        return {"changed": False, "level": level, "passed": int(st["passed"])}
+
+    st = state_of(doc)
+    old_passed = int(st["passed"])
+    migrated = bool(st.get("mijing_progress_migrated"))
+    route_passed = min(4, max(-1, level - 11))
+    if migrated:
+        # After one-time legacy reconciliation, the route level is authoritative.
+        # This preserves intentional route falls instead of promoting from stale
+        # tribulation receipts on every subsequent challenge.
+        passed = route_passed
+    else:
+        # Old saves may contain either field without the other; preserve the
+        # farther record exactly once, then stop inferring after later falls.
+        passed = min(4, max(old_passed, route_passed))
+        st["mijing_progress_migrated"] = True
+    target_level = 10 if passed < 0 else 11 + passed
+    aligned_level = max(level, target_level)
+    changed = passed != old_passed or aligned_level != level or not migrated
+    if changed:
+        st["passed"] = passed
+        history = list(st.get("history") or [])
+        history.append(f"人体秘境旧进度承接至第{aligned_level}境")
+        st["history"] = history[-10:]
+        save(doc, st)
+        if aligned_level != level:
+            extra_cultivation.set_level(doc, "mijing", aligned_level)
+    return {"changed": changed, "level": aligned_level, "passed": passed}
+
+
 def panel(doc: Any) -> str:
     st = state_of(doc)
     nxt = TIERS[st["passed"] + 1] if st["passed"] + 1 < len(TIERS) else None
@@ -133,7 +178,7 @@ def _charge(doc: Any, tier: dict[str, Any], era: Mapping[str, Any] | None) -> in
 
 def _pay(doc: Any, tier: dict[str, Any], cost: int,
          delta: dict[str, int]) -> str | None:
-    """扣潜力/修为/血气；不足返回错误文案。"""
+    """检查潜力并预付修为/血气；潜力在渡劫成功后才扣。"""
     pot = int(float((getattr(doc, "ext", {}) or {}).get("potential", 0) or 0))
     if pot < tier["potential"]:
         return f"仙道潜力不足：本档需 {tier['potential']} 点（现有 {pot}），每日任务与剧情支线可得。"
@@ -141,11 +186,16 @@ def _pay(doc: Any, tier: dict[str, Any], cost: int,
         return (f"渡【{tier['name']}雷劫】需修为与血气各 {_format_game_number(cost)}（当前 "
                 f"{_format_game_number(int(getattr(doc, 'exp', 0) or 0))} / {_format_game_number(_xueqi(doc))}）。")
     ext = getattr(doc, "ext", None)
-    if isinstance(ext, dict):
-        ext["potential"] = pot - tier["potential"]
     doc.exp = int(getattr(doc, "exp", 0) or 0) - cost
     _set_xueqi(doc, _xueqi(doc) - cost)
     return None
+
+
+def _spend_potential(doc: Any, tier: Mapping[str, Any]) -> None:
+    ext = getattr(doc, "ext", None)
+    if isinstance(ext, dict):
+        current = int(float(ext.get("potential", 0) or 0))
+        ext["potential"] = max(0, current - int(tier["potential"]))
 
 
 def run(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
@@ -233,6 +283,7 @@ def run(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
     st["passed"] = next(i for i, t in enumerate(TIERS) if t["name"] == tier["name"])
     st["history"] = (list(st["history"]) + [f"{tier['name']}雷劫 渡过"])[:10]
     save(doc, st)
+    _spend_potential(doc, tier)
     try:
         from . import zhengdao as _dz
         _st = _dz.state_of(doc, now)
@@ -274,6 +325,7 @@ def disperse(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
     st["dispersed"] = int(st["dispersed"]) + 1
     st["history"] = (list(st["history"]) + [f"{tier['name']}雷劫 打散速通"])[:10]
     save(doc, st)
+    _spend_potential(doc, tier)
     try:
         from . import zhengdao as _dz
         _st = _dz.state_of(doc, now)
@@ -284,3 +336,79 @@ def disperse(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
         might_note = ""
     return True, (f"【打散雷劫 · {tier['name']}】一拳轰散九霄劫云，此档保底而过！\n"
                   f"消耗潜力 {tier['potential']} 点、修为血气各 {_format_game_number(cost)}（双倍）{might_note}"), {}
+
+
+def run_mijing(doc: Any, tier_name: str, era: Mapping[str, Any] | None = None,
+               now: float | None = None, rng: random.Random | None = None,
+               *, disperse_tribulation: bool = False,
+               ) -> tuple[bool, str, dict[str, int]]:
+    """Run one ordered Mijing tribulation and advance the route only on success.
+
+    This binds the existing portable tribulation mechanic to the original
+    Mijing 10→15 sequence. Both the ordinary and disperse commands share this
+    gate so neither can skip a stage or advance on a failed attempt.
+    """
+    from . import extra_cultivation
+
+    selected = extra_cultivation.selected_track(doc)
+    if selected is None:
+        legacy_state = state_of(doc)
+        legacy_passed = int(legacy_state["passed"])
+        if legacy_passed >= 0:
+            entered, reason, _ = extra_cultivation.begin_track(doc, "mijing")
+            if not entered:
+                return False, reason, {}
+            extra_cultivation.set_level(doc, "mijing", 11 + min(4, legacy_passed))
+        elif extra_cultivation.is_overridden(doc, "mijing"):
+            entered, reason, current_level = extra_cultivation.begin_track(doc, "mijing")
+            if not entered:
+                return False, reason, {}
+            if not 10 <= current_level <= 15:
+                return False, "五档雷劫需要人体秘境第 10 至 14 境。", {}
+        else:
+            return False, "五档雷劫需要先选择人体秘境路线。", {}
+    elif selected != "mijing":
+        return False, "五档雷劫需要先选择人体秘境路线。", {}
+    aligned = sync_mijing_progress(doc)
+    current_level = int(aligned["level"])
+    if not 10 <= current_level <= 14:
+        if current_level < 10:
+            return (False,
+                    f"人体秘境第 {current_level} 境尚未到仙台大能；五道专属雷劫从第 10 境开启，"
+                    "请先用「#证道」推进人体秘境。", {})
+        return (False,
+                f"人体秘境当前为第 {current_level} 境；五道专属雷劫已完成，"
+                "后续请按人体秘境路线发送「#证道成帝」。", {})
+
+    tier = find_tier(tier_name)
+    index = next((i for i, row in enumerate(TIERS)
+                  if tier and row["name"] == tier["name"]), None)
+    expected_index = current_level - 10
+    if index != expected_index:
+        expected_tier = TIERS[expected_index]["name"]
+        return (False,
+                f"人体秘境当前第 {current_level} 境，应按阶段渡【{expected_tier}雷劫】；"
+                "此命令未扣除资源。", {})
+
+    if current_level >= 11:
+        from . import wudao
+        gate = wudao.mijing_gate_state(doc, current_level)
+        if not gate["ok"]:
+            node = gate["rule"]
+            return (False,
+                    f"【{node['name']}未圆·渡劫受阻】当前进度 {gate['exp']}/{gate['target']}；"
+                    "请先用「#悟道」修至圆满，再挑战本档雷劫。", {})
+
+    result = (disperse(doc, tier_name, era, now, rng)
+              if disperse_tribulation else run(doc, tier_name, era, now, rng))
+    if not result[0]:
+        return result
+
+    target = extra_cultivation.advance_track(doc, "mijing")
+    target_name = {
+        11: "斩道王者", 12: "圣人", 13: "圣人王",
+        14: "大圣", 15: "准帝九重天",
+    }.get(target, f"第 {target} 境")
+    return (result[0],
+            f"{result[1]}\n【人体秘境晋升】已升至第 {target} 境·{target_name}。",
+            result[2])

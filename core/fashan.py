@@ -19,7 +19,7 @@ from typing import Any, Mapping, Sequence
 from . import plane, plane_travel_rules, shengxu as shengxu_mod
 from .clock import day_key
 
-GATE_AUTHORITY = 45          # 原版准仙帝权柄；本移植与时间长河同门槛（双轨取高）
+GATE_AUTHORITY = 20          # 原版路线等效准仙帝权柄；法身创建按路线境界另行映射
 NAMED_JIEHAI_PLANES = {"界海", "异域", "太初星墟", "彼岸世界", "厄土高原",
                        "上苍之上", "超维宇宙", "百维真界", "原初宇宙海",
                        "千维宙古界", "万维梵宇界", "神维丝线海"}
@@ -55,13 +55,27 @@ def immortal_authority(doc: Any) -> bool:
     return realm_authority_level(doc) >= 21
 
 
+def _creation_route_gate(doc: Any) -> tuple[bool, str]:
+    """Original Fashan creation gate: Mijing 20 or Xiangu 18."""
+    from . import extra_cultivation
+    mijing_level = extra_cultivation.level_of(doc, "mijing")
+    xiangu_level = extra_cultivation.level_of(doc, "xiangu")
+    huafen_authority = extra_cultivation.authority_level(doc, "huafen") + 1
+    if mijing_level >= 20 or xiangu_level >= 18 or huafen_authority >= 21:
+        return True, ""
+    return False, ("未证准仙帝道果，难凝不朽法身；需人体秘境第 20 境、仙古第 18 境，"
+                   f"或花粉路线等效权柄 21（当前人体秘境 {mijing_level}、仙古 {xiangu_level}、"
+                   f"花粉权柄 {huafen_authority}）。")
+
+
 def create(doc: Any, now: float) -> tuple[bool, str]:
     """#凝聚无上法身：准仙帝级 + 修为/血气消耗。"""
     st = state_of(doc)
     if st["owned"]:
         return False, "你已凝聚无上法身（#法身状态 查看）。"
-    if authority_of(doc) < GATE_AUTHORITY:
-        return False, f"需准仙帝权柄（双轨境界 ≥{GATE_AUTHORITY}），当前 {authority_of(doc)}。"
+    route_ok, route_error = _creation_route_gate(doc)
+    if not route_ok:
+        return False, route_error
     # 原版：扣 10 纪元积累；本移植 W6-2 起纪元积累由时间长河/镇守产出，不足时回退资源消耗
     if era_of(doc) >= 10:
         doc.ext["era_points"] = era_of(doc) - 10
@@ -96,8 +110,10 @@ def travel(doc: Any, target: str, now: float) -> tuple[bool, str]:
         ok, why = plane.barrier_check(doc, st["plane"], target)
         if not ok:
             return False, why
-    elif plane.GATES[target] > authority_of(doc):
-        return False, f"【{target}】需双轨境界 ≥{plane.GATES[target]}，当前 {authority_of(doc)}。"
+    elif (not plane._target_realm_gate(doc, target)
+          and not plane.emperor_free_travel(doc, st["plane"], target)):
+        from .extra_cultivation import realm_authority_level
+        return False, f"【{target}】未达到原版路线等效位面准入门槛（当前权柄 {realm_authority_level(doc)}）。"
     if target == st["plane"]:
         return False, f"法身已驻【{target}】。"
     diff = abs(float(plane.LEVELS.get(target, 0)) - float(plane.LEVELS.get(st["plane"], 0)))
@@ -123,9 +139,10 @@ def begin_shangcang(doc: Any, row: Mapping, count: int, now: float) -> tuple[boo
         return False, "法身当前不在上苍之上，先 #法身穿梭 上苍之上。"
     if int(st["hp"]) <= 0:
         return False, "法身血量耗尽，先 #法身疗伤。"
-    if authority_of(doc) < sc_mod.GATE_AUTHORITY:
+    from .extra_cultivation import realm_authority_level
+    if realm_authority_level(doc) < 21:
         return False, (f"【{row.get('name')}】需仙帝权柄（{sc_mod.GATE_AUTHORITY} 档），"
-                       f"当前 {authority_of(doc)} 档。")
+                       f"当前路线等效权柄 {realm_authority_level(doc)}。")
     count = max(1, min(MAX_COUNT, int(count or 1)))
     unit = sc_mod.cost_of(row)
     total = {k: v * count for k, v in unit.items()}
@@ -909,7 +926,8 @@ def status_text(doc: Any, now: float) -> str:
     st = state_of(doc)
     if not st["owned"]:
         return (f"--- 无上法身 ---\n尚未凝聚。\n"
-                f"条件：双轨境界 ≥{GATE_AUTHORITY}、修为 {_format_game_number(CREATE_EXP)}、血气 {_format_game_number(CREATE_XUEQI)}\n"
+                f"条件：人体秘境第 20 境 / 仙古第 18 境 / 花粉等效准仙帝、"
+                f"修为 {_format_game_number(CREATE_EXP)}、血气 {_format_game_number(CREATE_XUEQI)}\n"
                 f"指令：#凝聚无上法身")
     guard = doc.ext.get("guard")
     guard_active = isinstance(guard, dict) and not guard.get("ended")
@@ -937,15 +955,15 @@ def status_text(doc: Any, now: float) -> str:
 
 ERA_CAP = 1000                # 原版 ERA_ACCUMULATION_CAPS 五档，本移植取单一上限
 CREATE_ERA_COST = 10
-GUARD_GATE = 50               # 原版权柄 21（仙帝）
+GUARD_GATE = 21               # 原版权柄 21（仙帝）
 GUARD_ERA_PER_HOUR = 10       # 原版 ETERNAL_GUARD_ERA_REWARD
 RIVER_GATE = GATE_AUTHORITY   # 原版权柄 20（准仙帝）
 RIVER_MINUTES = 15
 JIEHAI_MINUTES = 30
 JIEHAI_PRICE_SCALE = 0.001    # 原版 Price 1.5e8 / 1e7，按数值缩放对照表 ÷1000
 JIEHAI_SITES = {
-    "接引古殿": {"price": 150_000_000, "gate": 45, "best": "柳神法"},
-    "终极古地": {"price": 10_000_000, "gate": 50, "best": "大罗仙剑"},
+    "接引古殿": {"price": 150_000_000, "gate": 18, "best": "柳神法"},
+    "终极古地": {"price": 10_000_000, "gate": 21, "best": "大罗仙剑"},
 }
 SHENGXU_SITES = {            # 原版圣墟三级；本移植无花粉体系，改按位面门槛
     "小阴间": {"gate": 36, "price": 2_000_000},
@@ -1016,8 +1034,9 @@ def _ready(st: Mapping, doc: Any, gate: int) -> str | None:
         return "尚未凝聚法身，请发送 #凝聚无上法身。"
     if st["state"] == "行动中":
         return "法身正在行动中，请先 #法身沉迷收获 结算。"
-    if authority_of(doc) < gate:
-        return f"需双轨境界 ≥{gate}，当前 {authority_of(doc)}。"
+    from .extra_cultivation import realm_authority_level
+    if realm_authority_level(doc) < int(gate):
+        return f"需路线等效权柄 ≥{int(gate)}，当前 {realm_authority_level(doc)}。"
     if int(st["hp"]) <= 0:
         return "法身血量耗尽，先 #法身疗伤。"
     return None
@@ -1052,7 +1071,7 @@ def begin_jiehai(doc: Any, site: str, now: float, *,
         if str(place_definition.get("Grade") or "") != "界海":
             return False, "所选地点不属于当前界海探索范围。"
         info = {"price": max(0, int(place_definition.get("Price", 0) or 0)),
-                "gate": 50 if (site or "").strip() == "终极古地" else 45,
+                "gate": 21 if (site or "").strip() == "终极古地" else 18,
                 "best": str((place_definition.get("Best") or [""])[0]).strip("[]")}
     if not info:
         return False, f"界海地点仅：{'、'.join(JIEHAI_SITES)}（且只开放单次探索）"
@@ -1408,7 +1427,6 @@ def _settle_special(doc: Any, st: dict, act: dict, now: float, rng: random.Rando
                     ) -> tuple[bool, str, dict[str, int], list[str]]:
     """Settle Fashan-specific routes; Shengxu requires the shared real battle engine."""
     kind = act["kind"]
-    realm = authority_of(doc) + 1
     lines = [f"--- 法身{kind}结算 ---"]
     if kind == "上苍之上":
         # 原版 startFashanShangcang：逐轮胜率判定 → 四档池掉落 → 胜场/纪元进度写 ext["shangcang"]；
@@ -1591,8 +1609,9 @@ def start_guard(doc: Any, now: float, actor: str = "fashan") -> tuple[bool, str]
     g = doc.ext.get("guard")
     if isinstance(g, dict) and not g.get("ended"):
         return False, "已在镇守中（双身不重复领取，#永恒镇守状态 查看）。"
-    if authority_of(doc) < GUARD_GATE:
-        return False, f"镇守需仙帝权柄（双轨境界 ≥{GUARD_GATE}），当前 {authority_of(doc)}。"
+    from .extra_cultivation import realm_authority_level
+    if realm_authority_level(doc) < 21:
+        return False, f"镇守需仙帝路线权柄 ≥21，当前 {realm_authority_level(doc)}。"
     if actor == "fashan":
         st = state_of(doc)
         if not st["owned"]:

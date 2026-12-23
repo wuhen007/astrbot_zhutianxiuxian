@@ -177,6 +177,20 @@ def current_node(st: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def mijing_gate_state(doc: Any, realm_id: int) -> dict[str, Any]:
+    """Original Mijing route gates for thunder, Red Dust, and Immortal King stages."""
+    index = {11: 0, 12: 1, 13: 2, 14: 3, 15: 4, 17: 5, 18: 6, 19: 7}.get(
+        int(realm_id))
+    if index is None:
+        return {"ok": True, "rule": None, "exp": 0, "target": 0}
+    node = DAO_NODES[index]
+    state = state_of(doc)
+    progress = (int(node["exp"]) if str(node["name"]) in set(state.get("completed") or [])
+                else min(int(node["exp"]), max(0, _node_exp(state, str(node["name"])))) )
+    return {"ok": progress >= int(node["exp"]), "rule": node,
+            "exp": progress, "target": int(node["exp"])}
+
+
 def free_enlightenment(doc: PlayerDoc, world: Mapping[str, Any], now: float,
                        rng: random.Random | None = None) -> str:
     """Source Bodhi effect: free guaranteed doubled progress on the selected DAO route."""
@@ -640,8 +654,36 @@ def _stage_label(st: Mapping[str, Any], node: Mapping[str, Any]) -> str:
 
 
 
-def panel(doc: Any) -> str:
-    """#我的道途：己道节点进度与寿元。"""
+def panel(doc: Any, now: float | None = None) -> str:
+    """#我的道途: display the selected cultivation route's actual DAO state."""
+    now = time.time() if now is None else float(now)
+    from . import extra_cultivation
+    route = extra_cultivation.active_route(doc)
+    if route == "xiangu":
+        level = extra_cultivation.level_of(doc, "xiangu")
+        path = xiangu_state_of(doc)
+        node = next((row for row in XIANGU_DAO_NODES if int(row["realm_id"]) == level), None)
+        lines = ["--- 仙古今世法·悟道 ---", f"仙古境界：第 {level} 境"]
+        if node is None:
+            lines.append("当前仙古境界没有单独的悟道节点；后续关隘依该境专属路线推进。")
+        else:
+            current = min(int(node["exp"]), max(0, int(path["exp"].get(node["key"], 0) or 0)))
+            costs = xiangu_costs_of(doc)
+            lines.append(f"当前节点：【{node['name']}】{stage_of(current, int(node['exp']))}｜道则 {current}/{node['exp']}")
+            lines.append("单次资源参考："
+                         f"潜力 {costs['potential']}｜修为/血气各 {_format_game_number(costs['exp'])}｜"
+                         f"寿元 {_format_game_number(costs['shouyuan'])} 年｜元神 {_format_game_number(costs['spirit'])}")
+            lines.append(f"今日已悟 {path.get('count', 0)}/{DAILY_LIMIT} 次。")
+        completed = [row["name"] for row in XIANGU_DAO_NODES
+                     if int(path["exp"].get(row["key"], 0) or 0) >= int(row["exp"])]
+        if completed:
+            lines.append("已圆满：" + "、".join(completed))
+        lines.append("用法：#悟道 ｜ #我的道途")
+        return "\n".join(lines)
+    if route == "huafen":
+        from . import flower
+        return flower.panel(doc, now)
+
     st = state_of(doc)
     node = current_node(st)
     shouyuan = int(float((getattr(doc, "ext", {}) or {}).get("shouyuan", 0) or 0))

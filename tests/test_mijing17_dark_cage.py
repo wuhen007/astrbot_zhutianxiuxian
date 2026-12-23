@@ -41,7 +41,7 @@ def test_success_advances_and_charges_both_pools():
     text = "\n".join(result["messages"])
     assert "证道成功！当前时代：天命时代" in text
     assert "基础消耗：32,768,000" in text
-    assert "证道体系境界：" + flower.LEVELS[17] in text
+    assert "证道体系境界：仙道领域——仙王" in text
     assert "黑暗牢笼" not in doc.ext
 
 

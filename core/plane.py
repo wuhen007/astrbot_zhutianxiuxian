@@ -322,9 +322,12 @@ def _meets(doc: Any, gate: int) -> bool:
 # ---------------------------------------------------------------- W7-5b 维度壁垒 / 刻画 / 毁灭
 
 def dim_tier(doc: Any) -> int:
-    """双轨权柄 → 原版 0-25 破界档（63 境折 25 档，区别于 authority_21 的 0-21 映射）。"""
-    from .authority import authority_of
-    return min(25, authority_of(doc) * 25 // 63)
+    """Route-equivalent authority → the source's independent dimension power."""
+    from .extra_cultivation import realm_authority_level
+    authority = realm_authority_level(doc)
+    if authority >= 25:
+        return 25
+    return authority if authority in BREAKING_POWER else 0
 
 
 def breaking_power(doc: Any) -> int:

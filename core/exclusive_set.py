@@ -27,7 +27,6 @@ import random
 import time
 from typing import Any, Mapping
 
-from .wallet import authority as _authority
 from .player import PlayerDoc
 
 EXT_KEY = "excl"
@@ -80,8 +79,10 @@ def _lg_name(doc: Any) -> str:
 
 
 def _gate(doc: Any, line_name: str) -> str | None:
-    if _authority(doc) < GATE_AUTH:
-        return f"{line_name}需权柄 ≥{GATE_AUTH}（仙王级），当前 {_authority(doc)}。"
+    from .extra_cultivation import realm_authority_level
+    authority = realm_authority_level(doc)
+    if authority < GATE_AUTH:
+        return f"{line_name}需路线等效权柄 ≥{GATE_AUTH}（仙王级），当前 {authority}。"
     if line_name == WANHUA_NAME and "万化天魔" not in _lg_name(doc):
         return "万化天魔路限【无相·万化天魔体】行走。"
     if line_name == ZHONGYAN_NAME and "终焉神魔" not in _lg_name(doc):

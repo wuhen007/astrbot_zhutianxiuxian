@@ -42,6 +42,9 @@ GATE_BIG = 19                    # 原版 22 祭道
 GATE_FINALE = 21                 # 原版 23 祭道之上（本移植满档）
 GATE_QUASI_EMPEROR = GATE_SMALL - 1  # 原版大祭允许权柄 20 的准仙帝
 GATE_YONGJI = 16                 # 低于此档且在被毁位面 → 记入永寂名单
+SOURCE_GATE_QUASI_EMPEROR = 20
+SOURCE_GATE_EMPEROR = 21
+SOURCE_GATE_SACRIFICE = 22
 
 HIGHLAND = "厄土高原"
 # 可毁位面：不含「凡间」（默认位面，毁掉会卡死全部旅行）与高维位面
@@ -297,14 +300,31 @@ def close_event(w: dict, typ: str, years: int, now: float, is_admin: bool,
 
 def get_encounter(doc: Any, typ: str, first: bool = False) -> dict[str, Any]:
     """按原版权柄档选择真实敌方人数与属性倍率。"""
-    tier = authority_mod.authority_21(doc)
+    try:
+        from . import extra_cultivation
+        tier = extra_cultivation.realm_authority_level(doc)
+        source_route_authority = tier
+    except (ImportError, AttributeError, TypeError, ValueError):
+        tier = authority_mod.authority_21(doc)
+        source_route_authority = 0
     if typ == "small":
-        if tier < GATE_SMALL:
+        allowed = (source_route_authority >= SOURCE_GATE_EMPEROR
+                   if source_route_authority else tier >= GATE_SMALL)
+        if not allowed:
             return {"allowed": False, "reason": "npc_front" if first else "realm",
                     "authority": tier, "first": first}
         return {"allowed": True, "enemy_type": "immortal_emperor",
                 "enemy_count": SMALL_EMPEROR_COUNT, "stat_scale": 3, "first": first}
-    if tier >= GATE_BIG:
+    if source_route_authority:
+        if source_route_authority >= SOURCE_GATE_SACRIFICE:
+            enemy_type, scale = "ancestor", 5
+        elif source_route_authority >= SOURCE_GATE_EMPEROR:
+            enemy_type, scale = "immortal_emperor", 3
+        elif source_route_authority >= SOURCE_GATE_QUASI_EMPEROR:
+            enemy_type, scale = "quasi_immortal_emperor", 2
+        else:
+            return {"allowed": False, "reason": "realm", "authority": tier, "first": first}
+    elif tier >= GATE_BIG:
         enemy_type, scale = "ancestor", 5
     elif tier >= GATE_SMALL:
         enemy_type, scale = "immortal_emperor", 3
@@ -400,7 +420,28 @@ def _transcended(doc: Any) -> bool:
 
 
 def _player_tier(doc: Any) -> int:
-    return GATE_FINALE if _transcended(doc) else authority_mod.authority_21(doc)
+    if _transcended(doc):
+        return GATE_FINALE
+    source_tier = _selected_route_authority(doc)
+    if source_tier >= 23:
+        return GATE_FINALE
+    if source_tier >= SOURCE_GATE_SACRIFICE:
+        return GATE_BIG
+    if source_tier >= SOURCE_GATE_EMPEROR:
+        return GATE_SMALL
+    if source_tier >= SOURCE_GATE_QUASI_EMPEROR:
+        return GATE_QUASI_EMPEROR
+    return authority_mod.authority_21(doc)
+
+
+def _selected_route_authority(doc: Any) -> int:
+    """Return the source 1..24 authority for the explicitly maintained route."""
+    try:
+        from . import extra_cultivation
+        route = extra_cultivation.selected_track(doc) or extra_cultivation.realm_authority_path(doc)
+        return extra_cultivation.authority_level(doc, route) + 1
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return 0
 
 
 def apply_strange_sacrifice_victory(doc: Any, encounter: Mapping, killed_count: int) -> dict[str, int]:
@@ -465,7 +506,7 @@ def apply_strange_sacrifice_defeat(doc: Any, now: float, rng: random.Random,
         pass
     if _rewrite_with_eternal_map(doc, now):
         return {"rewritten": True, "destroyed_lines": []}
-    if enemy_type == "ancestor" and _player_tier(doc) == GATE_BIG:
+    if enemy_type == "ancestor" and _selected_route_authority(doc) == 22:
         st = state_of(doc)
         bubble = st.get("bubble")
         if not isinstance(bubble, Mapping) or bubble.get("status") != "bubble":
@@ -529,12 +570,46 @@ def escape_bubble(doc: Any, now: float, hp_max: int) -> tuple[bool, str]:
     ready = max(float(bubble.get("ready_at") or 0), float(bubble.get("started_at") or 0) + BUBBLE_SECONDS)
     if now < ready:
         return False, f"泡影尚未解脱，还需 {int(ready - now) // 60} 分钟。"
+    route = str(bubble.get("route") or "")
+    if route not in ("mijing", "xiangu", "huafen"):
+        return False, "空间泡影缺少有效的主修路线凭据，请联系管理员检查存档。"
     bubble.update({"status": "transcended", "completed_at": now})
+    from . import extra_cultivation
+    current_level = extra_cultivation.level_of(doc, route)
+    target_level = 23 if route == "mijing" else 24
+    if current_level < target_level:
+        extra_cultivation.set_level(doc, route, target_level)
     st["deathlock_until"] = 0.0
     doc.state = "空闲"
     doc.ext["hp"] = max(1, int(hp_max))
     doc.ext["sacrifice_status"] = "祭道之上·超脱一切"
-    return True, "【泡影挣脱】你踏入祭道之上，真身与道果重归现世。"
+    return True, (f"【泡影挣脱】你踏入祭道之上，真身与道果重归现世。"
+                  f"{extra_cultivation.TRACK_NAMES[route]}路线承接至第 "
+                  f"{extra_cultivation.level_of(doc, route)} 境。")
+
+
+def bubble_status_text(doc: Any, now: float | None = None) -> str:
+    now = time.time() if now is None else float(now)
+    st = state_of(doc)
+    bubble = st.get("bubble")
+    if not isinstance(bubble, Mapping):
+        return "当前没有始祖永祭留下的空间泡影记录。"
+    route = str(bubble.get("route") or "")
+    try:
+        from . import extra_cultivation
+        route_name = extra_cultivation.TRACK_NAMES.get(route, route or "未知路线")
+    except (ImportError, AttributeError, TypeError, ValueError):
+        route_name = route or "未知路线"
+    if bubble.get("status") == "transcended":
+        return f"【空间泡影·已挣脱】绑定路线：{route_name}。"
+    ready = max(float(bubble.get("ready_at") or 0),
+                float(bubble.get("started_at") or 0) + BUBBLE_SECONDS)
+    left = max(0, int(ready - now))
+    if left:
+        return (f"【始祖永祭·空间泡影】绑定路线：{route_name}｜"
+                f"还需 {left // 60} 分 {left % 60} 秒；届时发送 #挣脱空间泡影。")
+    return (f"【始祖永祭·空间泡影】绑定路线：{route_name}｜现实 720 分钟已满，"
+            "发送 #挣脱空间泡影结算并晋升祭道之上。")
 
 
 def settle_player(doc: Any, outcome: Mapping[str, Any], now: float,

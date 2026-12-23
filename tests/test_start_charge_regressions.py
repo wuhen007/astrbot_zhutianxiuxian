@@ -131,14 +131,15 @@ class StartChargeRegressions(unittest.IsolatedAsyncioTestCase):
         return routes, replies, old_charge.call_count
 
     async def test_explicit_xiangu_uses_independent_route_before_main_cap(self):
-        doc = await self._save(realm_index=10, ext={"extra_track": "xiangu"})
+        doc = await self._save(realm_index=41, physique_index=41,
+                               ext={"extra_track": "xiangu"})
         routes, replies, old_calls = await self._charge_route(doc)
         self.assertEqual(routes, [("xiangu", doc.uid)])
         self.assertEqual(replies, ["XIANGU_ROUTE"])
         self.assertEqual(old_calls, 0)
 
     async def test_capped_unselected_legacy_save_enters_xiangu_charge(self):
-        doc = await self._save(realm_index=self.main.dz_mod.REALM_CAP)
+        doc = await self._save(realm_index=self.main.dz_mod.REALM_CAP, physique_index=41)
         routes, replies, old_calls = await self._charge_route(doc)
         self.assertEqual(routes, [("xiangu", doc.uid)])
         self.assertEqual(replies, ["XIANGU_ROUTE"])

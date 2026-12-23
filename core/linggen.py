@@ -133,6 +133,11 @@ def refine(
         # 灵根觉醒是玩家已投入的成长进度，洗髓更换灵根时继续保留。
         new["awaken"] = awaken_level(old)
     d.ext["linggen"] = new
+    # Saint-body Secret progress and its learned technique are root-qualified.
+    # Reconcile them on the same copied player that receives the washed root so
+    # callers can persist the root and cleanup together in one transaction.
+    from . import bloodline
+    bloodline.state_of(d)
     return (dict(old) if old else None), new, d
 
 

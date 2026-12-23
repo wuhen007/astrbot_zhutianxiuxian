@@ -54,6 +54,18 @@ SUTRA_COST = 1_000_000
 SUTRA_GATE = 16                   # 大帝权柄
 UNIQUE_COST = 50_000_000          # 原 2.1 万亿 两级折算
 
+OWN_WAY_CREATION_REALMS = {"mijing": 13, "xiangu": 12, "huafen": 12}
+OWN_WAY_STAGE_REALMS = {
+    1: {"mijing": 14, "xiangu": 13, "huafen": 13},
+    2: {"mijing": 15, "xiangu": 14, "huafen": 14},
+    3: {"mijing": 16, "xiangu": 15, "huafen": 15},
+    4: {"mijing": 17, "xiangu": 16, "huafen": 17},
+    5: {"mijing": 18, "xiangu": 17, "huafen": 18},
+    6: {"mijing": 20, "xiangu": 21, "huafen": 21},
+    7: {"mijing": 21, "xiangu": 22, "huafen": 22},
+    8: {"mijing": 22, "xiangu": 23, "huafen": 23},
+}
+
 # (段名, 起段, 止段, 消耗乘数)
 STAGES: tuple[tuple[str, int, int, int], ...] = (
     ("道基虚道", 0, 10, 1), ("道基实道", 11, 50, 2), ("圣道", 51, 120, 4),
@@ -398,11 +410,16 @@ def create(doc: PlayerDoc, typ: str, name: str, now: float | None = None,
     name = (name or "").strip()
     if not (2 <= len(name) <= 6):
         return False, "道名 2~6 字，例：#创造自身之道 攻伐 杀伐剑道。"
-    if _authority(doc) < CREATE_GATE:
-        return False, f"创造自身之道需权柄 ≥{CREATE_GATE}（圣人王折算），当前 {_authority(doc)}。"
+    from . import extra_cultivation
+    route = extra_cultivation.active_route(doc)
+    required_realm = OWN_WAY_CREATION_REALMS.get(route, OWN_WAY_CREATION_REALMS["mijing"])
+    current_realm = extra_cultivation.level_of(doc, route)
+    if current_realm < required_realm:
+        return False, (f"创造自身之道需{extra_cultivation.TRACK_NAMES[route]}达到第 {required_realm} 境，"
+                       f"当前第 {current_realm} 境。")
     ok, why = _wound_zero(doc)
     if not ok:
-        return False, why, {}
+        return False, why
     if str(getattr(doc, "state", "空闲") or "空闲") != "空闲":
         return False, "开创大道需凝神静修 30 分钟；当前正在其他行动中，请结束后再试。"
     if _pay_potential(doc, 200):
@@ -413,7 +430,7 @@ def create(doc: PlayerDoc, typ: str, name: str, now: float | None = None,
         ext = getattr(doc, "ext", {})
         ext["potential"] = float(ext.get("potential", 0) or 0) + 200
         return False, err
-    st["type"], st["name"], st["created_at"] = typ, name, now
+    st["type"], st["name"], st["created_at"], st["route"] = typ, name, now, route
     st["skill"] = create_own_way_skill(typ, name, str(getattr(doc, "name", "") or doc.uid),
                                         str(doc.uid), now)
     save(doc, st)
@@ -498,6 +515,15 @@ def breakthrough(doc: PlayerDoc, now: float | None = None) -> tuple[bool, str]:
         return False, f"当前第 {seg} 段（{sname}）未至境巅——先 #修炼自身之道*次数。"
     nxt_seg = seg + 1
     nxt_name, nxt_mult = stage_of(nxt_seg)
+    from . import extra_cultivation
+    route = str(st.get("route") or extra_cultivation.active_route(doc))
+    stage_index = 8 if nxt_seg >= JIDAO_STAGE[1] else next(
+        (index for index, (_name, low, high, _mult)
+         in enumerate(STAGES) if low <= nxt_seg <= high), 0)
+    required_realm = OWN_WAY_STAGE_REALMS.get(stage_index, {}).get(route)
+    if required_realm and extra_cultivation.level_of(doc, route) < required_realm:
+        return False, (f"自身之道进入「{nxt_name}」需{extra_cultivation.TRACK_NAMES[route]}达到第 "
+                       f"{required_realm} 境；当前第 {extra_cultivation.level_of(doc, route)} 境。")
     cost = 500_000 * nxt_mult
     if _pay_potential(doc, 50 * nxt_mult):
         return False, f"【大道突破·仙道潜力不足】突破需仙道潜力 {50 * nxt_mult} 点。"
@@ -534,8 +560,17 @@ def emperor_sutra(doc: PlayerDoc, name: str, now: float | None = None,
     existing_sutra = authored_sutra_name(doc) or str(st.get("sutra") or "")
     if existing_sutra:
         return False, f"你已著就帝经《{existing_sutra}》——一人一部，万古不刊。", {}
-    if _authority(doc) < SUTRA_GATE:
-        return False, f"著帝经需权柄 ≥{SUTRA_GATE}（大帝折算），当前 {_authority(doc)}。", {}
+    from . import extra_cultivation
+    route = str(st.get("route") or extra_cultivation.active_route(doc))
+    selected_route = extra_cultivation.selected_track(doc)
+    if selected_route and selected_route != route:
+        return False, (f"自创体系绑定「{extra_cultivation.TRACK_NAMES.get(route, route)}」，"
+                       f"当前主修为「{extra_cultivation.TRACK_NAMES[selected_route]}」；"
+                       "需先恢复同一修炼路线。"), {}
+    route_power = extra_cultivation.route_authority(doc, route)
+    if route_power < SUTRA_GATE:
+        return False, (f"著帝经需{extra_cultivation.TRACK_NAMES[route]}达到等效权柄 "
+                       f"≥{SUTRA_GATE}（大帝折算），当前 {route_power}。"), {}
     name = (name or "").strip().strip("《》")
     if not (1 <= len(name) <= 10):
         return False, "帝经名需为 1~10 字，例：#创造帝经 岁月剑经。", {}
@@ -624,12 +659,33 @@ def sacrifice(doc: PlayerDoc, reg: Mapping[str, Any], now: float | None = None,
     now = time.time() if now is None else float(now)
     rng = rng or random.Random()
     st = state_of(doc)
+    route = str(st.get("route") or "").strip()
+    from . import extra_cultivation as extra_route
+    selected_route = extra_route.selected_track(doc)
+    if route not in ("mijing", "xiangu", "huafen"):
+        route = selected_route or extra_route.realm_authority_path(doc)
+    elif selected_route and selected_route != route:
+        return False, (f"自身之道绑定「{extra_route.TRACK_NAMES.get(route, route)}」，"
+                       f"当前主修为「{extra_route.TRACK_NAMES[selected_route]}」；"
+                       "需先恢复同一修炼路线，祭道未扣资源。"), {}
     if st.get("jidao"):
         return False, "你已祭道——祭尽诸我，万道唯余己身。", {}
     if not _reached(doc):
         return False, "祭道需先 #证道成帝（路尽级仙帝）。", {}
-    if st["seg"] < JIDAO_SEG:
-        return False, f"祭道需自身之道修炼 ≥{JIDAO_SEG} 段（当前 {st['seg']}）——#修炼自身之道。", {}
+    route_level = extra_route.level_of(doc, route)
+    route_authority = extra_route.authority_level(doc, route) + 1
+    from . import selfdao as selfdao_mod
+    system_route = str(selfdao_mod.state_of(doc).get("route") or "").strip()
+    if system_route and system_route != route:
+        return False, (f"自创体系绑定「{extra_route.TRACK_NAMES.get(system_route, system_route)}」，"
+                       f"不能用于「{extra_route.TRACK_NAMES[route]}」祭道；本次未扣资源。"), {}
+    if route_authority != 21:
+        return False, (f"祭道需当前主修路线達到祭道前的路尽仙帝境（等效权柄 21）；"
+                       f"当前{extra_route.TRACK_NAMES[route]}第 {route_level} 境。"), {}
+    cultivation_count = int(st.get("cultivation_count", st["seg"]) or 0)
+    if st["seg"] < 431 or cultivation_count < 400:
+        return False, (f"祭道需自身之道进入仙帝阶段（第 431 段起）且累计修炼 400 次；"
+                       f"当前第 {st['seg']} 段、累计 {cultivation_count} 次。"), {}
     try:
         from . import selfdao as _sd
         if _sd.state_of(doc)["layers"] < 10:
@@ -642,6 +698,13 @@ def sacrifice(doc: PlayerDoc, reg: Mapping[str, Any], now: float | None = None,
             return False, "祭道需道心圆满（红尘仙道节点圆满）——#悟道。", {}
     except Exception:
         pass
+    try:
+        from . import selfdao as _sd
+        attempts = int(_sd.state_of(doc).get("sacrifice_attempts", 0) or 0)
+    except Exception:
+        attempts = 0
+    if attempts < 10:
+        return False, f"祭道需完成仙帝阶段十次独立己道推演（当前 {attempts}/10）——#推演己道。", {}
     emperors = list((reg or {}).get("emperors") or [])
     if len(emperors) < 10:
         return False, (f"祭道需当世证道者 ≥10 位镇压万道（现 {len(emperors)} 位）——"
@@ -658,15 +721,42 @@ def sacrifice(doc: PlayerDoc, reg: Mapping[str, Any], now: float | None = None,
     if rng.random() >= chance:
         doc.exp = int(doc.exp * 0.5)
         _set_xueqi(doc, int(_xueqi(doc) * 0.5))
+        # Source `zhengdaotixi.js` reverts the Mijing route to level 20 and
+        # Xiangu/Flower routes to level 21 after the failed Sacrifice attempt.
+        extra_route.set_level(doc, route, max(1, route_level - 1))
+        try:
+            from . import worldline
+            line = worldline.state_of(doc)
+            records = line.get("tribulations") if isinstance(line.get("tribulations"), dict) else {}
+            if isinstance(records, dict):
+                records.pop(route, None)
+            line.setdefault("history", []).append({
+                "type": "帝路资格", "result": "revoked", "route": route,
+                "at": float(now), "reason": "祭道失败"})
+            line["history"] = line["history"][-worldline.MAX_HISTORY:]
+        except Exception:
+            pass
         try:
             from . import zhengdao as _dz
             _dz.add_wounds(doc, 2.0, "祭道失败·厄土低语", now)
         except Exception:
             pass
+        try:
+            from . import selfdao as _sd
+            deduction = _sd.state_of(doc)
+            deduction["layers"] = 0
+            deduction["sacrifice_attempts"] = 0
+            deduction["death_until"] = 0.0
+            _sd.save(doc, deduction)
+        except Exception:
+            pass
         return True, ("【祭道 · 失败】厄土始祖自高原投来一瞥——祭台崩碎，"
-                      "修为血气折半、道伤 +2。\n大道未成，先求生。"), {}
+                      f"修为血气折半、道伤 +2；{extra_route.TRACK_NAMES[route]}跌落至第 "
+                      f"{extra_route.level_of(doc, route)} 境，破王成帝凭据失效。\n"
+                      "大道未成，先求生。"), {}
     st["jidao"] = True
     save(doc, st)
+    target = extra_route.advance_track(doc, route)
     try:
         from . import zhengdao as _dz
         _s = _dz.state_of(doc, now)
@@ -676,16 +766,28 @@ def sacrifice(doc: PlayerDoc, reg: Mapping[str, Any], now: float | None = None,
         pass
     return True, ("≡≡≡ 祭 道 ≡≡≡\n"
                   "以自身之道为祭，祭尽诸我——万道寂灭，唯你独尊。\n"
-                  "帝威拉满（+200%）｜境界：【祭道】。\n"
+                  f"帝威拉满（+200%）｜{extra_route.TRACK_NAMES[route]}晋升至第 {target} 境·祭道。\n"
                   "集齐 #唯一道之上 之资，可再问鼎那最后一步。"), {}
 
 
 def _reached(doc: Any) -> bool:
     try:
         from . import zhengdao as _dz
-        return bool(_dz.state_of(doc).get("reached"))
+        if _dz.state_of(doc).get("reached"):
+            return True
     except Exception:
-        return False
+        pass
+    try:
+        from . import extra_cultivation
+        route = extra_cultivation.selected_track(doc)
+        if route:
+            # Original Mijing/Ancient/Flower route level 21 is the shared
+            # Immortal Emperor authority gate for sacrifice; do not require the
+            # Mijing-only global Emperor receipt on the other two source routes.
+            return extra_cultivation.authority_level(doc, route) + 1 >= 21
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return False
 
 
 # ---------------------------------------------------------------- 唯一道之上
@@ -695,10 +797,38 @@ def unique_dao(doc: PlayerDoc, reg: dict[str, Any], now: float | None = None,
     """#唯一道之上：七项前置检查（差一项都会被拦）。返回 (ok,msg,delta,reg)。"""
     now = time.time() if now is None else float(now)
     st = state_of(doc)
+    route = str(st.get("route") or "").strip()
+    from . import extra_cultivation
+    selected_route = extra_cultivation.selected_track(doc)
+    if route not in extra_cultivation.TRACKS:
+        route = selected_route or extra_cultivation.realm_authority_path(doc)
+    elif selected_route and selected_route != route:
+        return False, (f"自身之道绑定「{extra_cultivation.TRACK_NAMES.get(route, route)}」，"
+                       f"当前主修为「{extra_cultivation.TRACK_NAMES[selected_route]}」；"
+                       "需先恢复同一修炼路线。"), {}, reg
+    route_level = extra_cultivation.level_of(doc, route)
+    route_authority = extra_cultivation.authority_level(doc, route) + 1
+    selfdao_state = (getattr(doc, "ext", {}) or {}).get("selfdao")
+    selfdao_state = selfdao_state if isinstance(selfdao_state, Mapping) else {}
+    system_route = str(selfdao_state.get("route") or "").strip()
+    if system_route and system_route != route:
+        return False, (f"自创体系绑定「{extra_cultivation.TRACK_NAMES.get(system_route, system_route)}」，"
+                       f"不能用于「{extra_cultivation.TRACK_NAMES[route]}」唯一道之上。"), {}, reg
     if st.get("unique"):
         return False, "你已立于唯一道之上——诸天万界，再无 higher。", {}, reg
+    existing_holder = str((reg or {}).get("unique_holder") or "")
+    if existing_holder and existing_holder != str(getattr(doc, "uid", "") or ""):
+        return False, "唯一道之上已有道友证得，此世唯一席位已定。", {}, reg
+    if route_authority != 23:
+        return False, (f"唯一道之上需先立于祭道之上（等效权柄 23）；"
+                       f"当前{extra_cultivation.TRACK_NAMES[route]}第 {route_level} 境。"), {}, reg
     if not st.get("jidao"):
         return False, "需已达「祭道」——先 #祭道。", {}, reg
+    from . import sacrifice as sacrifice_mod
+    bubble = sacrifice_mod.state_of(doc).get("bubble")
+    if not isinstance(bubble, Mapping) or bubble.get("status") != "transcended" \
+            or str(bubble.get("route") or "") != route:
+        return False, "需先经历本人祭道路线的始祖永祭，并在 720 分钟后挣脱「#空间泡影」。", {}, reg
     dt = (getattr(doc, "ext", {}) or {}).get("daotreasure")
     dt = dt if isinstance(dt, Mapping) else {}
     if not dt.get("owned"):
@@ -716,6 +846,7 @@ def unique_dao(doc: PlayerDoc, reg: dict[str, Any], now: float | None = None,
         return False, err, {}, reg
     st["unique"] = True
     save(doc, st)
+    target = extra_cultivation.advance_track(doc, route)
     r = dict(reg or {})
     r["unique_holder"] = str(getattr(doc, "uid", "") or "")
     r.setdefault("emperors", [])
@@ -725,7 +856,8 @@ def unique_dao(doc: PlayerDoc, reg: dict[str, Any], now: float | None = None,
     return True, ("≡≡≡ 唯 一 道 之 上 ≡≡≡\n"
                   "祭尽诸我之后，你把「道」本身也祭了——\n"
                   "自此诸天万界，唯此一道，唯一人立。\n"
-                  "境界称号与道果：「唯一道之上」｜气血补满｜此位诸天唯一。"), {}, r
+                  f"境界：{extra_cultivation.TRACK_NAMES[route]}第 {target} 境·唯一道之上｜"
+                  "气血补满｜此位诸天唯一。"), {}, r
 
 
 def panel(doc: Any) -> str:

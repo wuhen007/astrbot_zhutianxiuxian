@@ -562,6 +562,8 @@ def use_item(
             "eff": 0.01, "法球倍率": 0.01,
             "攻击": 0, "防御": 0, "生命": 0, "生命本源": 0, "稀有度": 1,
         })
+        from . import bloodline as _bloodline
+        _bloodline.state_of(d)
         parts.append("灵根重塑为「垃圾五灵根」，获得证道成帝资格")
         consume_qty = 1
 
@@ -580,6 +582,8 @@ def use_item(
         if isinstance(old_root, Mapping):
             target["awaken"] = _lg.awaken_level(old_root)
         d.ext["linggen"] = target
+        from . import bloodline as _bloodline
+        _bloodline.state_of(d)
         parts.append("灵根重塑为「天五灵根」，获得证道成帝资格")
         consume_qty = 1
 

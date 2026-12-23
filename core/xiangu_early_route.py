@@ -63,6 +63,14 @@ _BLOOD_TYPES = (
     "朱雀真血", "狻猊真血", "饕餮真血", "真龙真血", "真凰真血",
     "鲲鹏真血", "雷帝真血", "朱厌真血", "螭龙真血",
 )
+_EXTREME_GATE_BLOODS = frozenset({
+    "朱雀真血", "狻猊真血", "饕餮真血", "雷帝真血", "朱厌真血", "螭龙真血",
+})
+_OPENING_BLOODS = ("朱厌真血", "螭龙真血", "饕餮真血", "穷奇真血")
+_OPENING_TECHNIQUES = (
+    "青鳞鹰宝术", "狻猊宝术", "朱雀宝术", "饕餮宝术", "穷奇宝术", "朱厌宝术",
+    "原始真解", "鲲鹏宝术", "真凰宝术", "雷帝宝术", "草字剑诀", "六道轮回天功", "柳神法",
+)
 
 _DONGTIAN_MATERIALS = {
     "猴儿酒": 10,
@@ -150,14 +158,10 @@ def _route_level(doc: Any) -> int:
 
 
 def _route_state(doc: Any) -> dict[str, Any]:
-    state = extra_cultivation.state_of(doc)
-    selected = state.get("selected_track")
-    if selected not in (None, "xiangu"):
-        raise ValueError(f"当前已选择{extra_cultivation.TRACK_NAMES.get(selected, selected)}，不能兼修仙古今世法。")
-    ok, reason = extra_cultivation.select_track(doc, "xiangu")
+    ok, reason, _level = extra_cultivation.begin_track(doc, "xiangu")
     if not ok:
         raise ValueError(reason)
-    return state
+    return extra_cultivation.state_of(doc)
 
 
 def _set_level(doc: Any, target: int) -> None:
@@ -352,24 +356,52 @@ def breakthrough(doc: Any, inventory: Mapping[str, Any] | None = None, *,
     inventory = inventory or {}
     rng = rng or random.Random()
     try:
+        entered, entry_message, _entry_level = extra_cultivation.begin_track(source, "xiangu")
+        if not entered:
+            return False, entry_message, {}, source
         current = _route_level(source)
     except Exception as exc:
         return False, f"仙古路线状态异常：{exc}", {}, source
-    if current < 2 or current > 7:
-        return False, f"当前仙古境界为 {_REALM_NAMES.get(current, f'第{current}境')}，早期冲关仅处理第 2 至第 7 境。", {}, source
+    if current < 1 or current > 7:
+        return False, f"当前仙古境界为 {_REALM_NAMES.get(current, f'第{current}境')}，早期冲关仅处理第 1 至第 7 境。", {}, source
+    if current == 1 and extreme:
+        return False, "【搬血境·极境未开】普通人踏入仙古路线须先使用「#冲关」完成搬血；本次未扣资源。", {}, source
 
     try:
         required_potential = _question_cost(source, POTENTIAL_COST, now)
         if _potential(source) < required_potential:
             return False, f"【仙道潜力不足】本次冲关需 {required_potential} 点，当前 {_potential(source)}。", {}, source
 
+        extreme_stage = {2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7}.get(current)
+        if extreme and extreme_stage is not None and extreme_stage in _extreme_ids(source):
+            return False, f"【第 {extreme_stage} 境极境已成】无需重复修炼，不扣资源。", {}, source
+
         delta: dict[str, int] = {}
         learned = _learned(source)
+        if current == 1:
+            blood = next((name for name in _OPENING_BLOODS
+                          if _inventory_count(inventory, name) > 0), "")
+            if not blood:
+                return False, "【搬血未成】需先得到朱厌、螭龙、饕餮或穷奇真血之一。", {}, source
+            technique = next((name for name in _OPENING_TECHNIQUES if name in learned), "")
+            if not technique:
+                return False, "【搬血未成】需先参悟一种太古宝术或完整古经，方能熔炼骨文于血。", {}, source
+            blood_cost = _question_cost(source, BASE_COST, now)
+            if xueqi(source) < blood_cost:
+                return False, (f"【搬血本源不足】需血气 {_format_number(blood_cost)}，"
+                               f"当前 {_format_number(xueqi(source))}。"), {}, source
+            set_xueqi(source, xueqi(source) - blood_cost)
+            delta[blood] = -1
+            ok, msg, delta, updated = _success(source, 1, 2, now, delta)
+            return ok, msg + f"；消耗血气 {_format_number(blood_cost)} 与【{blood}】×1", delta, updated
+
         if current == 2 and extreme:
             # 原版特殊体质仅免除血气门槛，真血仍必须三种。
             blood_types = [name for name in _BLOOD_TYPES if _inventory_count(inventory, name) > 0]
-            if len(blood_types) < 3:
-                return False, f"【搬血极境·条件不足】需九种太古遗种真血中任三种，当前仅 {len(blood_types)} 种。", {}, source
+            gate_bloods = [name for name in blood_types if name in _EXTREME_GATE_BLOODS]
+            if len(gate_bloods) < 3:
+                return False, ("【搬血极境·条件不足】准入需朱雀、狻猊、饕餮、雷帝、朱厌、螭龙真血中任三种，"
+                               f"当前仅 {len(gate_bloods)} 种；成功后按真血目录顺序消耗前三种。"), {}, source
             if not _special_physique(source) and xueqi(source) < 1_000_000:
                 return False, f"【搬血极境·血气不足】需血气 1,000,000，当前 {_format_number(xueqi(source))}。", {}, source
             # 原版 ``consumeExtremeResources`` 仍会扣除 1,000,000 血气；

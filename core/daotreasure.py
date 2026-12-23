@@ -519,11 +519,12 @@ def open_forge(doc: Any, name: str, w: dict[str, Any], years_total: int
     p = w.get("project")
     if isinstance(p, dict) and p.get("status") != "completed":
         return _no(f"大道炉已由 {p.get('owner_name')} 立下，当前正在炼制【{p.get('name')}】。")
-    from . import authority as auth_mod
+    from . import authority as auth_mod, extra_cultivation
     if str(doc.ext.get("occupation") or "") != "炼器师":
         return _no("唯有炼器师能够立下大道熔炉。")
-    if auth_mod.authority_of(doc) < 22:
-        return _no("开铸大道至宝需要达到祭道境（权柄境界 ≥22）。")
+    route_authority = extra_cultivation.realm_authority_level(doc)
+    if route_authority < 22:
+        return _no("开铸大道至宝需要达到祭道境（路线等效权柄 ≥22）。")
     # W8-C4 回填：锻炉落地后走原版三项校验（炉阶/炉火/无上炼器道熟练度），
     # 未建档的旧存档仍回退职业等级 ≥20，避免卡死 C3 已有进度。
     try:

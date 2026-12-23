@@ -7,7 +7,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-from core import superdim, calamity, plane
+from core import superdim, calamity, extra_cultivation, plane
 from core.player import PlayerDoc
 from source_analysis import main_ast
 
@@ -20,6 +20,10 @@ def load_deduce_handler(selfdao_module):
              and node.name == "handle_sd_deduce")
     )
     handler.decorator_list = []
+    # The extracted handler normally performs this package-relative import
+    # inside main.py. Bind it explicitly for the standalone AST harness.
+    handler.body = [node for node in handler.body
+                    if not (isinstance(node, ast.ImportFrom) and node.level == 1)]
     module = ast.Module(body=[
         ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
         handler,
@@ -29,6 +33,7 @@ def load_deduce_handler(selfdao_module):
         "PlayerDoc": PlayerDoc,
         "calamity": calamity,
         "plane": plane,
+        "extra_mod": extra_cultivation,
         "selfdao_mod": selfdao_module,
         "sd_mod": superdim,
         "time": time,
@@ -101,7 +106,8 @@ class SelfDaoCommandRoutingTests(unittest.IsolatedAsyncioTestCase):
                 yield (message, title)
 
         Host.handle_sd_deduce = load_deduce_handler(SimpleNamespace(
-            deduce=deduce, claim_final_terror=lambda _doc: False))
+            deduce=deduce, state_of=lambda _doc: {"layers": 0},
+            claim_final_terror=lambda _doc: False))
         host = Host()
         result = [item async for item in host.handle_sd_deduce(object())]
 

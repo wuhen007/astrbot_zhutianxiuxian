@@ -3,26 +3,28 @@
 原版依据：`apps/User/FlowerPollenPath.js`（16 条 reg）+ `model/flowerPollenPath.js`（1121 行）
 + `resources/data/Level/花粉进化路体系.json`（25 境）+ `model/shengxuContent.js`。
 
-本移植按 `Z:/dsh/缺失玩法规划-W8.md` 的 B3 决策只做「进化链 + 渡劫」两期：
-- 指令 14 条：踏上 / 面板 / 境界表 / 花粉位面 / 感应异变 / 进化 / 服用异果 /
+当前花粉路提供入口、进化、悟道、圣墟机缘、渡劫与极境指令：
+- 指令 15 条：踏上 / 面板 / 境界表 / 花粉位面 / 感应异变 / 进化 / 服用异果 /
   净化隐患 / 重塑进化根基 / 花粉悟道 / 祖种悟道 / 孕育超级异果 / 服用超级异果 /
   花粉渡劫 / 极尽蜕变（面板含别名，渡劫状态并入面板）。
-- 花粉战斗神术与圣墟九重场域由 `core/shengxu.py` 管理；本模块仍未实现六呼吸法卡与七妙宝术。
+- 花粉战斗神术、六种呼吸法、七妙宝术与圣墟九重场域由 `core/shengxu.py` 管理。
 
-shortcut（与原版的差异，均已在数值上折算而非省略）：
-1. 原版踏上需 `level_id≥42 且 Physique_id≥42`；本移植境界下标为 0-63，折算为双轨各 ≥15。
-2. 原版进化 cost = `1 亿 × 2^level × 时代系数`；本移植修为量级小三档，
-   `EVOLUTION_BASE_COST` 取 10 万（÷1000），时代系数固定 1.0（天命）——全服时代状态在 db 单例，
-   纯函数拿不到，接时代需改调用链，等 W8-D 全服状态统一后再接。
-3. 原版祖种/石罐全服唯一、掉率 0.0012；本移植改为「感应异变在花粉 10/12 境后各 3% 掉落，
-   按玩家纳戒判重」——全服唯一登记表未搬。
-4. 原版极境每项 +3% 花粉基础三维；本移植按 B0 决策「第三轨不给三维乘区」，
+当前已对齐：踏上花粉路要求原版练气/炼体各第 42 境；`PlayerDoc` 为 0-based，
+因此入口检查双轨下标各 ≥41。路线启动会持久化选择并执行三条额外体系互斥检查。
+
+shortcut（仍与原版有差异，需在路线全景计划中逐项复核）：
+1. 原版进化 cost = `1 亿 × 2^level × 时代系数`；本移植修为量级小三档，
+   `EVOLUTION_BASE_COST` 取 10 万（÷1000）；主入口已把全服时代系数和成功率偏移传入。
+2. 原版祖种/石罐为圣墟副本机缘并全服唯一；「感应异变」不再直接发放祖种或石罐，
+   防止绕过圣墟探索与石罐线索认主流程。
+3. 原版极境每项 +3% 花粉基础三维；本移植按 B0 决策「第三轨不给三维乘区」，
    改为每项 +1% 进化成功率 / +3% 悟道收益 / +1 等效权柄。
-5. 原版三级圣墟位面靠副本坐标穿梭；本移植收敛为 `#花粉位面` 选择所在位面，
+4. 原版三级圣墟位面靠副本坐标穿梭；本移植收敛为 `#花粉位面` 选择所在位面，
    位面只决定进化上限（小阴间 11 / 大阴间 13 / 阳间 17）与感应异变的媒介品阶。
-6. 原版 `道伤` / `仙道潜力` / 护道药 / 大衍悟道丹续次在本移植无对应体系，
-   超级异果改为清空根基损伤与始祖污染、补满未圆满道则。
-7. 原版超级异果收益 `2,000,000 × 三体系等级乘积`；本移植按 ÷10 折算为
+5. 花粉悟道现已接入潜力、修为/血气、寿元、元神、问道签与大衍悟道丹续次；
+   呼吸法及熟练度已接入悟道收益；命格/体质/其他功法/装备/道心的完整收益加成
+   及护道药仍未完整接入。超级异果仍按本移植规则清空根基损伤与始祖污染、补满已开启但未圆满的道则。
+6. 原版超级异果收益 `2,000,000 × 三体系等级乘积`；本移植按 ÷10 折算为
    `2_000_000 × 花粉境 × (炼体境+1) // 10`。
 """
 
@@ -35,6 +37,7 @@ from .clock import day_key
 
 import random
 import time
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -56,6 +59,12 @@ MEDIA: dict[str, dict[str, int | float]] = {
     "无暇进化花粉": {"quality": 4, "chance": 0.30, "risk": 1, "accum": 28},
 }
 MEDIA_GATES: tuple[tuple[int, int], ...] = ((2, 1), (6, 2), (11, 3), (18, 4))
+BREATHING_BONUSES: dict[str, float] = {
+    "基础呼吸法": 0.03, "形意呼吸法": 0.06, "太极呼吸法": 0.08,
+    "大雷音呼吸法": 0.12, "道引呼吸法": 0.16, "盗引呼吸法": 0.20,
+}
+BRANCH_CHANCE_SHIFTS = {"大宇": -0.02, "究极": 0.04, "宇究": 0.02}
+FLOWER_BRANCHES = frozenset({"大宇", "究极"})
 
 FRUITS: dict[str, dict[str, int]] = {
     "进化异果": {"accum": 20, "risk": 6, "pollution": 2, "root": 2},
@@ -73,7 +82,9 @@ SUPER = "超级异果"
 PLANES: dict[str, int] = {"小阴间": 11, "大阴间": 13, "阳间": 17}
 
 EVOLUTION_BASE_COST = 100_000       # 原版 1 亿 ÷1000，见模块头 shortcut 2
-ACTIVATE_GATE = 15                  # 双轨各 ≥15
+ACTIVATE_GATE = 41                  # 原版 level_id / Physique_id ≥42（PlayerDoc 为 0-based）
+ERA_COST_RATES = (0.75, 0.8, 1.0, 2.0, 3.0)
+ERA_CHANCE_SHIFTS = (0.08, 0.04, 0.0, -0.08, -0.15)
 RISK_MAX = 200
 POLLUTION_MAX = 100
 POLLUTED_THRESHOLD = 60
@@ -144,6 +155,7 @@ def _defaults() -> dict[str, Any]:
     return {
         "level": 1, "accum": 0, "risk": 0, "pollution": 0, "mark_until": 0.0,
         "root": 0, "extremes": [], "dao": {}, "dao_date": "", "dao_count": 0,
+        "branch": "", "former_branch": "",
         "completed": [], "trib_fail": {}, "seed_wudao": 0,
         "breed_at": 0.0, "dormant_until": 0.0, "ready": 0, "super_used": 0,
         "sense_date": "", "plane": "小阴间",
@@ -160,13 +172,64 @@ def state_of(doc: Any) -> dict[str, Any] | None:
     st["completed"] = list(st["completed"] or [])
     st["dao"] = dict(st["dao"] or {})
     st["trib_fail"] = dict(st["trib_fail"] or {})
+    legacy = doc.ext.get("legacy_source") if isinstance(doc.ext, Mapping) else None
+    if isinstance(legacy, Mapping):
+        if not st["branch"]:
+            st["branch"] = str(legacy.get("花粉路分支") or "")
+        if not st["former_branch"]:
+            st["former_branch"] = str(legacy.get("花粉路前身分支") or "")
+    if int(st.get("level", 1) or 1) >= 18:
+        st["branch"] = "宇究"
+        if st["former_branch"] not in FLOWER_BRANCHES:
+            st["former_branch"] = ""
+    elif int(st.get("level", 1) or 1) >= 17:
+        if st["branch"] not in FLOWER_BRANCHES:
+            st["branch"] = st["former_branch"] if st["former_branch"] in FLOWER_BRANCHES else ""
+        if st["former_branch"] not in FLOWER_BRANCHES:
+            st["former_branch"] = st["branch"]
     return st
 
 
 def set_state(doc: Any, st: Mapping[str, Any]) -> None:
-    doc.ext["flower"] = dict(st)
+    persisted = dict(st)
+    level = int(persisted.get("level", 1) or 1)
+    if level >= 17:
+        branch, former = branch_state(doc, persisted)
+        persisted["branch"] = branch
+        persisted["former_branch"] = former
+        legacy = doc.ext.get("legacy_source")
+        if not isinstance(legacy, dict):
+            legacy = doc.ext["legacy_source"] = {}
+        if branch:
+            legacy["花粉路分支"] = branch
+        else:
+            legacy.pop("花粉路分支", None)
+        if former:
+            legacy["花粉路前身分支"] = former
+        else:
+            legacy.pop("花粉路前身分支", None)
+    doc.ext["flower"] = persisted
     from . import extra_cultivation
-    extra_cultivation.set_level(doc, "huafen", int(st.get("level", 1) or 1))
+    extra_cultivation.set_level(doc, "huafen", level)
+
+
+def branch_state(doc: Any, st: Mapping[str, Any] | None = None) -> tuple[str, str]:
+    """Return source-compatible branch/current former branch from modern or legacy state."""
+    st = st if isinstance(st, Mapping) else state_of(doc)
+    if not isinstance(st, Mapping):
+        return "", ""
+    level = int(st.get("level", 1) or 1)
+    if level < 17:
+        return "", ""
+    legacy = doc.ext.get("legacy_source") if isinstance(getattr(doc, "ext", None), Mapping) else None
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    current = str(st.get("branch") or legacy.get("花粉路分支") or "")
+    former = str(st.get("former_branch") or legacy.get("花粉路前身分支") or "")
+    if level == 17:
+        branch = current if current in FLOWER_BRANCHES else former if former in FLOWER_BRANCHES else ""
+        return branch, branch
+    former_branch = former if former in FLOWER_BRANCHES else current if current in FLOWER_BRANCHES else ""
+    return "宇究", former_branch
 
 
 def _date_key(now: float) -> str:
@@ -219,8 +282,16 @@ def media_of_quality(quality: int) -> str:
     return "无暇进化花粉"
 
 
-def evo_cost(level: int) -> int:
-    return EVOLUTION_BASE_COST * (2 ** max(1, int(level)))
+def _era_index(value: Any) -> int:
+    try:
+        return max(0, min(4, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 2
+
+
+def evo_cost(level: int, era_index: int = 2) -> int:
+    return int(EVOLUTION_BASE_COST * (2 ** max(1, int(level)))
+               * ERA_COST_RATES[_era_index(era_index)])
 
 
 def dao_progress(st: Mapping[str, Any], level: int) -> tuple[int, int]:
@@ -253,11 +324,14 @@ def activate(doc: Any, inv: Mapping[str, int]) -> tuple[bool, str, dict[str, int
     if state_of(doc) is not None:
         return False, "【花粉进化路·已开启】已踏上花粉进化路，无需重复开启。", {}
     if doc.realm_index < ACTIVATE_GATE or doc.physique_index < ACTIVATE_GATE:
-        return False, (f"踏上花粉路需练气/炼体双轨各达第 {ACTIVATE_GATE + 1} 境"
+        return False, (f"踏上花粉路需练气与炼体各达原版第 42 境"
                        f"（当前 {doc.realm_index + 1} / {doc.physique_index + 1}）。"), {}
-    initial = _defaults()
     from . import extra_cultivation
-    initial["level"] = extra_cultivation.level_of(doc, "huafen")
+    selected, reason, level = extra_cultivation.begin_track(doc, "huafen")
+    if not selected:
+        return False, reason, {}
+    initial = _defaults()
+    initial["level"] = level
     set_state(doc, initial)
     return True, ("【花粉路开启】自今日起以花粉为舟、以异果为薪，另证一条进化之路。\n"
                   "赠【普通进化花粉】×3。\n"
@@ -277,7 +351,7 @@ def set_plane(doc: Any, name: str) -> tuple[bool, str, dict[str, int]]:
 
 def sense(doc: Any, inv: Mapping[str, int], now: float,
           rng: random.Random) -> tuple[bool, str, dict[str, int]]:
-    """#感应异变：每日一次，按下一境需求产媒介 / 净化物 / 异果 / 祖种石罐。"""
+    """#感应异变：每日一次，产媒介 / 净化物 / 异果；稀有唯一机缘来自圣墟。"""
     st = state_of(doc)
     if st is None:
         return False, "尚未踏上花粉路（#踏上花粉路）。", {}
@@ -297,10 +371,6 @@ def sense(doc: Any, inv: Mapping[str, int], now: float,
             "本源异果" if int(st["level"]) >= 7 else "进化异果")
         delta[fruit] = 1
         lines.append(f"异变凝出「{fruit}」×1")
-    for item, gate, extra in ((SEED, 10, "祖种"), (JAR, 12, "石罐")):
-        if int(st["level"]) >= gate and not _have(inv, item) and rng.random() < 0.03:
-            delta[item] = 1
-            lines.append(f"圣墟机缘显现：「{item}」×1（{extra}已认主）")
     st["sense_date"] = today
     st["accum"] = int(st["accum"]) + SENSE_ACCUM
     _clamp(st)
@@ -336,10 +406,12 @@ def _high_progression_gate(doc: Any, current_level: int) -> str | None:
 
 
 def _chance(st: Mapping[str, Any], medium: Mapping, now: float,
-            wound_penalty: float = 0.0) -> float:
+            wound_penalty: float = 0.0, era_index: int = 2,
+            breathing_bonus: float = 0.0, branch_chance_shift: float = 0.0) -> float:
     level = int(st["level"])
     base = 0.75 - min(0.35, (level - 1) * 0.018)
-    chance = (base + float(medium["chance"])
+    chance = (base + float(medium["chance"]) + float(breathing_bonus)
+              + ERA_CHANCE_SHIFTS[_era_index(era_index)] + float(branch_chance_shift)
               + min(0.2, int(st["accum"]) / 1000)
               - min(0.35, int(st["risk"]) * 0.0035)
               - min(0.25, int(st["root"]) * 0.0025)
@@ -350,6 +422,43 @@ def _chance(st: Mapping[str, Any], medium: Mapping, now: float,
         chance -= 0.20
     chance -= max(0.0, float(wound_penalty))   # W8-B6 道伤：成功率 -8pp/层
     return max(0.1, min(0.95, chance))
+
+
+def _best_breathing_bonus(doc: Any, st: Mapping[str, Any]) -> float:
+    """Original highest learned breathing method bonus with capped proficiency growth."""
+    ext = getattr(doc, "ext", {}) or {}
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    learned = ext.get("gongfa") if isinstance(ext, Mapping) else None
+    if isinstance(learned, str):
+        learned = [learned]
+    if not isinstance(learned, (list, tuple, set)):
+        learned = legacy.get("学习的功法") or legacy.get("功法") or []
+    if isinstance(learned, str):
+        learned = [learned]
+    names = {str(name) for name in learned} if isinstance(learned, (list, tuple, set)) else set()
+    best_name = max(BREATHING_BONUSES, key=lambda name: BREATHING_BONUSES[name]
+                    if name in names else -1.0)
+    base = BREATHING_BONUSES[best_name] if best_name in names else 0.0
+    if not base:
+        return 0.0
+    proficiency = ext.get("prof") if isinstance(ext, Mapping) else None
+    if not isinstance(proficiency, Mapping):
+        proficiency = legacy.get("功法熟练度")
+    proficiency = proficiency if isinstance(proficiency, Mapping) else {}
+    try:
+        mastery = max(0.0, float(proficiency.get(best_name, 0) or 0))
+    except (TypeError, ValueError, OverflowError):
+        mastery = 0.0
+    pollution_multiplier = 0.5 if int(st.get("pollution", 0) or 0) >= POLLUTED_THRESHOLD else 1.0
+    return base * (1 + min(0.5, mastery / 2000)) * pollution_multiplier
+
+
+def wudao_cultivation_cost(level: int, era_index: int = 2,
+                           cost_multiplier: float = 1.0) -> int:
+    """Original order: apply the base floor, then jar/route discounts to that total."""
+    base_cost = max(100_000, int(evo_cost(level, era_index) * 0.08))
+    return max(1, int(math.ceil(base_cost * max(0.0, float(cost_multiplier)))))
 
 
 def _mutation(st: Mapping[str, Any]) -> float:
@@ -368,7 +477,8 @@ def _pick_medium(inv: Mapping[str, int], quality: int, asked: str) -> str | None
 
 
 def evolve(doc: Any, inv: Mapping[str, int], asked: str, now: float,
-           rng: random.Random) -> tuple[bool, str, dict[str, int]]:
+           rng: random.Random, *, era_index: int = 2
+           ) -> tuple[bool, str, dict[str, int]]:
     """#进化：扣修为/血气 + 媒介；成功跃迁，失败扣 30%，异变累积始祖污染。"""
     st = state_of(doc)
     if st is None:
@@ -401,7 +511,7 @@ def evolve(doc: Any, inv: Mapping[str, int], asked: str, now: float,
         return False, f"「{medium}」品阶不足，第 {target} 境需 {media_of_quality(quality)}。", {}
     if not _have(inv, medium):
         return False, f"纳戒里没有「{medium}」。", {}
-    cost = evo_cost(level)
+    cost = evo_cost(level, era_index)
     if doc.exp < cost or _xueqi(doc) < cost:
         return False, f"进化需修为与血气各 {_format_game_number(cost)}（当前 {_format_game_number(int(doc.exp))} / {_format_game_number(_xueqi(doc))}）。", {}
 
@@ -413,17 +523,30 @@ def evolve(doc: Any, inv: Mapping[str, int], asked: str, now: float,
         dz_pen = _dz.effects(doc)["chance_penalty"]
     except Exception:
         dz_pen = 0.0
-    chance = _chance(st, MEDIA[medium], now, dz_pen)
+    branch, _former_branch = branch_state(doc, st)
+    breathing = _best_breathing_bonus(doc, st)
+    chance = _chance(st, MEDIA[medium], now, dz_pen, era_index,
+                     breathing,
+                     BRANCH_CHANCE_SHIFTS.get(branch, 0.0))
     st["accum"] = int(st["accum"]) + int(MEDIA[medium]["accum"])
     st["risk"] = int(st["risk"]) + int(MEDIA[medium]["risk"])
 
     if rng.random() < chance:
         st["level"] = target
+        if target == 17:
+            branch = "究极" if "究极根基" in st["extremes"] else "大宇"
+            st["branch"] = branch
+            st["former_branch"] = branch
+        elif target == 18:
+            _current_branch, previous_branch = branch_state(doc, st)
+            st["branch"] = "宇究"
+            st["former_branch"] = previous_branch if previous_branch in FLOWER_BRANCHES else ""
         _clamp(st)
         set_state(doc, st)
         return True, (f"【生命跃迁】花粉进化路 第 {target} 境 · {level_name(target)}！\n"
                       f"成功率 {chance:.0%}｜进化积淀 +{MEDIA[medium]['accum']}｜"
-                      f"隐患 +{MEDIA[medium]['risk']}"), delta
+                      f"隐患 +{MEDIA[medium]['risk']}"
+                      + (f"｜{st['branch']}分支" if target in (17, 18) else "")), delta
 
     doc.exp = int(int(doc.exp) * 0.7)
     _set_xueqi(doc, int(_xueqi(doc) * 0.7))
@@ -511,46 +634,122 @@ def reshape(doc: Any, inv: Mapping[str, int], asked: str) -> tuple[bool, str, di
 
 
 def wudao(doc: Any, inv: Mapping[str, int], now: float, rng: random.Random,
-          ancestor: bool = False) -> tuple[bool, str, dict[str, int]]:
+          ancestor: bool = False, *, era_index: int = 2,
+          ancestor_seed_owned: bool | None = None,
+          stone_jar_owned: bool | None = None,
+          ) -> tuple[bool, str, dict[str, int]]:
     """#花粉悟道（每日 3 次）/ #祖种悟道（每轮 3 次，收益三倍）。"""
     st = state_of(doc)
     if st is None:
         return False, "尚未踏上花粉路（#踏上花粉路）。", {}
+    breed_note = _settle_breed(st, now)
     level = int(st["level"])
     if level not in DAO_RULES:
         return False, f"当前花粉境「{level_name(level)}」无道则可悟（道则自第 9 境起）。", {}
     cur, need = dao_progress(st, level)
     if cur >= need:
         return False, f"「{DAO_RULES[level][0]}」已圆满，可尝试 #进化。", {}
+    era_index = _era_index(era_index)
+    era_rate = ERA_COST_RATES[era_index]
+    has_seed = (_have(inv, SEED) if ancestor_seed_owned is None
+                else bool(ancestor_seed_owned))
+    has_jar = (_have(inv, JAR) if stone_jar_owned is None
+               else bool(stone_jar_owned))
+    jar_multiplier = 0.9 if has_jar else 1.0
+    daily_extend_delta: dict[str, int] = {}
+    use_daily_extend = False
     if ancestor:
-        if not (_have(inv, SEED) and _have(inv, JAR)):
+        if not (has_seed and has_jar):
             return False, f"祖种悟道需持有「{SEED}」与「{JAR}」。", {}
+        if float(st.get("breed_at", 0) or 0) > 0:
+            return False, "祖种仍在孕育异果，完成后并度过沉寂期再来悟道。", {}
+        if float(st.get("dormant_until", 0) or 0) > now:
+            left = max(1, int(float(st["dormant_until"]) - now))
+            return False, f"祖种正处于沉寂期，还需 {left // 3600} 小时。", {}
         if int(st["seed_wudao"]) >= SEED_WUDAO_LIMIT:
             return False, f"本轮祖种悟道已用尽 {SEED_WUDAO_LIMIT} 次，待祖种沉寂结束后刷新。", {}
-        st["seed_wudao"] = int(st["seed_wudao"]) + 1
-        mult, rate, label = 3, 0.9, "祖种共鸣三倍道韵"
+        mult, rate, label = 3, 1.0, "祖种共鸣三倍道韵"
     else:
         today = _date_key(now)
         if st["dao_date"] != today:
             st["dao_date"], st["dao_count"] = today, 0
-        if int(st["dao_count"]) >= WUDAO_DAILY_LIMIT:
-            return False, f"今日悟道已用尽 {WUDAO_DAILY_LIMIT} 次，明日再来。", {}
-        st["dao_count"] = int(st["dao_count"]) + 1
+        base_limit = WUDAO_DAILY_LIMIT + int(has_seed)
+        if int(st["dao_count"]) >= base_limit:
+            if not _have(inv, "大衍悟道丹"):
+                return False, (f"今日悟道已用尽 {base_limit} 次；"
+                               "可服「大衍悟道丹」再参一次大道。"), {}
+            use_daily_extend = True
+            daily_extend_delta["大衍悟道丹"] = -1
         mult, rate, label = 1, 1.0, "参悟花粉道则"
-    cost = max(100_000, int(evo_cost(level) * 0.08 * rate))
-    if doc.exp < cost or _xueqi(doc) < cost:
-        return False, f"悟道需修为与血气各 {_format_game_number(cost)}。", {}
-    doc.exp = int(doc.exp) - cost
-    _set_xueqi(doc, _xueqi(doc) - cost)
-    gain = int(DAO_RULES[level][2] * rng.uniform(0.9, 1.1) * mult
-               * (1 + 0.03 * len(st["extremes"])))
-    st["dao"][str(level)] = cur + gain
+
+    cost_multiplier = jar_multiplier * float(rate)
+    cost_base = wudao_cultivation_cost(level, era_index, cost_multiplier)
+    costs = {
+        "potential": max(1, int(math.ceil(level * 100 * era_rate * cost_multiplier))),
+        "cultivation": cost_base,
+        "blood": cost_base,
+        "lifespan": max(1, int(level * 200_000 * era_rate * cost_multiplier)),
+        "spirit": max(1, int(level * 10_000_000 * era_rate * cost_multiplier)),
+    }
+    try:
+        from . import mijing_route
+        costs = {key: mijing_route.question_cost(doc, value, now)
+                 for key, value in costs.items()}
+    except (ImportError, AttributeError, TypeError, ValueError):
+        pass
+
+    from . import lifespan as lifespan_mod, yuanshen as yuanshen_mod
+    available_lifespan = lifespan_mod.shouyuan_of(doc)
+    spirit_state = yuanshen_mod.ensure(doc)
+    current_spirit = int(spirit_state.get("cur", 0) or 0)
+    current_potential = int(float(doc.ext.get("potential", 0) or 0))
+    missing = []
+    if current_potential < costs["potential"]:
+        missing.append(f"仙道潜力 {costs['potential']}（现有 {current_potential}）")
+    if int(doc.exp or 0) < costs["cultivation"]:
+        missing.append(f"修为 {_format_game_number(costs['cultivation'])}")
+    if _xueqi(doc) < costs["blood"]:
+        missing.append(f"血气 {_format_game_number(costs['blood'])}")
+    if available_lifespan <= costs["lifespan"]:
+        missing.append(f"寿元 {costs['lifespan']}年（需保留最后一年）")
+    if current_spirit < costs["spirit"]:
+        missing.append(f"元神值 {_format_game_number(costs['spirit'])}（现有 {_format_game_number(current_spirit)}）")
+    if missing:
+        return False, "【花粉悟道·资源不足】需：" + "、".join(missing) + "；本次未扣资源。", {}
+
+    doc.ext["potential"] = current_potential - costs["potential"]
+    doc.exp = int(doc.exp or 0) - costs["cultivation"]
+    _set_xueqi(doc, _xueqi(doc) - costs["blood"])
+    lifespan_mod.spend(doc, costs["lifespan"])
+    spirit_state["cur"] = current_spirit - costs["spirit"]
+    yuanshen_mod.save(doc, spirit_state)
+    if ancestor:
+        st["seed_wudao"] = int(st["seed_wudao"]) + 1
+    else:
+        st["dao_count"] = int(st["dao_count"]) + 1
+
+    branch, _former_branch = branch_state(doc, st)
+    branch_bonus = {"大宇": 0.12, "究极": 0.08, "宇究": 0.15}.get(branch, 0.0)
+    bonus = (1.0 + ERA_CHANCE_SHIFTS[era_index] + branch_bonus
+             + min(0.2, int(st["accum"]) / 1000)
+             + (0.08 if ancestor else 0.0) + (0.1 if has_jar else 0.0)
+             + 0.03 * len(st["extremes"]))
+    bonus = max(0.25, min(4.0, bonus))
+    gain = int(DAO_RULES[level][2] * rng.uniform(0.9, 1.1) * mult * bonus)
+    after = min(need, cur + gain)
+    gain = after - cur
+    st["dao"][str(level)] = after
     _clamp(st)
     set_state(doc, st)
-    tail = "道则圆满！可 #花粉渡劫 / #进化。" if cur + gain >= need else f"道韵 {cur + gain}/{need}"
-    return True, (f"「{label}」悟得道韵 +{gain}（{tail}）｜消耗修为与血气各 {_format_game_number(cost)}"
-                  + (f"｜今日 {st['dao_count']}/{WUDAO_DAILY_LIMIT}" if not ancestor
-                     else f"｜本轮祖种 {st['seed_wudao']}/{SEED_WUDAO_LIMIT}")), {}
+    tail = "道则圆满！可 #花粉渡劫 / #进化。" if after >= need else f"道韵 {after}/{need}"
+    return True, (f"「{label}」悟得道韵 +{gain}（{tail}）｜"
+                  f"潜力 -{costs['potential']}｜修为/血气各 "
+                  f"-{_format_game_number(costs['cultivation'])}｜寿元 -{costs['lifespan']} 年｜"
+                  f"元神 -{_format_game_number(costs['spirit'])}"
+                  + (f"｜{breed_note}" if breed_note else "")
+                  + (f"｜本轮祖种 {st['seed_wudao']}/{SEED_WUDAO_LIMIT}" if ancestor
+                     else f"｜今日 {st['dao_count']}/{WUDAO_DAILY_LIMIT + int(has_seed)}"
+                     + ("｜使用大衍悟道丹续道" if use_daily_extend else ""))), daily_extend_delta
 
 
 def breed(doc: Any, inv: Mapping[str, int], now: float) -> tuple[bool, str, dict[str, int]]:
@@ -599,7 +798,8 @@ def super_fruit(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
                   f"根基损伤与始祖污染清零｜已服 {st['super_used']} 枚"), {}
 
 
-def tribulation(doc: Any, now: float, rng: random.Random) -> tuple[bool, str, dict[str, int]]:
+def tribulation(doc: Any, now: float, rng: random.Random, *, era_index: int = 2
+                ) -> tuple[bool, str, dict[str, int]]:
     """#花粉渡劫：每阶段 10 道雷劫，逐阶段判定，全过方成。"""
     st = state_of(doc)
     if st is None:
@@ -613,7 +813,7 @@ def tribulation(doc: Any, now: float, rng: random.Random) -> tuple[bool, str, di
     cur, need = dao_progress(st, level)
     if need and cur < need:
         return False, f"「{DAO_RULES[level][0]}」未圆满（{cur}/{need}），先 #花粉悟道。", {}
-    cost = max(100_000, int(evo_cost(level) * rule[3]))
+    cost = max(100_000, int(evo_cost(level, era_index) * rule[3]))
     if doc.exp < cost or _xueqi(doc) < cost:
         return False, f"渡劫需修为与血气各 {_format_game_number(cost)}。", {}
     doc.exp = int(doc.exp) - cost
@@ -625,7 +825,8 @@ def tribulation(doc: Any, now: float, rng: random.Random) -> tuple[bool, str, di
         dz_frost = _dz.frost_active(doc)
     except Exception:
         dz_pen, dz_frost = 0.0, False
-    chance = max(0.1, min(0.95, rule[2] + min(0.15, fails * 0.03) - dz_pen))
+    chance = max(0.1, min(0.95, rule[2] + ERA_CHANCE_SHIFTS[_era_index(era_index)]
+                          + min(0.15, fails * 0.03) - dz_pen))
     passed = 0
     for _ in range(int(rule[1])):
         if rng.random() >= chance:

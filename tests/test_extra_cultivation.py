@@ -24,6 +24,46 @@ class ExtraCultivationState(unittest.TestCase):
         doc.realm_index += 2
         self.assertEqual(extra.level_of(doc, 'mijing'), before + 1)
 
+    def test_beginning_a_route_uses_its_source_entry_level_not_main_projection(self):
+        doc = PlayerDoc(uid='high-main-new-route', realm_index=50)
+
+        entered, _message, level = extra.begin_track(doc, 'mijing')
+
+        self.assertTrue(entered)
+        self.assertEqual(level, extra.INITIAL_TRACK_LEVELS['mijing'])
+        self.assertEqual(extra.level_of(doc, 'mijing'), extra.INITIAL_TRACK_LEVELS['mijing'])
+
+    def test_selected_route_keeps_its_own_level_after_main_realm_growth(self):
+        doc = PlayerDoc(uid='selected-route-does-not-project', realm_index=10)
+        extra.begin_track(doc, 'mijing')
+        extra.set_level(doc, 'mijing', 5)
+        doc.realm_index = 50
+
+        self.assertEqual(extra.level_of(doc, 'mijing'), 5)
+
+    def test_shared_authority_uses_selected_route_not_unselected_projection(self):
+        doc = PlayerDoc(uid='selected-route-shared-authority', realm_index=50)
+        extra.begin_track(doc, 'mijing')
+
+        self.assertEqual(extra.realm_authority_level(doc), 1)
+
+        extra.set_level(doc, 'mijing', 7)
+        self.assertEqual(extra.realm_authority_level(doc), 7)
+
+    def test_legacy_route_level_survives_one_time_state_migration(self):
+        doc = PlayerDoc(uid='legacy-route', realm_index=12, ext={
+            'extra_cultivation': {
+                'version': 1,
+                'levels': {'mijing': 7, 'xiangu': 1, 'huafen': 1},
+                'synced': {'mijing': 5, 'xiangu': 1, 'huafen': 1},
+                'overrides': {'mijing': True, 'xiangu': False, 'huafen': False},
+            },
+        })
+
+        self.assertEqual(extra.level_of(doc, 'mijing'), 8)
+        extra.set_level(doc, 'mijing', 6)
+        self.assertEqual(extra.level_of(doc, 'mijing'), 6)
+
     def test_reforge_reduces_only_extra_tracks_and_clears_route_extremes(self):
         doc = PlayerDoc(uid='legacy', realm_index=40, physique_index=35, ext={
             'legacy_source': {

@@ -1078,6 +1078,8 @@ CMD_SG_AWAKE = "#圣体觉醒"
 CMD_BT_AWAKE = "#霸体觉醒"
 CMD_YT_AWAKE = "#妖体觉醒"
 CMD_BLOOD = "#我的血脉"
+CMD_BLOOD_SECRET = "#修炼圣体秘术"
+CMD_BLOOD_ULTIMATE = "#修炼终极圣体秘术"
 # W8-B5：记忆命途
 CMD_MEM_OPEN = "#开启记忆命途"
 CMD_MEM_STATUS = "#我的命途"
@@ -1206,10 +1208,13 @@ CMD_OW_SUTRA = "#创造帝经"
 CMD_OW_JIDAO = "#祭道"
 CMD_OW_UNIQUE = "#唯一道之上"
 CMD_OW_PANEL = "#自身之道"
+CMD_SACRIFICE_BUBBLE = "#空间泡影状态"
+CMD_SACRIFICE_ESCAPE = "#挣脱空间泡影"
 # W12-F1/F2：体质进阶（太阳/太阴/神王两阶段 + 九转轮回 + 命运神道 + 极道天魔）
 CMD_PHY_SUN = "#太阳体觉醒"
 CMD_PHY_MOON = "#太阴体觉醒"
 CMD_PHY_KING = "#神王体觉醒"
+CMD_PHY_LIUYING = "#流萤觉醒"
 CMD_PHY_OFFER = "#供奉奇怪的石头"
 CMD_PHY_REBORN = "#轮回"
 CMD_PHY_FRUIT = "#消耗轮回道果"
@@ -4484,6 +4489,17 @@ class ZhutianPlugin(Star):
         if not doc:
             return None, f"道友尚未踏入仙途，请发送「{CMD_START}」。"
         raw_message = event.get_message_str() or ""
+        from .core import sacrifice as sacrifice_mod
+        bubble = sacrifice_mod.state_of(doc).get("bubble")
+        if isinstance(bubble, Mapping) and bubble.get("status") == "bubble":
+            allowed_bubble_commands = (
+                CMD_SACRIFICE_BUBBLE, CMD_SACRIFICE_ESCAPE,
+                CMD_HELP, CMD_STATUS, CMD_UPDATE_NOTES,
+            )
+            if not any(raw_message.strip().startswith(command)
+                       for command in allowed_bubble_commands):
+                return None, ("【始祖永祭·空间泡影】身处泡影期间不能进行其他游戏操作；"
+                              f"可发送「{CMD_SACRIFICE_BUBBLE}」查看倒计时，届满后发送「{CMD_SACRIFICE_ESCAPE}」挣脱。")
         if _meditate_heal_command_interrupts(raw_message):
             interruption = await self._interrupt_meditate_heal(uid, now)
             if interruption:
@@ -9201,6 +9217,9 @@ class ZhutianPlugin(Star):
                         doc, sx_state, now,
                         random.Random(f"{uid}:shengxu-addict:{sx_before.get('settlement_id') or sx_before.get('start')}"))
                     if ok_sx:
+                        unique_notes = await self._commit_shengxu_rewards(doc, items_sx)
+                        if unique_notes:
+                            text_sx += "\n" + "\n".join(unique_notes)
                         notice = f"【圣墟沉迷结算】\n{text_sx}\n沉迷行动已全部结算。"
                         self._queue_addiction_round_notification(
                             doc, sx_before,
@@ -9214,8 +9233,6 @@ class ZhutianPlugin(Star):
                         }
                         async with self.db.transaction():
                             await self.db.save_player(doc.model_dump())
-                            if items_sx:
-                                await self.db.add_items(uid, items_sx)
                         await self._deliver_addiction_round_notifications(
                             uid, player_lock_held=True)
                         raw = await self.db.get_player(uid)
@@ -15967,6 +15984,217 @@ class ZhutianPlugin(Star):
 
     # ---- W8-F4 场域圣墟（ext["shengxu"]，db 仍 v17） ----
 
+    async def _commit_shengxu_rewards(self, doc: PlayerDoc, items: Mapping[str, Any] | None
+                                     ) -> list[str]:
+        """Commit Shengxu loot while enforcing the original server-wide seed/jar uniqueness."""
+        deltas: dict[str, int] = {}
+        for raw_name, raw_count in (items or {}).items():
+            try:
+                count = int(raw_count or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if count > 0:
+                deltas[str(raw_name)] = deltas.get(str(raw_name), 0) + count
+        unique_items = {sx_mod.SEED, sx_mod.JAR}
+        if not any(name in unique_items for name in deltas):
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+                for name, count in deltas.items():
+                    await self.db.add_items(doc.uid, {name: count})
+            return []
+
+        notes: list[str] = []
+        async with self.db.calamity_lock:
+            calamity_state = await self.db.get_calamity()
+            opportunities = calamity_state.get("flower_unique_opportunities")
+            if not isinstance(opportunities, dict):
+                opportunities = calamity_state["flower_unique_opportunities"] = {}
+            await self._migrate_flower_unique_opportunities(calamity_state, opportunities)
+            inventory = await self.db.get_inventory(doc.uid)
+            for name in (sx_mod.SEED, sx_mod.JAR):
+                count = int(deltas.get(name, 0) or 0)
+                if count <= 0:
+                    continue
+                owner_record = opportunities.get(name)
+                owner = (str(owner_record.get("uid") or "")
+                         if isinstance(owner_record, Mapping) else str(owner_record or ""))
+                if not owner and int((inventory or {}).get(name, 0) or 0) > 0:
+                    owner = str(doc.uid)
+                    opportunities[name] = {"uid": owner, "claimed_at": time.time(),
+                                           "source": "legacy_inventory"}
+                if owner:
+                    deltas.pop(name, None)
+                    claimant = "你" if owner == str(doc.uid) else "其他道友"
+                    notes.append(f"【全服唯一机缘】{name}已由{claimant}取得，本次不重复发放。")
+                    continue
+                opportunities[name] = {"uid": str(doc.uid), "claimed_at": time.time(),
+                                       "source": "圣墟探索"}
+                deltas[name] = 1
+                notes.append(f"【全服唯一机缘】你是首位取得{name}的道友。")
+            async with self.db.transaction(immediate=True):
+                await self.db.save_calamity(calamity_state)
+                await self.db.save_player(doc.model_dump())
+                for name, count in deltas.items():
+                    await self.db.add_items(doc.uid, {name: count})
+        return notes
+
+    async def _flower_unique_owners(self, uid: str = "") -> dict[str, str]:
+        """读取唯一花粉机缘归属，迁移旧档并补回归属者缺失的实物。"""
+        async with self.db.calamity_lock:
+            calamity_state = await self.db.get_calamity()
+            opportunities = calamity_state.get("flower_unique_opportunities")
+            changed = not isinstance(opportunities, dict)
+            if changed:
+                opportunities = calamity_state["flower_unique_opportunities"] = {}
+            changed = (await self._migrate_flower_unique_opportunities(
+                calamity_state, opportunities)) or changed
+
+            owners: dict[str, str] = {}
+            for item in (sx_mod.SEED, sx_mod.JAR):
+                owner_record = opportunities.get(item)
+                owner = (str(owner_record.get("uid") or "")
+                         if isinstance(owner_record, Mapping) else str(owner_record or ""))
+                if owner:
+                    owners[item] = owner
+
+            restore: list[str] = []
+            if uid:
+                inventory = await self.db.get_inventory(str(uid))
+                for item in (sx_mod.SEED, sx_mod.JAR):
+                    owner = owners.get(item, "")
+                    count = int((inventory or {}).get(item, 0) or 0)
+                    if not owner and count > 0:
+                        owner = str(uid)
+                        opportunities[item] = {
+                            "uid": owner, "claimed_at": time.time(), "source": "legacy_inventory"}
+                        owners[item] = owner
+                        changed = True
+                    elif owner == str(uid) and count <= 0:
+                        restore.append(item)
+
+            if changed or restore:
+                async with self.db.transaction(immediate=True):
+                    if changed:
+                        await self.db.save_calamity(calamity_state)
+                    for item in restore:
+                        await self.db.add_items(str(uid), {item: 1})
+            return owners
+
+    async def _claim_shengxu_jar(self, doc: PlayerDoc, st: dict
+                                 ) -> tuple[bool, str, list[str]]:
+        """Atomically reserve the single source-game Stone Jar and reconcile legacy ownership."""
+        gate_error = sx_mod.jar_claim_gate_reason(doc)
+        if gate_error:
+            return False, gate_error, []
+        async with self.db.calamity_lock:
+            calamity_state = await self.db.get_calamity()
+            opportunities = calamity_state.get("flower_unique_opportunities")
+            changed = not isinstance(opportunities, dict)
+            if changed:
+                opportunities = calamity_state["flower_unique_opportunities"] = {}
+            changed = (await self._migrate_flower_unique_opportunities(
+                calamity_state, opportunities)) or changed
+            owner_record = opportunities.get(sx_mod.JAR)
+            owner = (str(owner_record.get("uid") or "")
+                     if isinstance(owner_record, Mapping) else str(owner_record or ""))
+            inventory = await self.db.get_inventory(doc.uid)
+            has_jar = int((inventory or {}).get(sx_mod.JAR, 0) or 0) > 0
+
+            if not owner and (has_jar or st.get("jar_claimed")):
+                owner = str(doc.uid)
+                opportunities[sx_mod.JAR] = {
+                    "uid": owner, "claimed_at": time.time(),
+                    "source": "legacy_inventory" if has_jar else "legacy_claim_record"}
+                changed = True
+            if owner == str(doc.uid):
+                marker_missing = not bool(st.get("jar_claimed"))
+                restore_inventory = not has_jar
+                st["jar_claimed"] = True
+                if changed or marker_missing or restore_inventory:
+                    async with self.db.transaction(immediate=True):
+                        if changed:
+                            await self.db.save_calamity(calamity_state)
+                        if marker_missing:
+                            await self.db.save_player(doc.model_dump())
+                        if restore_inventory:
+                            await self.db.add_items(doc.uid, {sx_mod.JAR: 1})
+                    return True, (f"【{sx_mod.JAR}】全服归属已校准，石罐已在你的纳戒中；"
+                                  "天地间只此一只。"), ["【全服唯一机缘】认主记录与纳戒已同步。"]
+                return False, f"【{sx_mod.JAR}】已由你取得，天地间只此一只。", []
+            if owner:
+                if changed:
+                    async with self.db.transaction(immediate=True):
+                        await self.db.save_calamity(calamity_state)
+                return False, f"【{sx_mod.JAR}】已由其他道友取得，天地间只此一只。", []
+
+            ok, message, items = sx_mod.claim_jar(doc, st, inventory)
+            if not ok:
+                if changed:
+                    async with self.db.transaction(immediate=True):
+                        await self.db.save_calamity(calamity_state)
+                return False, message, []
+            opportunities[sx_mod.JAR] = {"uid": str(doc.uid), "claimed_at": time.time(),
+                                         "source": "石罐认主"}
+            async with self.db.transaction(immediate=True):
+                await self.db.save_calamity(calamity_state)
+                await self.db.save_player(doc.model_dump())
+                for name, count in items.items():
+                    if int(count or 0) > 0:
+                        await self.db.add_items(doc.uid, {name: int(count)})
+            return True, message, [f"【全服唯一机缘】{sx_mod.JAR}已认你为主。"]
+
+    async def _migrate_flower_unique_opportunities(self, calamity_state: dict,
+                                                   opportunities: dict) -> bool:
+        """Seed the global owner ledger from old inventories and explicit legacy markers."""
+        if int(calamity_state.get("flower_unique_opportunities_version", 0) or 0) >= 2:
+            return False
+        players = await self.db.all_players()
+
+        def has_marker(raw: Mapping, *names: str) -> bool:
+            ext = raw.get("ext")
+            legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+            legacy = legacy if isinstance(legacy, Mapping) else {}
+            markers = legacy.get("圣墟唯一机缘")
+            if isinstance(markers, Mapping):
+                return any(bool(markers.get(name)) for name in names)
+            if isinstance(markers, (list, tuple, set, frozenset)):
+                return any(name in markers for name in names)
+            if isinstance(markers, str):
+                return any(name in markers for name in names)
+            return False
+
+        # Explicit legacy claims outrank stray/duplicated inventory rows.
+        for candidate in players:
+            raw = candidate if isinstance(candidate, Mapping) else {}
+            uid = str(raw.get("uid") or "")
+            if not uid:
+                continue
+            ext = raw.get("ext")
+            shengxu_state = ext.get("shengxu") if isinstance(ext, Mapping) else None
+            if has_marker(raw, sx_mod.SEED, "祖种本体"):
+                opportunities.setdefault(sx_mod.SEED, {
+                    "uid": uid, "claimed_at": time.time(), "source": "legacy_unique_marker"})
+            if (has_marker(raw, sx_mod.JAR, "石罐本体")
+                    or (isinstance(shengxu_state, Mapping) and shengxu_state.get("jar_claimed"))):
+                opportunities.setdefault(sx_mod.JAR, {
+                    "uid": uid, "claimed_at": time.time(),
+                    "source": ("legacy_unique_marker" if has_marker(
+                        raw, sx_mod.JAR, "石罐本体") else "legacy_claim_record")})
+
+        # Inventory is the fallback for old accounts without explicit claim markers.
+        for candidate in players:
+            raw = candidate if isinstance(candidate, Mapping) else {}
+            uid = str(raw.get("uid") or "")
+            if not uid:
+                continue
+            inventory = await self.db.get_inventory(uid)
+            for item in (sx_mod.SEED, sx_mod.JAR):
+                if int((inventory or {}).get(item, 0) or 0) > 0:
+                    opportunities.setdefault(item, {
+                        "uid": uid, "claimed_at": time.time(), "source": "legacy_inventory"})
+        calamity_state["flower_unique_opportunities_version"] = 2
+        return True
+
     async def _sx_open(self, event: AstrMessageEvent, *, player_lock_held: bool = False):
         """取玩家 + 惰性结算到期探索。返回 (doc, st, prefix, err)。"""
         doc, err = await self._require_player(event)
@@ -15979,6 +16207,9 @@ class ZhutianPlugin(Star):
             doc, st, now, random.Random(f"{doc.uid}:sx:{int(now)}"))
         prefix = ""
         if ok:
+            unique_notes = await self._commit_shengxu_rewards(doc, items)
+            if unique_notes:
+                msg += "\n" + "\n".join(unique_notes)
             if isinstance(action_before, Mapping) and action_before.get("addict"):
                 notification_origin = dict(action_before)
                 if not notification_origin.get("platform_id"):
@@ -15997,9 +16228,8 @@ class ZhutianPlugin(Star):
                     "kind": "圣墟", "place": str(action_before.get("dungeon") or ""),
                     "status": "completed", "ended_at": now, "text": notice,
                 }
-            if items:
-                await self.db.add_items(doc.uid, items)
-            await self.db.save_player(doc.model_dump())
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
             prefix = msg + "\n"
             if isinstance(action_before, Mapping) and action_before.get("addict"):
                 await self._deliver_addiction_round_notifications(
@@ -16161,10 +16391,20 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         inv = await self.db.get_inventory(doc.uid)
-        async for r in self._smart(event, prefix + sx_mod.jar_text(doc, st, inv)):
+        owners = await self._flower_unique_owners(doc.uid)
+        owner_uid = owners.get(sx_mod.JAR, "")
+        owner_name = ""
+        if owner_uid:
+            owner_doc = await self.db.get_player(owner_uid)
+            if isinstance(owner_doc, Mapping):
+                owner_name = str(owner_doc.get("name") or owner_uid)
+        async for r in self._smart(
+                event, prefix + sx_mod.jar_text(
+                    doc, st, inv, owner_uid=owner_uid, owner_name=owner_name)):
             yield r
 
     @filter.command(CMD_SX_JAR_CLAIM, "追寻石罐")
+    @_serialized_player_command
     async def handle_sx_jar_claim(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -16172,15 +16412,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        ok, msg, items = sx_mod.claim_jar(doc, st, inv)
+        ok, msg, notes = await self._claim_shengxu_jar(doc, st)
         if not ok:
             yield event.plain_result(msg)
             return
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            await self.db.add_items(doc.uid, items)
-        yield event.plain_result(prefix + msg)
+        yield event.plain_result(prefix + msg + ("\n" + "\n".join(notes) if notes else ""))
 
     @filter.command(CMD_SX_BREATH, "合成呼吸法")
     async def handle_sx_breath(self, event: AstrMessageEvent, arg: str = ""):
@@ -16609,6 +16845,8 @@ class ZhutianPlugin(Star):
                         snap = linggen.snapshot(fused)
                         dd.ext["linggen"] = snap
                         dl.ext["linggen"] = dict(snap)
+                        bloodline.state_of(dd)
+                        bloodline.state_of(dl)
                         fusion_note = f"\n{flavor}\n双方灵根蜕变为「{fused_name}」（修炼效率加成 +{float(fused.get('eff', 0)):g}）！"
                     break
         async with self.db.transaction():
@@ -22859,6 +23097,9 @@ class ZhutianPlugin(Star):
                 doc, sx_state, now,
                 random.Random(f"{doc.uid}:shengxu-claim:{sx_before.get('settlement_id') or now}"))
             if ok:
+                unique_notes = await self._commit_shengxu_rewards(doc, items)
+                if unique_notes:
+                    text += "\n" + "\n".join(unique_notes)
                 notice = f"【圣墟沉迷结算】\n{text}\n沉迷行动已全部结算。"
                 notification_origin = dict(sx_before)
                 if not notification_origin.get("platform_id"):
@@ -22879,8 +23120,6 @@ class ZhutianPlugin(Star):
                 }
                 async with self.db.transaction():
                     await self.db.save_player(doc.model_dump())
-                    if items:
-                        await self.db.add_items(doc.uid, items)
                 await self._deliver_addiction_round_notifications(
                     doc.uid, player_lock_held=True)
                 yield event.plain_result(text)
@@ -27467,14 +27706,39 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg = bloodline.awaken(
-            doc, self.content.table("item/灵根列表") or [], expect,
-            self.content.table("Level/秘境体系") or [])
-        if ok:
-            await self.db.save_player(doc.model_dump())
+        if doc.state != "空闲":
+            yield event.plain_result(f"道友正在「{doc.state}」中，无法分心觉醒体质。")
+            return
+        ok = False
+        msg = "角色存档不存在，请重新踏入仙途。"
+        try:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(doc.uid)
+                if raw is not None:
+                    fresh = PlayerDoc(**raw)
+                    if fresh.state != "空闲":
+                        msg = f"道友正在「{fresh.state}」中，无法分心觉醒体质。"
+                    else:
+                        inv = await self.db.get_inventory(fresh.uid)
+                        ok, msg, delta = bloodline.awaken(
+                            fresh, self.content.table("item/灵根列表") or [], expect,
+                            self.content.table("Level/秘境体系") or [], inv)
+                        if ok:
+                            for name, qty in delta.items():
+                                if qty < 0 and int(inv.get(name, 0) or 0) < -qty:
+                                    raise RuntimeError("血脉觉醒材料数量已变化")
+                            for name, qty in delta.items():
+                                if qty < 0 and not await self.db.remove_item(fresh.uid, name, -qty):
+                                    raise RuntimeError("血脉觉醒材料数量已变化")
+                            self._phy_sync(fresh)
+                            await self.db.save_player(fresh.model_dump())
+        except RuntimeError as exc:
+            yield event.plain_result(str(exc) + "，本次觉醒未提交，请重新发送。")
+            return
         async for r in self._smart(event, msg, "体质觉醒"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_SG_AWAKE, "圣体觉醒")
     async def handle_sg_awake(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -27482,6 +27746,7 @@ class ZhutianPlugin(Star):
         async for r in self._awaken_blood(event, "圣体"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_BT_AWAKE, "霸体觉醒")
     async def handle_bt_awake(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -27489,12 +27754,73 @@ class ZhutianPlugin(Star):
         async for r in self._awaken_blood(event, "霸体"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_YT_AWAKE, "妖体觉醒")
     async def handle_yt_awake(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
         async for r in self._awaken_blood(event, "妖体"):
             yield r
+
+    @_serialized_player_command
+    @filter.command(CMD_BLOOD_SECRET, "主动打磨轮海、道宫、四极、化龙完成度（每次最多十次）")
+    async def handle_blood_secret(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if doc.state != "空闲":
+            yield event.plain_result(f"道友正在「{doc.state}」中，无法分心修炼圣体秘术。")
+            return
+        ok = False
+        message = "角色存档不存在，请重新踏入仙途。"
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if raw is not None:
+                fresh = PlayerDoc(**raw)
+                if fresh.state != "空闲":
+                    message = f"道友正在「{fresh.state}」中，无法分心修炼圣体秘术。"
+                else:
+                    ok, message = bloodline.train_secret(fresh, arg, random.Random())
+                    if ok:
+                        await self.db.save_player(fresh.model_dump())
+        if ok:
+            async for response in self._smart(event, message, "圣体秘术"):
+                yield response
+        else:
+            yield event.plain_result(message)
+
+    @_serialized_player_command
+    @filter.command(CMD_BLOOD_ULTIMATE, "大成圣体且四大秘境圆满后修炼仙台六层天（每次最多五次）")
+    async def handle_blood_ultimate(self, event: AstrMessageEvent, arg: str = ""):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        if doc.state != "空闲":
+            yield event.plain_result(f"道友正在「{doc.state}」中，无法分心修炼终极圣体秘术。")
+            return
+        ok = False
+        message = "角色存档不存在，请重新踏入仙途。"
+        async with self.db.transaction(immediate=True):
+            raw = await self.db.get_player(doc.uid)
+            if raw is not None:
+                fresh = PlayerDoc(**raw)
+                if fresh.state != "空闲":
+                    message = f"道友正在「{fresh.state}」中，无法分心修炼终极圣体秘术。"
+                else:
+                    ok, message = bloodline.train_ultimate_secret(fresh, arg)
+                    if ok:
+                        await self.db.save_player(fresh.model_dump())
+        if ok:
+            async for response in self._smart(event, message, "终极圣体秘术"):
+                yield response
+        else:
+            yield event.plain_result(message)
 
     # ---- W8-B5：记忆命途（原版 MemoryPath.js 390 + model/memoryPath.js） ----
 
@@ -36454,6 +36780,7 @@ class ZhutianPlugin(Star):
                     if not await self.db.remove_item(doc.uid, name, -qty):
                         raise RuntimeError(f"活动材料数量变化：{name}")
 
+    @_serialized_player_command
     @filter.command(CMD_FL_START, "踏上花粉路")
     async def handle_fl_start(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36471,6 +36798,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "花粉路开启"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_PANEL, alias={CMD_FL_PANEL_ALIAS})
     async def handle_fl_panel(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36497,6 +36825,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, flower_mod.levels_text(), "花粉二十五境"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_PLANE, "花粉位面")
     async def handle_fl_plane(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -36517,6 +36846,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "花粉位面"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_SENSE, "感应异变")
     async def handle_fl_sense(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36534,6 +36864,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "感应异变"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_EVOLVE, "进化")
     async def handle_fl_evolve(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -36544,8 +36875,11 @@ class ZhutianPlugin(Star):
             return
         inv = await self.db.get_inventory(doc.uid)
         parts = (arg or "").replace("*", " ").strip().split()
+        era_state = await self._era_state()
+        era_index = max(0, min(4, int(era_mod.state_of(
+            int(era_state.get("years_total", 0) or 0))["index"])))
         ok, msg, delta = flower_mod.evolve(doc, inv, parts[0] if parts else "",
-                                           time.time(), random.Random())
+                                           time.time(), random.Random(), era_index=era_index)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -36553,6 +36887,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "花粉进化"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_FRUIT, "服用异果")
     async def handle_fl_fruit(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -36571,6 +36906,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "服用异果"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_PURIFY, "净化隐患")
     async def handle_fl_purify(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -36589,6 +36925,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "本源净化"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_RESHAPE, "重塑进化根基")
     async def handle_fl_reshape(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -36607,6 +36944,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "重塑进化根基"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_WUDAO, "花粉悟道")
     async def handle_fl_wudao(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36616,7 +36954,14 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         inv = await self.db.get_inventory(doc.uid)
-        ok, msg, delta = flower_mod.wudao(doc, inv, time.time(), random.Random())
+        unique_owners = await self._flower_unique_owners(doc.uid)
+        era_state = await self._era_state()
+        era_index = max(0, min(4, int(era_mod.state_of(
+            int(era_state.get("years_total", 0) or 0))["index"])))
+        ok, msg, delta = flower_mod.wudao(
+            doc, inv, time.time(), random.Random(), era_index=era_index,
+            ancestor_seed_owned=unique_owners.get(sx_mod.SEED) == str(doc.uid),
+            stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid))
         if not ok:
             yield event.plain_result(msg)
             return
@@ -36624,6 +36969,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "花粉悟道"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_SEED_WUDAO, "祖种悟道")
     async def handle_fl_seed_wudao(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36633,7 +36979,14 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         inv = await self.db.get_inventory(doc.uid)
-        ok, msg, delta = flower_mod.wudao(doc, inv, time.time(), random.Random(), ancestor=True)
+        unique_owners = await self._flower_unique_owners(doc.uid)
+        era_state = await self._era_state()
+        era_index = max(0, min(4, int(era_mod.state_of(
+            int(era_state.get("years_total", 0) or 0))["index"])))
+        ok, msg, delta = flower_mod.wudao(
+            doc, inv, time.time(), random.Random(), ancestor=True, era_index=era_index,
+            ancestor_seed_owned=unique_owners.get(sx_mod.SEED) == str(doc.uid),
+            stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid))
         if not ok:
             yield event.plain_result(msg)
             return
@@ -36641,6 +36994,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "祖种悟道"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_BREED, alias={CMD_FL_BREED_ALIAS})
     async def handle_fl_breed(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36658,6 +37012,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "祖种孕育"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_SUPER, "服用超级异果")
     async def handle_fl_super(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36674,6 +37029,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "服用超级异果"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_TRIB, "花粉渡劫")
     async def handle_fl_trib(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -36682,7 +37038,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        ok, msg, delta = flower_mod.tribulation(doc, time.time(), random.Random())
+        era_state = await self._era_state()
+        era_index = max(0, min(4, int(era_mod.state_of(
+            int(era_state.get("years_total", 0) or 0))["index"])))
+        ok, msg, delta = flower_mod.tribulation(
+            doc, time.time(), random.Random(), era_index=era_index)
         if not ok:
             yield event.plain_result(msg)
             return
@@ -36690,6 +37050,7 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, msg, "花粉渡劫"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_FL_EXTREME, "极尽蜕变")
     async def handle_fl_extreme(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -37572,6 +37933,7 @@ class ZhutianPlugin(Star):
         yield event.plain_result(
             f"【四极护道·承诺已立】已为「{target.name or target.uid}」护道，修为、血气各消耗 {_format_game_number(cost)}。\n"
             f"{status}")
+    @_serialized_player_command
     @filter.command(CMD_DZ_PROVE, "证道成帝")
     async def handle_dz_prove(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -37580,8 +37942,58 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        from .core import extra_cultivation as extra_mod
+        is_mijing_route = extra_mod.selected_track(doc) == "mijing"
+        selected_route = extra_mod.selected_track(doc)
+        if selected_route and not is_mijing_route:
+            route_power = extra_mod.route_authority(doc, selected_route)
+            if route_power < 20:
+                yield event.plain_result(
+                    f"证道成帝需当前{extra_mod.TRACK_NAMES[selected_route]}达到等效权柄 20；"
+                    f"当前 {route_power}，本次未扣资源。")
+                return
+        if is_mijing_route:
+            level = extra_mod.level_of(doc, "mijing")
+            if level < 15:
+                yield event.plain_result(
+                    f"证道成帝需先达到人体秘境第 15 境·准帝九重天；当前第 {level} 境。"
+                    "请依序完成五档雷劫后再来挑战，本次未扣资源。")
+                return
+            if level >= 16:
+                yield event.plain_result("你已踏入人体秘境第 16 境·大帝绝巅，不能重复证道成帝。")
+                return
+            if dz_mod.state_of(doc, time.time()).get("reached"):
+                target = extra_mod.advance_track(doc, "mijing")
+                await self._dz_apply(doc, {})
+                yield event.plain_result(
+                    f"旧存档已记录证道成功，人体秘境承接至第 {target} 境·大帝绝巅；"
+                    "后续请循九世红尘仙路修行。")
+                return
+            from .core import wudao as wudao_mod, mijing_route as mijing_route_mod
+            dao_gate = wudao_mod.mijing_gate_state(doc, 15)
+            if not dao_gate["ok"]:
+                node = dao_gate["rule"]
+                yield event.plain_result(
+                    f"【{node['name']}未圆·证道受阻】当前进度 {dao_gate['exp']}/{dao_gate['target']}；"
+                    "请先用「#悟道」修至圆满，再挑战证道成帝。")
+                return
+            potential_cost = mijing_route_mod.question_cost(doc, 6, time.time())
+            potential = int(float(doc.ext.get("potential", 0) or 0))
+            if potential < potential_cost:
+                yield event.plain_result(
+                    f"【仙道潜力不足·证道受阻】证道成帝需仙道潜力 {potential_cost} 点，"
+                    f"当前 {potential} 点；本次未扣资源。")
+                return
         reg = await self._dz_registry()
         ok, msg, delta, new_reg = dz_mod.prove(doc, reg, time.time(), random.Random())
+        route_proved = (ok and is_mijing_route
+                        and bool(dz_mod.state_of(doc, time.time()).get("reached")))
+        if route_proved:
+            doc.ext["potential"] = max(
+                0, int(float(doc.ext.get("potential", 0) or 0)) - potential_cost)
+            target = extra_mod.advance_track(doc, "mijing")
+            msg = (f"{msg}\n【人体秘境晋升】证道成功，升至第 {target} 境·大帝绝巅。"
+                   "后续请循九世红尘仙路修行。")
         await self._dz_apply(doc, delta, reg=new_reg)
         async for r in self._smart(event, msg, "证道成帝"):
             yield r
@@ -37612,6 +38024,49 @@ class ZhutianPlugin(Star):
             return
         yield event.plain_result(msg)
 
+    async def _mijing_route_attempt(self, event: AstrMessageEvent, doc: PlayerDoc):
+        """Commit one early source Mijing step without routing it through main reproof."""
+        from .core import mijing_route as mijing_mod
+
+        class _MijingInventoryChanged(Exception):
+            pass
+
+        message = "角色存档不存在，请重新踏入仙途。"
+        missing_player = False
+        inventory_changed = False
+        era_state = await self._era_state()
+        era_index = int(era_mod.state_of(int(era_state.get("years_total", 0) or 0))["index"])
+        cost_factor = (0.75, 0.8, 1.0, 2.0, 3.0)[era_index]
+        try:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(doc.uid)
+                if not raw:
+                    missing_player = True
+                else:
+                    current = PlayerDoc(**raw)
+                    inventory = await self.db.get_inventory(current.uid)
+                    ok, message, delta, updated = mijing_mod.breakthrough(
+                        current, inventory, era_cost_factor=cost_factor, now=time.time())
+                    if ok:
+                        for name, quantity in delta.items():
+                            if quantity < 0 and not await self.db.remove_item(
+                                    current.uid, name, -int(quantity)):
+                                raise _MijingInventoryChanged(name)
+                        additions = {name: int(quantity) for name, quantity in delta.items()
+                                     if quantity > 0}
+                        if additions:
+                            await self.db.add_items(current.uid, additions)
+                        await self.db.save_player(updated.model_dump())
+        except _MijingInventoryChanged:
+            inventory_changed = True
+        if missing_player:
+            yield event.plain_result("角色存档不存在，请重新踏入仙途。")
+            return
+        if inventory_changed:
+            yield event.plain_result("纳戒物品数量刚刚发生变化，本次冲关已回滚，请重新发送。")
+            return
+        yield event.plain_result(message)
+
     @_serialized_player_command
     @filter.command(CMD_DZ_REPROVE, "证道")
     async def handle_dz_reprove(self, event: AstrMessageEvent):
@@ -37621,10 +38076,40 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        from .core import extra_cultivation as extra_mod, selfdao as selfdao_mod, worldline as worldline_mod, wudao as wudao_mod
+        from .core import (extra_cultivation as extra_mod, selfdao as selfdao_mod,
+                           worldline as worldline_mod, wudao as wudao_mod,
+                           mijing_route as mijing_route_mod, ownway as ownway_mod,
+                           plane as plane_mod, grand_universe as gu_mod)
+        selected_high_route = extra_mod.selected_track(doc)
+        if (selected_high_route in extra_mod.TRACKS
+                and extra_mod.authority_level(doc, selected_high_route) + 1 == 23):
+            async with self.db.calamity_lock:
+                reg = await self._dz_registry()
+                result = ownway_mod.unique_dao(doc, reg, time.time())
+                await self._dz_apply(doc, result[2], reg=result[3])
+            if result[0]:
+                async for response in self._smart(event, result[1], "唯一道之上"):
+                    yield response
+            else:
+                yield event.plain_result(result[1])
+            return
+        if extra_mod.selected_track(doc) == "mijing" \
+                and (doc.realm_index < 31 or doc.physique_index < 41):
+            yield event.plain_result(
+                "人体秘境路线需练气第 32 境、炼体第 42 境；当前双轨未达到原版门槛，本次未扣费。")
+            return
+        if (extra_mod.selected_track(doc) is None
+                and doc.realm_index >= 31 and doc.physique_index >= 41):
+            async for response in self._mijing_route_attempt(event, doc):
+                yield response
+            return
         if extra_mod.selected_track(doc) == "mijing":
-            from .core import wallet as wallet_mod, yuanshi as source_stone_mod
             level = extra_mod.level_of(doc, "mijing")
+            if level in (1, 2, 3, 4, 5, 7, 8, 9):
+                async for response in self._mijing_route_attempt(event, doc):
+                    yield response
+                return
+            from .core import wallet as wallet_mod, yuanshi as source_stone_mod
             if level == 6:
                 inv = await self.db.get_inventory(doc.uid)
                 required_scrolls = {
@@ -37666,7 +38151,8 @@ class ZhutianPlugin(Star):
                             yield event.plain_result(f"【圣体天劫·护道等待】四极天劫还剩 {left} 秒；可用 {CMD_MIJING_GUARD} @你 为其护道。")
                             return
                 source_state = source_stone_mod.system_of(doc)
-                source_cost = 10_000_000
+                source_cost = mijing_route_mod.question_cost(
+                    doc, 10_000_000, time.time())
                 if int(source_state.get("amount", 0) or 0) < source_cost:
                     yield event.plain_result(
                         f"【源石不足】四极突破需源石 {_format_game_number(source_cost)}，"
@@ -37676,8 +38162,17 @@ class ZhutianPlugin(Star):
                 era_index = max(0, min(4, int(era_mod.state_of(
                     int(era_state.get("years_total", 0) or 0))["index"])))
                 era_rate = (0.75, 0.8, 1.0, 2.0, 3.0)[era_index]
-                energy_cost = max(1, int(math.ceil(1_000_000 * era_rate)))
-                if int(doc.exp) < energy_cost or wallet_mod.xueqi(doc) < energy_cost:
+                energy_cost = mijing_route_mod.question_cost(
+                    doc, max(1, int(math.floor(1_000_000 * era_rate))), time.time())
+                generic_cost = mijing_route_mod.generic_energy_cost(
+                    doc, level, era_rate, time.time())
+                if int(doc.exp) < generic_cost or wallet_mod.xueqi(doc) < generic_cost:
+                    yield event.plain_result(
+                        f"【四极本源不足】进入四极关隘前需具备修为/血气各 "
+                        f"{_format_game_number(generic_cost)}；本次未扣费。")
+                    return
+                if is_ancient_body and (
+                        int(doc.exp) < energy_cost or wallet_mod.xueqi(doc) < energy_cost):
                     yield event.plain_result(
                         f"【四极本源不足】需修为/血气各 {_format_game_number(energy_cost)}；"
                         f"当前 {_format_game_number(int(doc.exp))}/{_format_game_number(wallet_mod.xueqi(doc))}，本次未扣费。")
@@ -37704,8 +38199,6 @@ class ZhutianPlugin(Star):
                         f"本次护道成功时消耗修为/血气各 {_format_game_number(energy_cost)}；60 息内请他人发送「{CMD_MIJING_GUARD} @你」，"
                         "无人护道将损失修为/血气各 9,999,999、血量降至 1 并跌回第 1 境。")
                     return
-                updated.exp -= energy_cost
-                wallet_mod.set_xueqi(updated, wallet_mod.xueqi(updated) - energy_cost)
                 extra_mod.advance_track(updated, "mijing")
                 stats = self._stats(updated)
                 updated.ext["hp_max"] = int(stats.hp)
@@ -37714,25 +38207,143 @@ class ZhutianPlugin(Star):
                     await self.db.save_player(updated.model_dump())
                 yield event.plain_result(
                     f"【人体秘境·四极通天】经卷「{scripture}」引路，成功晋升至第 7 境。"
-                    f"消耗源石 {_format_game_number(source_cost)}、修为/血气各 {_format_game_number(energy_cost)}。")
+                    f"消耗源石 {_format_game_number(source_cost)}；按原版此分支直接晋升，不另扣通用修为/血气。")
                 return
         if extra_mod.selected_track(doc) == "mijing":
             level = extra_mod.level_of(doc, "mijing")
             state = worldline_mod.state_of(doc)
             records = state.get("tribulations") if isinstance(state.get("tribulations"), dict) else {}
             receipt = records.get("mijing") if isinstance(records.get("mijing"), dict) else {}
+            next_mijing_tribulation = {
+                10: ("仙台秘境大能", "斩道", CMD_DL_ZHANDAO),
+                11: ("仙台秘境斩道王者", "圣人", CMD_DL_SHENGREN),
+                12: ("仙台秘境圣人", "圣人王", CMD_DL_SHENGRENWANG),
+                13: ("仙台秘境圣人王", "大圣", CMD_DL_DASHENG),
+                14: ("仙台秘境大圣", "准帝", CMD_DL_ZHUNDI),
+            }.get(level)
+            if next_mijing_tribulation:
+                realm_name, tribulation_name, command = next_mijing_tribulation
+                yield event.plain_result(
+                    f"你已到达【{realm_name}】，若要更进一步必须面对【{tribulation_name}雷劫】。"
+                    f"请发送「{command}」；普通「#证道」不会越过此劫。")
+                return
+            if level == 15:
+                yield event.plain_result(
+                    "你已到达【准帝九重天】。继续人体秘境主线需挑战「#证道成帝」，"
+                    "并满足仙道潜力、悟道与当世证道条件；普通「#证道」不会直接晋升大帝。")
+                return
+            if level == 16:
+                yield event.plain_result(
+                    "【大帝绝巅】普通「#证道」不能进入红尘仙。请依序使用「#推演红尘仙」、"
+                    "「#立下世愿 化凡/争渡/逆天」与「#逆活九世」，九世圆满后方可晋升红尘仙。")
+                return
+            if level == 17:
+                from .core import (mijing_dark_cage as cage_mod,
+                                   wudao as wudao_mod)
+                dao_gate = wudao_mod.mijing_gate_state(doc, 17)
+                if not dao_gate["ok"]:
+                    node = dao_gate["rule"]
+                    yield event.plain_result(
+                        f"【{node['name']}未圆·证道受阻】当前进度 {dao_gate['exp']}/{dao_gate['target']}；"
+                        "请先用「#悟道」修至圆满，再冲击红尘仙境。")
+                    return
+                target_level = level + 1
+                place = plane_mod.current(plane_mod.state_of(doc))
+                capacity_order = {"真仙": 16, "红尘仙": 17, "仙王": 18,
+                                  "绝顶仙王": 18, "仙王巨头": 19, "帝光仙王": 20,
+                                  "准仙帝": 21}
+                universe_pos = doc.ext.get("universe_pos")
+                host = None
+                if isinstance(universe_pos, Mapping):
+                    owner = str(universe_pos.get("owner") or "")
+                    if owner:
+                        registry = await self.db.get_universe()
+                        host = registry.get(owner) if isinstance(registry, Mapping) else None
+                capacity_level = int(host.get("level", 0) or 0) if isinstance(host, Mapping) else 0
+                capacity = str(gu_mod.law_stage(capacity_level)[2])
+                if place != "仙域" and capacity_order.get(capacity, 0) < target_level:
+                    yield event.plain_result(
+                        f"【仙域法则未至】冲击人体秘境第 {target_level} 境需身处仙域，"
+                        "或位于承载上限足够的大宇宙；本次未扣资源。")
+                    return
+                era_state = await self._era_state()
+                era_index = max(0, min(4, int(era_mod.state_of(
+                    int(era_state.get("years_total", 0) or 0))["index"])))
+                era_rates = (0.75, 0.8, 1.0, 2.0, 3.0)
+                result = cage_mod.attempt_mijing17(
+                    doc, now=time.time(), era_rate=era_rates[era_index],
+                    era_name=era_mod.ERAS[era_index]["name"], rng=random.Random(),
+                    ideal_authority=self._tj_ideal_authority(doc),
+                    realm_names=self.content.table("Level/秘境体系") or [])
+                async with self.db.transaction():
+                    await self.db.save_player(doc.model_dump())
+                messages = result.get("messages") or []
+                yield event.plain_result("\n".join(str(line) for line in messages)
+                                         or "红尘仙境结算未生成内容。")
+                return
+            if level == 18:
+                from .core import (mijing_route as mijing_route_mod,
+                                   wallet as wallet_mod, wudao as wudao_mod)
+                dao_gate = wudao_mod.mijing_gate_state(doc, 18)
+                if not dao_gate["ok"]:
+                    node = dao_gate["rule"]
+                    yield event.plain_result(
+                        f"【{node['name']}未圆·冲关受阻】当前进度 {dao_gate['exp']}/{dao_gate['target']}；"
+                        "请先用「#悟道」修至圆满，再冲击仙王境。")
+                    return
+                target_level = level + 1
+                place = plane_mod.current(plane_mod.state_of(doc))
+                capacity_order = {"真仙": 16, "红尘仙": 17, "仙王": 18,
+                                  "绝顶仙王": 18, "仙王巨头": 19, "帝光仙王": 20,
+                                  "准仙帝": 21}
+                universe_pos = doc.ext.get("universe_pos")
+                host = None
+                if isinstance(universe_pos, Mapping):
+                    owner = str(universe_pos.get("owner") or "")
+                    if owner:
+                        registry = await self.db.get_universe()
+                        host = registry.get(owner) if isinstance(registry, Mapping) else None
+                capacity_level = int(host.get("level", 0) or 0) if isinstance(host, Mapping) else 0
+                capacity = str(gu_mod.law_stage(capacity_level)[2])
+                if place != "仙域" and capacity_order.get(capacity, 0) < target_level:
+                    yield event.plain_result(
+                        f"【仙域法则未至】冲击人体秘境第 {target_level} 境需身处仙域，"
+                        "或位于承载上限足够的大宇宙；本次未扣资源。")
+                    return
+                era_state = await self._era_state()
+                era_index = max(0, min(4, int(era_mod.state_of(
+                    int(era_state.get("years_total", 0) or 0))["index"])))
+                era_rates = (0.75, 0.8, 1.0, 2.0, 3.0)
+                cost = mijing_route_mod.generic_energy_cost(
+                    doc, level, era_rates[era_index], time.time())
+                if int(doc.exp or 0) < cost or wallet_mod.xueqi(doc) < cost:
+                    yield event.plain_result(
+                        f"【仙王道基未足】人体秘境第 19 境需修为、血气各 "
+                        f"{_format_game_number(cost)}；当前 "
+                        f"{_format_game_number(int(doc.exp or 0))}/"
+                        f"{_format_game_number(wallet_mod.xueqi(doc))}，本次未扣费。")
+                    return
+                updated = doc.model_copy(deep=True)
+                updated.exp = int(updated.exp or 0) - cost
+                wallet_mod.set_xueqi(updated, wallet_mod.xueqi(updated) - cost)
+                target = extra_mod.advance_track(updated, "mijing")
+                async with self.db.transaction():
+                    await self.db.save_player(updated.model_dump())
+                yield event.plain_result(
+                    f"【人体秘境·仙王巨头】冲关成功，晋升至第 {target} 境；"
+                    f"修为、血气各消耗 {_format_game_number(cost)}。")
+                return
             if level == 19:
                 system = selfdao_mod.state_of(doc)
                 system_route = str(system.get("route") or "").strip()
                 if not system.get("system_name") or (system_route and system_route != "mijing"):
                     yield event.plain_result("【仙王绝巅·体系未续】需将自创体系绑定人体秘境路线；本次未扣费。")
                     return
-                dao_state = wudao_mod.state_of(doc)
-                dao_progress = int((dao_state.get("exp") or {}).get("诸天道则", 0) or 0)
-                dao_target = next((int(node["exp"]) for node in wudao_mod.DAO_NODES
-                                   if node["name"] == "诸天道则"), 0)
-                if dao_target <= 0 or dao_progress < dao_target:
-                    yield event.plain_result(f"【仙王绝巅·诸天道则未圆】当前进度 {dao_progress}/{dao_target}；本次未扣费。")
+                dao_gate = wudao_mod.mijing_gate_state(doc, 19)
+                if not dao_gate["ok"]:
+                    yield event.plain_result(
+                        f"【仙王绝巅·诸天道则未圆】当前进度 "
+                        f"{dao_gate['exp']}/{dao_gate['target']}；本次未扣费。")
                     return
                 if worldline_mod.penalty_of(state.get("debt", 0)).get("suppress", 0) > 0:
                     yield event.plain_result("【因果压制·帝路难行】先用 #纪元消债解除压制；本次未扣费。")
@@ -37756,12 +38367,11 @@ class ZhutianPlugin(Star):
                 if not system.get("system_name") or (system_route and system_route != "mijing"):
                     yield event.plain_result("【准仙帝道果·体系不合】须将自创体系绑定人体秘境路线；本次没有扣费。")
                     return
-                dao_state = wudao_mod.state_of(doc)
-                dao_progress = int((dao_state.get("exp") or {}).get("诸天道则", 0) or 0)
-                dao_target = next((int(node["exp"]) for node in wudao_mod.DAO_NODES
-                                   if node["name"] == "诸天道则"), 0)
-                if dao_target <= 0 or dao_progress < dao_target:
-                    yield event.plain_result(f"【准仙帝承载·诸天道则未圆】需先圆满诸天道则（{dao_progress}/{dao_target}）；本次没有扣费。")
+                dao_gate = wudao_mod.mijing_gate_state(doc, 19)
+                if not dao_gate["ok"]:
+                    yield event.plain_result(
+                        f"【准仙帝承载·诸天道则未圆】需先圆满诸天道则 "
+                        f"（{dao_gate['exp']}/{dao_gate['target']}）；本次没有扣费。")
                     return
                 layers = int(system.get("layers", 0) or 0)
                 if layers < selfdao_mod.LAYERS:
@@ -37784,10 +38394,47 @@ class ZhutianPlugin(Star):
                     f"【己道终局·仙帝承载】自身之道已推演圆满，人体秘境晋升至第 {target} 境。"
                     f"｜{'；'.join(notes)}")
                 return
-            # Do not let unsupported human-secret stages fall through to the unrelated ordinary re-proving workflow.
+            if level == 21:
+                yield event.plain_result(
+                    "【路尽仙帝·祭道前路】先将自身之道修至仙帝阶段（第 431 段起、累计修炼 400 次），"
+                    "并完成十次仙帝阶段独立「#推演己道」；道心圆满、当世十位证道者后再用「#祭道」。"
+                    "普通「#证道」不会直接进入祭道境。")
+                return
+            if level == 22:
+                from .core import sacrifice as sacrifice_mod
+                yield event.plain_result(
+                    "【祭道】还需经历始祖彻底永祭进入空间泡影；"
+                    "用「#空间泡影状态」查看进度，现实 720 分钟届满后发送「#挣脱空间泡影」。"
+                    "\n" + sacrifice_mod.bubble_status_text(doc, time.time()))
+                return
+            if level == 23:
+                yield event.plain_result(
+                    "【祭道之上】请发送「#唯一道之上」完成最终晋升；普通「#证道」不会越过终局条件。")
+                return
+            if level >= 24:
+                yield event.plain_result("【唯一道之上】人体秘境路线已至最终境界，无需再次证道。")
+                return
+            # High Mijing stages have their own source calamity/road handlers.
             yield event.plain_result(
-                f"人体秘境第 {level} 境的极境突破暂未开放；为避免错误推进，本次未扣资源。")
+                f"人体秘境第 {level} 境需按专属高境路线推进；本次没有误走主境重证流程，也未扣资源。")
             return
+        if extra_mod.selected_track(doc) in ("xiangu", "huafen"):
+            route = extra_mod.selected_track(doc)
+            level = extra_mod.level_of(doc, route)
+            if level >= 21:
+                route_name = extra_mod.TRACK_NAMES[route]
+                stage = {
+                    21: ("准仙帝", "#推演己道完成自身之道终局"),
+                    22: ("路尽级仙帝", "#祭道核对祭道条件"),
+                    23: ("祭道", "遭始祖永祭并完成 #挣脱空间泡影"),
+                    24: ("祭道之上", "#证道核对唯一道之上的至宝与资粮条件"),
+                    25: ("唯一道之上", "已达到路线最高境界"),
+                }.get(level)
+                if stage:
+                    yield event.plain_result(
+                        f"【{route_name}·{stage[0]}】普通「#证道」不会绕过当前专属终局。"
+                        f"下一步：{stage[1]}；本次未扣资源。")
+                    return
         result = dz_mod.reprove(doc)
         async for r in self._dz_finish(event, doc, result, "路尽重证"):
             yield r
@@ -38155,9 +38802,16 @@ class ZhutianPlugin(Star):
         from .core import plane as plane_mod, grand_universe as gu_mod, dao_heart as dao_heart_mod
         from .core import worldline as worldline_mod
 
+        selected_route = extra_mod.selected_track(doc)
         level = extra_mod.level_of(doc, "xiangu")
+        if (selected_route is None and doc.realm_index >= 41
+                and doc.physique_index >= 41):
+            # Unselected native saves only have a compatibility projection of the
+            # main realm. The source route starts at 普通人 (stage 1), so start it
+            # explicitly instead of treating that projection as earned progress.
+            level = 1
         now = time.time()
-        if 2 <= level <= 7:
+        if 1 <= level <= 7:
             class _XianguInventoryChanged(Exception):
                 pass
 
@@ -38172,36 +38826,41 @@ class ZhutianPlugin(Star):
                     else:
                         current = PlayerDoc(**raw)
                         inventory = await self.db.get_inventory(current.uid)
-                        current_level = extra_mod.level_of(current, "xiangu")
-                        route_stats = (self._stats(current)
-                                       if extreme and current_level == 7 else None)
-                        ok, message, item_delta, updated = early_route_mod.breakthrough(
-                            current,
-                            inventory,
-                            extreme=extreme,
-                            now=now,
-                            rng=random.Random(
-                                f"{current.uid}:xiangu-early:{current_level}:{int(now)}"),
-                            defense=int(route_stats.defense) if route_stats else None,
-                            max_hp=int(route_stats.hp) if route_stats else None,
-                        )
-                        resources_paid = (
-                            int(updated.exp or 0) != int(current.exp or 0)
-                            or wallet_mod.xueqi(updated) != wallet_mod.xueqi(current)
-                        )
-                        if ok or item_delta or resources_paid:
-                            for item_name, quantity in (item_delta or {}).items():
-                                if quantity < 0 and not await self.db.remove_item(
-                                        current.uid, item_name, -int(quantity)):
-                                    raise _XianguInventoryChanged(item_name)
-                            additions = {
-                                name: int(quantity)
-                                for name, quantity in (item_delta or {}).items()
-                                if quantity > 0
-                            }
-                            if additions:
-                                await self.db.add_items(current.uid, additions)
-                            await self.db.save_player(updated.model_dump())
+                        entered, entry_message, _entry_level = extra_mod.begin_track(
+                            current, "xiangu")
+                        if not entered:
+                            message = entry_message
+                        else:
+                            current_level = extra_mod.level_of(current, "xiangu")
+                            route_stats = (self._stats(current)
+                                           if extreme and current_level == 7 else None)
+                            ok, message, item_delta, updated = early_route_mod.breakthrough(
+                                current,
+                                inventory,
+                                extreme=extreme,
+                                now=now,
+                                rng=random.Random(
+                                    f"{current.uid}:xiangu-early:{current_level}:{int(now)}"),
+                                defense=int(route_stats.defense) if route_stats else None,
+                                max_hp=int(route_stats.hp) if route_stats else None,
+                            )
+                            resources_paid = (
+                                int(updated.exp or 0) != int(current.exp or 0)
+                                or wallet_mod.xueqi(updated) != wallet_mod.xueqi(current)
+                            )
+                            if ok or item_delta or resources_paid:
+                                for item_name, quantity in (item_delta or {}).items():
+                                    if quantity < 0 and not await self.db.remove_item(
+                                            current.uid, item_name, -int(quantity)):
+                                        raise _XianguInventoryChanged(item_name)
+                                additions = {
+                                    name: int(quantity)
+                                    for name, quantity in (item_delta or {}).items()
+                                    if quantity > 0
+                                }
+                                if additions:
+                                    await self.db.add_items(current.uid, additions)
+                                await self.db.save_player(updated.model_dump())
             except _XianguInventoryChanged:
                 stale_inventory = True
             if missing_player:
@@ -38214,6 +38873,53 @@ class ZhutianPlugin(Star):
             return
         if level < 8:
             yield event.plain_result(f"仙古第 {level} 境的极境与突破阶段暂未开放；本次未扣费。")
+            return
+        if level == 21:
+            own_state = (doc.ext.get("ownway")
+                         if isinstance(doc.ext.get("ownway"), Mapping) else {})
+            deduction = selfdao_mod.state_of(doc)
+            own_segment = int(own_state.get("seg", 0) or 0)
+            own_count = int(own_state.get("cultivation_count", own_segment) or 0)
+            if not own_state.get("name"):
+                next_step = "先 #创造自身之道，再按自身之道门槛修炼。"
+            elif own_segment < 351 or own_count < 300:
+                next_step = (f"自身之道当前第 {own_segment} 段、累计 {own_count}/300 次；"
+                             "请修炼并突破至准仙帝阶段。")
+            elif not selfdao_mod.state_of(doc).get("system_name"):
+                next_step = "自身之道已达准仙帝门槛，请 #合道 体系名。"
+            elif int(deduction.get("layers", 0) or 0) < selfdao_mod.LAYERS:
+                next_step = (f"己道推演当前 {int(deduction.get('layers', 0) or 0)}/20 层；"
+                             "请继续 #推演己道，完成尸骸仙帝终局。")
+            else:
+                next_step = "准仙帝己道已圆；该次己道结算会直接晋升仙古路线至第 22 境路尽仙帝。"
+            yield event.plain_result(
+                "【仙古准仙帝·己道成帝之路】普通「#冲关」和「#冲关极境」均不能越入路尽级仙帝。"
+                + next_step)
+            return
+        if level == 22:
+            try:
+                own_segment = int((doc.ext.get("ownway") or {}).get("seg", 0) or 0)
+                own_count = int((doc.ext.get("ownway") or {}).get("cultivation_count", 0) or 0)
+            except (AttributeError, TypeError, ValueError):
+                own_segment = own_count = 0
+            yield event.plain_result(
+                "【仙古路尽仙帝·祭道前路】普通冲关不能代替祭道。"
+                f"自身之道：第 {own_segment} 段、累计 {own_count}/400 次；"
+                "另需己道十层、仙帝阶段十次独立推演、道心圆满与全服十位证道者，然后发送「#祭道」。")
+            return
+        if level == 23:
+            from .core import sacrifice as sacrifice_mod
+            yield event.plain_result(
+                sacrifice_mod.bubble_status_text(doc, time.time())
+                + "\n普通「#冲关」和「#冲关极境」不能代替始祖永祭后的空间泡影挣脱。")
+            return
+        if level == 24:
+            yield event.plain_result(
+                "【仙古祭道之上·唯一道前路】请持有本人已认主的大道至宝本体，"
+                "恢复真身并发送「#证道」完成唯一道之上；普通冲关不能代替证道。")
+            return
+        if level >= 25:
+            yield event.plain_result("【仙古唯一道之上】已达本路线最高境界。")
             return
         passed_breakking = False
         if level == 20:
@@ -38236,7 +38942,7 @@ class ZhutianPlugin(Star):
                 return
             passed_breakking = True
         if level > 20:
-            yield event.plain_result("仙古路线已越过当前可承接的帝境阶段；本次未扣资源。")
+            yield event.plain_result("仙古路线当前阶段需专属终局晋升；本次未扣资源。")
             return
 
         target_id = level + 1
@@ -38393,10 +39099,19 @@ class ZhutianPlugin(Star):
         # At the main-realm cap, legacy saves without an explicit route continue
         # through the source game's Xiangu/Jinshifa breakthrough instead of
         # falling into zhengdao. Never override a route the player explicitly chose.
-        if (selected_track == "xiangu"
-                or (selected_track is None and doc.realm_index >= dz_mod.REALM_CAP)):
+        if selected_track == "xiangu" and (
+                doc.realm_index < 41 or doc.physique_index < 41):
+            yield event.plain_result(
+                "仙古今世法路线需练气、炼体各达原版第 42 境；当前双轨未达到门槛，本次未扣资源。")
+            return
+        xiangu_entry_gate = doc.realm_index >= 41 and doc.physique_index >= 41
+        if selected_track == "xiangu" or (selected_track is None and xiangu_entry_gate):
             async for response in self._xiangu_route_charge(event, doc):
                 yield response
+            return
+        if selected_track is None and doc.realm_index >= dz_mod.REALM_CAP:
+            yield event.plain_result(
+                "仙古今世法入门需练气、炼体各达原版第 42 境；本次未扣资源。")
             return
         if selected_track in ("mijing", "huafen") and doc.realm_index >= dz_mod.REALM_CAP:
             label = extra_mod.TRACK_NAMES.get(selected_track, selected_track)
@@ -38421,11 +39136,22 @@ class ZhutianPlugin(Star):
             return
         from .core import extra_cultivation as extra_mod
         selected_track = extra_mod.selected_track(doc)
-        legacy_xiangu_route = (
-            selected_track is None and doc.realm_index >= dz_mod.REALM_CAP
-        )
-        if selected_track == "xiangu" or legacy_xiangu_route:
+        if selected_track == "xiangu" and (
+                doc.realm_index < 41 or doc.physique_index < 41):
+            yield event.plain_result(
+                "仙古今世法路线需练气、炼体各达原版第 42 境；当前双轨未达到门槛，本次未扣资源。")
+            return
+        xiangu_entry_gate = doc.realm_index >= 41 and doc.physique_index >= 41
+        if selected_track is None and xiangu_entry_gate:
+            async for response in self._xiangu_route_charge(event, doc, extreme=True):
+                yield response
+            return
+        if selected_track == "xiangu":
             level = extra_mod.level_of(doc, "xiangu")
+            if level <= 1:
+                yield event.plain_result(
+                    "仙古路线的第一个突破是普通搬血；请先发送「#冲关」，成就搬血境后再挑战极境。")
+                return
             st = xgm_mod.state_of(doc)
             if level == 8:
                 if not xdd_mod.shenhuo_of(st).get("已点燃"):
@@ -38452,6 +39178,10 @@ class ZhutianPlugin(Star):
             # of falling through to the ordinary realm cap message.
             async for response in self._xiangu_route_charge(event, doc, extreme=True):
                 yield response
+            return
+        if selected_track is None and doc.realm_index >= dz_mod.REALM_CAP:
+            yield event.plain_result(
+                "仙古今世法入门需练气、炼体各达原版第 42 境；本次未扣资源。")
             return
         if selected_track in ("mijing", "huafen") and doc.realm_index >= dz_mod.REALM_CAP:
             label = extra_mod.TRACK_NAMES.get(selected_track, selected_track)
@@ -38492,40 +39222,44 @@ class ZhutianPlugin(Star):
         era_state = await self._era_state()
         now = time.time()
         rng = random.Random(f"{doc.uid}:daolu:{tier_name}:{int(now)}")
-        if disperse:
-            result = dl_mod.disperse(doc, tier_name, era_state, now, rng)
-            title = "打散雷劫"
-        else:
-            result = dl_mod.run(doc, tier_name, era_state, now, rng)
-            title = f"{tier_name}雷劫"
+        result = dl_mod.run_mijing(
+            doc, tier_name, era_state, now, rng,
+            disperse_tribulation=disperse)
+        title = f"{tier_name}雷劫" if not disperse else "打散雷劫"
         async for r in self._dl_finish(event, doc, result, title):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_DL_ZHANDAO, "帝路雷劫：斩道（权柄≥10，潜力1点）")
     async def handle_dl_zhandao(self, event: AstrMessageEvent):
         async for r in self._do_dl_trib(event, "斩道"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_DL_SHENGREN, "帝路雷劫：圣人（权柄≥12，潜力2点）")
     async def handle_dl_shengren(self, event: AstrMessageEvent):
         async for r in self._do_dl_trib(event, "圣人"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_DL_SHENGRENWANG, "帝路雷劫：圣人王（权柄≥14，潜力3点）")
     async def handle_dl_shengrenwang(self, event: AstrMessageEvent):
         async for r in self._do_dl_trib(event, "圣人王"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_DL_DASHENG, "帝路雷劫：大圣（权柄≥16，潜力4点）")
     async def handle_dl_dasheng(self, event: AstrMessageEvent):
         async for r in self._do_dl_trib(event, "大圣"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_DL_ZHUNDI, "帝路雷劫：准帝（权柄≥18，潜力5点）")
     async def handle_dl_zhundi(self, event: AstrMessageEvent):
         async for r in self._do_dl_trib(event, "准帝"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_DL_DISPERSE, "打散雷劫：权柄≥16保底速通（消耗×2、帝威翻倍）")
     async def handle_dl_disperse(self, event: AstrMessageEvent, arg: str = ""):
         tier = dl_mod.find_tier(arg or "")
@@ -38550,6 +39284,7 @@ class ZhutianPlugin(Star):
     async def handle_dl_rules(self, event: AstrMessageEvent):
         yield event.plain_result(dl_mod.rules_text())
 
+    @_serialized_player_command
     @filter.command(CMD_WD_ATTEMPT, "悟道：参悟当前己道节点（燃烧寿元）")
     async def handle_wd_attempt(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38559,8 +39294,24 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         inv = await self.db.get_inventory(doc.uid)
-        result = wd_mod.attempt(doc, inv, time.time(),
-                                random.Random(f"{doc.uid}:wudao:{int(time.time())}"))
+        from .core import extra_cultivation as extra_mod
+        route = extra_mod.selected_track(doc) or extra_mod.active_route(doc)
+        now = time.time()
+        if route == "huafen":
+            era_state = await self._era_state()
+            era_index = max(0, min(4, int(era_mod.state_of(
+                int(era_state.get("years_total", 0) or 0))["index"])))
+            unique_owners = await self._flower_unique_owners(doc.uid)
+            result = flower_mod.wudao(
+                doc, inv, now, random.Random(f"{doc.uid}:flower-wudao:{int(now)}"),
+                era_index=era_index,
+                ancestor_seed_owned=unique_owners.get(sx_mod.SEED) == str(doc.uid),
+                stone_jar_owned=unique_owners.get(sx_mod.JAR) == str(doc.uid))
+        else:
+            result = wd_mod.attempt(
+                doc, inv, now,
+                random.Random(f"{doc.uid}:wudao:{int(now)}"),
+                route="xiangu" if route == "xiangu" else "mijing")
         async for r in self._dl_finish(event, doc, result, "悟道"):
             yield r
 
@@ -38590,6 +39341,7 @@ class ZhutianPlugin(Star):
 
     # ------------------------------------------------ W10-F1/F2：己道与红尘仙
 
+    @_serialized_player_command
     @filter.command(CMD_SD_DEDUCE, "推演己道：20层（10极巅/15神胎/20战尸骸）")
     async def handle_sd_deduce(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38598,11 +39350,23 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        previous_layers = int(selfdao_mod.state_of(doc).get("layers", 0) or 0)
         result = selfdao_mod.deduce(doc, time.time(),
                                     random.Random(f"{doc.uid}:selfdao:{int(time.time())}"))
+        from .core import extra_cultivation as extra_mod
+        route = extra_mod.selected_track(doc)
+        if (route == "xiangu" and extra_mod.level_of(doc, "xiangu") == 21
+                and previous_layers < selfdao_mod.LAYERS
+                and selfdao_mod.state_of(doc).get("layers", 0) >= selfdao_mod.LAYERS):
+            target = extra_mod.advance_track(doc, "xiangu")
+            result = (result[0],
+                      f"{result[1]}\n【仙古路线晋升】己道终局已过，晋升至第 {target} 境·路尽仙帝；"
+                      "后续请完成独立祭道条件。",
+                      result[2])
         async for r in self._dl_finish(event, doc, result, "推演己道"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_SD_HEDAO, "合道：开创1~5字自创体系（红尘仙道圆满）")
     async def handle_sd_hedao(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -38625,6 +39389,7 @@ class ZhutianPlugin(Star):
         else:
             yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_SD_REALMS, "设立体系境界：为自创体系命名六大境界")
     async def handle_sd_realms(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -38642,6 +39407,7 @@ class ZhutianPlugin(Star):
         else:
             yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_RD_DIVINE, "推演红尘仙：解锁九世仙路（50万灵石）")
     async def handle_rd_divine(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38659,6 +39425,7 @@ class ZhutianPlugin(Star):
         else:
             yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_RD_VOW, "立下世愿：化凡/争渡/逆天")
     async def handle_rd_vow(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -38672,6 +39439,7 @@ class ZhutianPlugin(Star):
             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_RD_LIVES, "逆活九世：一世一结算，九世归一成红尘仙")
     async def handle_rd_lives(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38704,6 +39472,7 @@ class ZhutianPlugin(Star):
 
     # ------------------------------------------------ W11-F1/F2：自身之道与终局
 
+    @_serialized_player_command
     @filter.command(CMD_OW_CREATE, "创造自身之道：类型+名称（圣人王折算）")
     async def handle_ow_create(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -38730,6 +39499,7 @@ class ZhutianPlugin(Star):
                 await self.db.save_player(doc.model_dump())
             yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_OW_CULTIVATE, "修炼自身之道*次数（每次150k×段位乘数）")
     async def handle_ow_cultivate(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -38751,6 +39521,7 @@ class ZhutianPlugin(Star):
                 await self.db.save_player(doc.model_dump())
             yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_OW_BREAK, "突破自身之道：段满破入下一段")
     async def handle_ow_break(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38819,6 +39590,7 @@ class ZhutianPlugin(Star):
                             await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
+    @_serialized_player_command
     @filter.command(CMD_OW_JIDAO, "祭道：路尽仙帝+己道400段+全服十帝（岁云必成）")
     async def handle_ow_jidao(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38833,6 +39605,7 @@ class ZhutianPlugin(Star):
         async for r in self._dz_finish(event, doc, result, "祭道"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_OW_UNIQUE, "唯一道之上：七项前置检查，诸天唯一")
     async def handle_ow_unique(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38841,14 +39614,42 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        reg = await self._dz_registry()
-        ok, msg, delta, new_reg = ow_mod.unique_dao(doc, reg, time.time())
-        await self._dz_apply(doc, delta, reg=new_reg)
+        async with self.db.calamity_lock:
+            reg = await self._dz_registry()
+            ok, msg, delta, new_reg = ow_mod.unique_dao(doc, reg, time.time())
+            await self._dz_apply(doc, delta, reg=new_reg)
         if ok:
             async for r in self._smart(event, msg, "唯一道之上"):
                 yield r
         else:
             yield event.plain_result(msg)
+
+    @filter.command(CMD_SACRIFICE_BUBBLE, "空间泡影：查看始祖永祭计时与绑定路线")
+    async def handle_sacrifice_bubble_status(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import sacrifice as sacrifice_mod
+        yield event.plain_result(sacrifice_mod.bubble_status_text(doc, time.time()))
+
+    @_serialized_player_command
+    @filter.command(CMD_SACRIFICE_ESCAPE, "空间泡影满 720 分钟后挣脱并晋升祭道之上")
+    async def handle_sacrifice_bubble_escape(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        from .core import sacrifice as sacrifice_mod
+        stats = self._stats(doc)
+        ok, msg = sacrifice_mod.escape_bubble(doc, time.time(), int(stats.hp))
+        async with self.db.transaction():
+            await self.db.save_player(doc.model_dump())
+        yield event.plain_result(msg)
 
     @filter.command(CMD_OW_PANEL, "自身之道：段位/帝经/祭道/唯一道进度")
     async def handle_ow_panel(self, event: AstrMessageEvent):
@@ -38871,29 +39672,58 @@ class ZhutianPlugin(Star):
     def _phy_sync(self, doc: PlayerDoc) -> None:
         """觉醒/光阴改写灵根快照后，按内容表重算 base 属性。"""
         try:
-            rows = self.content.table("talent/talent", [])
+            rows = self.content.table("item/灵根列表", [])
             if rows:
                 linggen.sync_stats(doc, rows)
         except Exception:
             pass
+        # Reconcile root-qualified Saint cultivation in the same player snapshot
+        # as every physique route that replaces the linggen root.
+        bloodline.state_of(doc)
 
-    async def _phy_finish(self, event, doc: PlayerDoc, result, title: str):
-        ok, msg, delta = result
-        self._phy_sync(doc)
-        async with self.db.transaction():
-            await self.db.save_player(doc.model_dump())
-            for name, qty in (delta or {}).items():
-                if qty > 0:
-                    await self.db.add_items(doc.uid, {name: qty})
-                elif qty < 0:
-                    await self.db.remove_item(doc.uid, name, -qty)
+    async def _phy_finish(self, event, uid: str, action, title: str):
+        """Run a pure physique mutation on a fresh player inside its inventory transaction."""
+        result = (False, "角色存档不存在，请重新踏入仙途。", {})
+        try:
+            async with self.db.transaction(immediate=True):
+                raw = await self.db.get_player(str(uid))
+                if raw is not None:
+                    doc = PlayerDoc(**raw)
+                    if title in {"太阳体觉醒", "太阴体觉醒", "神王体觉醒", "流萤觉醒"} \
+                            and doc.state != "空闲":
+                        result = (False, f"道友正在「{doc.state}」中，无法分心觉醒体质。", {})
+                    else:
+                        inventory = await self.db.get_inventory(doc.uid)
+                        result = action(doc, inventory)
+                        ok, _message, delta = result
+                        if ok:
+                            for name, qty in (delta or {}).items():
+                                if qty < 0 and int(inventory.get(name, 0) or 0) < -qty:
+                                    raise RuntimeError("觉醒材料数量已变化")
+                            for name, qty in (delta or {}).items():
+                                if qty > 0:
+                                    await self.db.add_items(doc.uid, {name: qty})
+                                elif qty < 0 and not await self.db.remove_item(doc.uid, name, -qty):
+                                    raise RuntimeError("觉醒材料数量已变化")
+                            self._phy_sync(doc)
+                            if title == "轮回" and any(int(qty or 0) > 0 for qty in (delta or {}).values()):
+                                stats = self._stats(doc)
+                                doc.ext["hp_max"] = int(stats.hp)
+                                doc.ext["hp"] = int(stats.hp)
+                            await self.db.save_player(doc.model_dump())
+        except RuntimeError as exc:
+            yield event.plain_result(str(exc) + "，本次觉醒未提交，请重新发送。")
+            return
+        ok, msg, _delta = result
         if ok:
             async for r in self._smart(event, msg, title):
                 yield r
         else:
             yield event.plain_result(msg)
 
-    @filter.command(CMD_PHY_SUN, "太阳体觉醒：太阳神体→太阳圣皇体")
+    @_serialized_player_command
+    @filter.command(CMD_PHY_SUN, "太阳体觉醒：太阳神体→太阳圣皇体",
+                    alias={"#太阳神体觉醒", "#太阳圣皇体成就"})
     async def handle_phy_sun(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -38901,11 +39731,16 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.awaken_sun(doc, inv, time.time()), "太阳体觉醒"):
+        async for r in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, inv: ph_mod.awaken_sun(
+                    fresh, inv, time.time(), self.content.table("item/灵根列表") or []),
+                "太阳体觉醒"):
             yield r
 
-    @filter.command(CMD_PHY_MOON, "太阴体觉醒：太阴神体→太阴圣皇体")
+    @_serialized_player_command
+    @filter.command(CMD_PHY_MOON, "太阴体觉醒：太阴神体→太阴圣皇体",
+                    alias={"#太阴神体觉醒", "#太阴圣皇体成就"})
     async def handle_phy_moon(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -38913,11 +39748,16 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.awaken_moon(doc, inv, time.time()), "太阴体觉醒"):
+        async for r in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, inv: ph_mod.awaken_moon(
+                    fresh, inv, time.time(), self.content.table("item/灵根列表") or []),
+                "太阴体觉醒"):
             yield r
 
-    @filter.command(CMD_PHY_KING, "神王体觉醒：小成→大成")
+    @_serialized_player_command
+    @filter.command(CMD_PHY_KING, "神王体觉醒：小成→大成",
+                    alias={"#小成神王体", "#大成神王体"})
     async def handle_phy_king(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
@@ -38925,10 +39765,33 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.awaken_king(doc, inv, time.time()), "神王体觉醒"):
+        async for r in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, inv: ph_mod.awaken_king(
+                    fresh, inv, time.time(), self.content.table("item/灵根列表") or []),
+                "神王体觉醒"):
             yield r
 
+    @_serialized_player_command
+    @filter.command(CMD_PHY_LIUYING, "流萤觉醒：少女流萤→流萤萨姆机甲")
+    async def handle_phy_liuying(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.get_group_id():
+            yield event.plain_result("请在群聊中完成流萤觉醒。")
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        async for response in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, inv: ph_mod.awaken_liuying(
+                    fresh, inv, self.content.table("item/灵根列表") or []),
+                "流萤觉醒"):
+            yield response
+
+    @_serialized_player_command
     @filter.command(CMD_PHY_OFFER, "供奉奇怪的石头：轮回点+1")
     async def handle_phy_offer(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38937,10 +39800,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.offer_stone(doc, inv), "供奉"):
+        async for r in self._phy_finish(
+                event, doc.uid, lambda fresh, inv: ph_mod.offer_stone(fresh, inv), "供奉"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_PHY_REBORN, "轮回：九转轮回体逐转（成仙后）")
     async def handle_phy_reborn(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38949,10 +39813,16 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        async for r in self._phy_finish(event, doc, ph_mod.reincarnate(
-                doc, time.time(), random.Random(f"{doc.uid}:samsara:{int(time.time())}")), "轮回"):
+        async for r in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, _inv: ph_mod.reincarnate(
+                    fresh, time.time(), random.Random(
+                        f"{fresh.uid}:samsara:{int(time.time())}"),
+                    self.content.table("item/灵根列表") or []),
+                "轮回"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_PHY_FRUIT, "消耗轮回道果：九转→命运神道体")
     async def handle_phy_fruit(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -38961,8 +39831,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.consume_samsara_fruit(doc, inv), "命运神道体"):
+        async for r in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, inv: ph_mod.consume_samsara_fruit(
+                    fresh, inv, self.content.table("item/灵根列表") or []),
+                "命运神道体"):
             yield r
 
     @filter.command(CMD_PHY_WUZU, "持仙武界坐标，献彼岸轮回果与纪元之力求见武祖")
@@ -39004,6 +39877,7 @@ class ZhutianPlugin(Star):
         else:
             yield event.plain_result(message)
 
+    @_serialized_player_command
     @filter.command(CMD_PHY_LF, "消耗光阴火：三维+9000（命运/极道可用）")
     async def handle_phy_lf(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -39012,10 +39886,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.consume_light(doc, "光阴火", inv), "光阴火"):
+        async for r in self._phy_finish(
+                event, doc.uid, lambda fresh, inv: ph_mod.consume_light(fresh, "光阴火", inv), "光阴火"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_PHY_LS, "消耗光阴石：三维+9000（命运/极道可用）")
     async def handle_phy_ls(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -39024,10 +39899,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.consume_light(doc, "光阴石", inv), "光阴石"):
+        async for r in self._phy_finish(
+                event, doc.uid, lambda fresh, inv: ph_mod.consume_light(fresh, "光阴石", inv), "光阴石"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_PHY_LW, "消耗光阴水：三维+9000（命运/极道可用）")
     async def handle_phy_lw(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -39036,10 +39912,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.consume_light(doc, "光阴水", inv), "光阴水"):
+        async for r in self._phy_finish(
+                event, doc.uid, lambda fresh, inv: ph_mod.consume_light(fresh, "光阴水", inv), "光阴水"):
             yield r
 
+    @_serialized_player_command
     @filter.command(CMD_PHY_DEMON, "消耗邪神道果：九重魔功→极道天魔")
     async def handle_phy_demon(self, event: AstrMessageEvent):
         if not self._allowed(event):
@@ -39048,8 +39925,11 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        async for r in self._phy_finish(event, doc, ph_mod.demon_god(doc, inv), "极道天魔"):
+        async for r in self._phy_finish(
+                event, doc.uid,
+                lambda fresh, inv: ph_mod.demon_god(
+                    fresh, inv, self.content.table("item/灵根列表") or []),
+                "极道天魔"):
             yield r
 
     @filter.command(CMD_PHY_PANEL, "体质进阶面板")

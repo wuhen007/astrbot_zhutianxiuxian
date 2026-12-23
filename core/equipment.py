@@ -156,6 +156,21 @@ def aggregate(
         base_atk += max(0.0, float(trib_bonus.get("atk", 0) or 0))
         base_def += max(0.0, float(trib_bonus.get("defense", 0) or 0))
         base_hp += max(0.0, float(trib_bonus.get("hp", 0) or 0))
+    root = doc.ext.get("linggen")
+    root_type = str(root.get("type") or "") if isinstance(root, Mapping) else ""
+    # Reconcile route-qualified bloodline progress before using it. Some route
+    # transitions update the root snapshot directly; the lazy cleanup here keeps
+    # washed/ineligible roots from retaining the Saint-only ultimate bonus.
+    from . import bloodline as bloodline_mod
+    bloodline = bloodline_mod.state_of(doc)
+    if root_type in {"圣体", "小成圣体", "大成圣体", "圣体道胎"}:
+        secret_bonus = max(0.0, float(bloodline.get("attribute_bonus", 0) or 0))
+        if root_type == "大成圣体":
+            secret_bonus += max(0.0, float(
+                bloodline.get("ultimate_attribute_bonus", 0) or 0))
+        base_atk += secret_bonus
+        base_def += secret_bonus
+        base_hp += secret_bonus
     bao = float(entry.get("基础暴击", 0) or 0)   # 原版：暴击率 = 练气 + 炼体 + 命格
     if physique_table:
         # 原版：四体系基础 = 练气 + 炼体 + 秘境 + 仙古 + 花粉×倍率；本移植后三轨未开放

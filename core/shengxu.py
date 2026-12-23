@@ -822,7 +822,29 @@ def jar_requirements(doc: Any, st: Mapping[str, Any]) -> dict:
             "clue": clue, "risk": risk}
 
 
+def jar_plane_reason(doc: Any) -> str:
+    """石罐认主只允许在原版圣墟相关位面进行。"""
+    current_plane = plane.current(plane.state_of(doc))
+    if current_plane not in plane.SHENGXU_PLANES:
+        allowed = "、".join(sorted(plane.SHENGXU_PLANES))
+        return f"石罐机缘只在圣墟位面可认主（{allowed}）；你当前身处{current_plane}。"
+    return ""
+
+
+def jar_claim_gate_reason(doc: Any) -> str:
+    """原版认主先检查花粉路线，再检查圣墟位面。"""
+    if flower.state_of(doc) is None:
+        return "石罐认主需先踏上花粉进化路（#踏上花粉路）。"
+    from . import extra_cultivation
+    if extra_cultivation.active_route(doc) != "huafen":
+        return "石罐机缘只向当前修炼花粉进化路的道友开放。"
+    return jar_plane_reason(doc)
+
+
 def claim_jar(doc: Any, st: dict, inv: Mapping[str, int]) -> tuple[bool, str, dict[str, int]]:
+    gate_error = jar_claim_gate_reason(doc)
+    if gate_error:
+        return False, gate_error, {}
     if st.get("jar_claimed") or int(inv.get(JAR, 0) or 0) > 0:
         return False, f"【{JAR}】已在认主之人的纳戒中，天地间只此一只。", {}
     info = jar_requirements(doc, st)
@@ -1001,11 +1023,23 @@ def field_text(st: Mapping[str, Any]) -> str:
     ])
 
 
-def jar_text(doc: Any, st: Mapping[str, Any], inv: Mapping[str, int]) -> str:
+def jar_text(doc: Any, st: Mapping[str, Any], inv: Mapping[str, int], *,
+             owner_uid: str = "", owner_name: str = "") -> str:
     info = jar_requirements(doc, st)
-    owned = int(inv.get(JAR, 0) or 0) > 0 or bool(st.get("jar_claimed"))
+    uid = str(getattr(doc, "uid", "") or "")
+    owned = (int(inv.get(JAR, 0) or 0) > 0 or bool(st.get("jar_claimed"))
+             or (bool(owner_uid) and str(owner_uid) == uid))
+    if owner_uid:
+        owner_label = ("你" if str(owner_uid) == uid else (owner_name or str(owner_uid)))
+        global_owner = f"由{owner_label}认主"
+    else:
+        global_owner = "尚未认主"
+    status = ("已认主" if owned else
+              ("已由其他道友认主" if owner_uid else
+               ("条件已足，可「#追寻石罐」" if info["ok"] else "未至")))
     lines = ["--- 石罐机缘 ---",
-             f"状态：{'已认主' if owned else ('条件已足，可「#追寻石罐」' if info['ok'] else '未至')}",
+             f"状态：{status}",
+             f"全服归属：{global_owner}",
              f"花粉境：{flower_level(doc)}｜已破副本 {info['cleared']} 处｜"
              f"石罐线索 {info['clue']}/{JAR_CLUE_REQUIRE}｜花粉隐患 {info['risk']}"]
     if info["reasons"]:

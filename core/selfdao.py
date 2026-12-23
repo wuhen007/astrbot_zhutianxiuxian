@@ -71,7 +71,7 @@ def _defaults() -> dict[str, Any]:
     return {"layers": 0, "system_name": "", "realms": [], "unlocked": False,
             "vow": "", "life": 0, "ash": 0, "last_life_at": 0.0,
             "death_until": 0.0, "hongchen": False, "title": "",
-            "terror_triggered": False}
+            "terror_triggered": False, "sacrifice_attempts": 0}
 
 
 def save(doc: Any, st: Mapping[str, Any]) -> None:
@@ -86,7 +86,7 @@ def state_of(doc: Any) -> dict[str, Any]:
     st = _defaults()
     if isinstance(raw, dict):
         st.update(raw)
-    for k in ("layers", "life", "ash"):
+    for k in ("layers", "life", "ash", "sacrifice_attempts"):
         st[k] = int(st.get(k, 0) or 0)
     for k in ("unlocked", "hongchen", "terror_triggered"):
         st[k] = bool(st.get(k))
@@ -155,14 +155,24 @@ def deduction_status_text(doc: Any, now: float | None = None) -> str:
         heart_cur, heart_max = 0, 0
     shouyuan = int(float(ext.get("shouyuan", 0) or 0))
     potential = int(float(ext.get("potential", 0) or 0))
-    return "\n".join((
+    rows = [
         "前置：已 #证道成帝（或权柄 ≥20）｜无道伤｜不在身灭道消冷却",
         deduction_cost_line(),
         (f"当前：修为 {_format_game_number(int(getattr(doc, 'exp', 0) or 0))}｜"
          f"血气 {_format_game_number(_xueqi(doc))}｜仙道潜力 {potential}｜"
          f"寿元 {_format_game_number(shouyuan)} 年｜"
          f"心神 {heart_cur}/{heart_max}｜纪元积累 {era}"),
-    ))
+    ]
+    try:
+        from . import extra_cultivation
+        route = extra_cultivation.selected_track(doc)
+        if (route and extra_cultivation.authority_level(doc, route) + 1 == 21
+                and int(state_of(doc).get("layers", 0) or 0) >= LAYERS):
+            attempts = int(state_of(doc).get("sacrifice_attempts", 0) or 0)
+            rows.append(f"仙帝阶段独立己道推演：{attempts}/10 次（每次按本阶段基础资粮 ×10）")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return "\n".join(rows)
 
 
 # ---------------------------------------------------------------- 推演己道
@@ -176,6 +186,112 @@ def deduction_bonus(doc: Any) -> dict[str, float]:
     }
 
 
+def _deduce_sacrifice_stage(doc: PlayerDoc, st: dict[str, Any], now: float
+                            ) -> tuple[bool, str, dict[str, int]] | None:
+    """Source's ten extra Immortal Emperor-stage deducing attempts before sacrifice."""
+    from . import extra_cultivation, ownway
+
+    route = extra_cultivation.selected_track(doc)
+    if route not in extra_cultivation.TRACKS:
+        return None
+    authority = extra_cultivation.authority_level(doc, route) + 1
+    if authority != 21:
+        return None
+    system_route = str(st.get("route") or "").strip()
+    if system_route and system_route != route:
+        return False, (f"自创体系绑定「{extra_cultivation.TRACK_NAMES.get(system_route, system_route)}」，"
+                       "请先恢复同一路线后再进行祭道阶段推演。"), {}
+    if int(st.get("layers", 0) or 0) < LAYERS:
+        return False, (f"【祭道前路·半步仙帝未成】己道推演需先圆满 {LAYERS} 层；"
+                       f"当前 {int(st.get('layers', 0) or 0)}/{LAYERS}，再进入仙帝阶段十次独立推演。"), {}
+
+    path = ownway.state_of(doc)
+    if int(path.get("seg", 0) or 0) < 431 or int(path.get("cultivation_count", 0) or 0) < 400:
+        return (False,
+                "【祭道前路·自身之道未满】需先进入自身之道仙帝阶段（第 431 段起），"
+                "并累计修炼 400 次；本次未扣资源。", {})
+    attempts = int(st.get("sacrifice_attempts", 0) or 0)
+    if attempts >= 10:
+        return (False, "仙帝阶段十次己道推演已圆满，请使用「#祭道」核对其余条件。", {})
+
+    costs = {
+        "exp": LAYER_COST["exp"] * 10,
+        "potential": LAYER_COST["potential"] * 10,
+        "shouyuan": LAYER_COST["shouyuan"] * 10,
+        # Source Emperor-stage deduction: 10 × 10,000,000,000 spirit; retain
+        # the repository's 1/1000 spirit-unit scale.
+        "spirit": 100_000_000,
+        "heart": LAYER_COST["heart"] * 10,
+        "era": LAYER_COST["era"] * 10,
+    }
+    ext = getattr(doc, "ext", {}) or {}
+    potential = int(float(ext.get("potential", 0) or 0))
+    shouyuan = int(float(ext.get("shouyuan", 0) or 0))
+    try:
+        from . import yuanshen as _ys
+        heart, heart_max = _ys.heart_of(doc, now)
+        spirit_state = _ys.ensure(doc)
+        spirit = int(spirit_state.get("cur", 0) or 0)
+    except Exception:
+        heart, heart_max = 0, 0
+        spirit_state, spirit = {}, 0
+    try:
+        from . import fashan as _fs
+        era = int(_fs.era_of(doc))
+    except Exception:
+        era = int(ext.get("era_points", 0) or 0)
+
+    missing = []
+    if int(getattr(doc, "exp", 0) or 0) < costs["exp"] or _xueqi(doc) < costs["exp"]:
+        missing.append(f"修为/血气各 {_format_game_number(costs['exp'])}")
+    if potential < costs["potential"]:
+        missing.append(f"仙道潜力 {costs['potential']}")
+    if shouyuan <= costs["shouyuan"]:
+        missing.append(f"寿元 {_format_game_number(costs['shouyuan'])} 年")
+    if heart < costs["heart"]:
+        missing.append(f"心神 {costs['heart']}（当前 {heart}/{heart_max}）")
+    if spirit < costs["spirit"]:
+        missing.append(f"元神值 {_format_game_number(costs['spirit'])}（现有 {_format_game_number(spirit)}）")
+    if era < costs["era"]:
+        missing.append(f"纪元积累 {costs['era']}（当前 {era}）")
+    if missing:
+        return False, "【祭道前路·资粮不足】第 " + str(attempts + 1) + "/10 " + \
+            "次推演还需：" + "、".join(missing) + "。本次未扣资源。", {}
+
+    try:
+        from . import yuanshen as _ys
+        ok, _, _ = _ys.consume_heart(doc, costs["heart"], now)
+        if not ok:
+            return False, f"心神不足：第 {attempts + 1} 次祭道推演需 {costs['heart']} 点。", {}
+        # consume_heart writes the updated heart into ext. Re-read before
+        # spending spirit so this save cannot restore the pre-consumption heart.
+        spirit_state = _ys.ensure(doc)
+        spirit_state["cur"] = spirit - costs["spirit"]
+        _ys.save(doc, spirit_state)
+    except Exception:
+        return False, "元神/心神系统暂不可用，本次祭道推演未扣资源。", {}
+    ext["potential"] = potential - costs["potential"]
+    from .lifespan import spend as spend_lifespan
+    spend_lifespan(doc, costs["shouyuan"])
+    doc.exp = int(doc.exp or 0) - costs["exp"]
+    _set_xueqi(doc, _xueqi(doc) - costs["exp"])
+    try:
+        from . import fashan as _fs
+        ext["era_points"] = _fs.era_of(doc) - costs["era"]
+    except Exception:
+        ext["era_points"] = max(0, era - costs["era"])
+    st["sacrifice_attempts"] = attempts + 1
+    save(doc, st)
+    return (True,
+            f"【祭道前路·仙帝阶段推演 {attempts + 1}/10】本阶段独立计数；"
+            f"修为血气各 -{_format_game_number(costs['exp'])}、潜力 -{costs['potential']}、"
+            f"寿元 -{_format_game_number(costs['shouyuan'])} 年、元神 -{_format_game_number(costs['spirit'])}、"
+            f"心神 -{costs['heart']}、"
+            f"纪元积累 -{costs['era']}。"
+            + ("\n十次推演已圆满，可发送「#祭道」核对其余条件。"
+               if attempts + 1 >= 10 else f"\n还需推演 {9 - attempts} 次。"), {})
+
+
 def deduce(doc: PlayerDoc, now: float | None = None,
            rng: random.Random | None = None) -> tuple[bool, str, dict[str, int]]:
     """#推演己道：20 层逐层推演，同步化单层结算。"""
@@ -187,7 +303,39 @@ def deduce(doc: PlayerDoc, now: float | None = None,
     def answer(message: str) -> str:
         return f"{message}\n{status_text}"
 
-    if st["hongchen"] or st["layers"] >= LAYERS:
+    sacrifice_stage = _deduce_sacrifice_stage(doc, st, now)
+    if sacrifice_stage is not None:
+        ok, message, delta = sacrifice_stage
+        return ok, f"{message}\n{deduction_status_text(doc, now)}", delta
+
+    from . import extra_cultivation
+    selected_route = extra_cultivation.selected_track(doc)
+    if selected_route:
+        route_authority = extra_cultivation.authority_level(doc, selected_route) + 1
+        if route_authority != 20:
+            return False, answer(
+                f"己道终局推演需当前主修路线达到准仙帝等效权柄 20；"
+                f"当前{extra_cultivation.TRACK_NAMES[selected_route]}第 "
+                f"{extra_cultivation.level_of(doc, selected_route)} 境。"), {}
+        from . import ownway
+        path = ownway.state_of(doc)
+        system_route = str(st.get("route") or "").strip()
+        if system_route and system_route != selected_route:
+            return False, answer(
+                f"自创体系绑定「{extra_cultivation.TRACK_NAMES.get(system_route, system_route)}」，"
+                f"当前主修为「{extra_cultivation.TRACK_NAMES[selected_route]}」。"), {}
+        cultivation_count = int(path.get("cultivation_count", path.get("seg", 0)) or 0)
+        if not path.get("name") or not st.get("system_name"):
+            return False, answer("己道终局推演需先完成自身之道与 #合道 体系命名。"), {}
+        if int(path.get("seg", 0) or 0) < 351 or cultivation_count < 300:
+            return False, answer(
+                f"自身之道需达到准仙帝阶段（第 351 段起、累计 300 次）；"
+                f"当前第 {int(path.get('seg', 0) or 0)} 段、累计 {cultivation_count} 次。"), {}
+        if int(st.get("layers", 0) or 0) >= 5 and len(st.get("realms") or []) != 6:
+            return False, answer(
+                "五次推演后须先发送「#设立体系境界 境界一/境界二/境界三/境界四/境界五/境界六」。"), {}
+
+    if st["layers"] >= LAYERS:
         return False, answer("二十层己道已推演圆满——半步仙帝，可问 #祭道 / #唯一道之上。"), {}
     if not (_reached(doc) or _authority(doc) >= 20):
         return False, answer("推演己道需先 #证道成帝（路尽级仙帝）。"), {}
@@ -289,13 +437,37 @@ def hedao(doc: PlayerDoc, name: str, now: float | None = None,
     st = state_of(doc)
     if st.get("system_name"):
         return False, f"你已开创自创体系【{st['system_name']}】，万道不二。", {}
-    if _authority(doc) < HEDAO_GATE:
-        return False, f"合道需权柄 ≥{HEDAO_GATE}（准仙帝前一境），当前 {_authority(doc)}。", {}
+    from . import extra_cultivation
+    route = extra_cultivation.active_route(doc)
+    route_level = extra_cultivation.level_of(doc, route)
+    route_gate = {"mijing": 19, "xiangu": 20, "huafen": 20}.get(route, 19)
+    if route_level < route_gate:
+        return False, (f"合道需{extra_cultivation.TRACK_NAMES[route]}达到第 {route_gate} 境，"
+                       f"当前第 {route_level} 境。"), {}
     try:
         from . import wudao as _wd
-        wst = _wd.state_of(doc)
-        if HEDAO_NODE not in (wst.get("completed") or []):
-            return False, "合道需【红尘仙道】节点圆满——先 #悟道 圆满该节点。", {}
+        if route == "mijing":
+            gate = _wd.mijing_gate_state(doc, 19)
+        elif route == "xiangu":
+            node = next((item for item in _wd.XIANGU_DAO_NODES
+                         if int(item["realm_id"]) == 20), None)
+            path = _wd.xiangu_state_of(doc)
+            progress = int((path.get("exp") or {}).get(node["key"], 0) or 0) if node else 0
+            gate = {"ok": bool(node) and progress >= int(node["exp"]),
+                    "rule": node, "exp": progress,
+                    "target": int(node["exp"]) if node else 0}
+        else:
+            from . import flower
+            fst = flower.state_of(doc)
+            # The 20th Flower realm is the first source-equivalent authority-19
+            # gate; its preceding realm-19 Immortal King DAO is the required node.
+            progress, target = flower.dao_progress(fst, 19) if fst else (0, 0)
+            gate = {"ok": target > 0 and progress >= target, "exp": progress, "target": target,
+                    "rule": {"name": "花粉仙王道则"}}
+        if not gate["ok"]:
+            rule_name = str((gate.get("rule") or {}).get("name") or "对应路线道则")
+            return False, (f"合道需【{rule_name}】圆满（{gate['exp']}/{gate['target']}）；"
+                           "请先使用对应路线的悟道指令。"), {}
     except Exception:
         return False, "合道需己道节点体系（#悟道）支持。", {}
     ok, why = _wound_ok(doc)
@@ -305,13 +477,7 @@ def hedao(doc: PlayerDoc, name: str, now: float | None = None,
     if not (1 <= len(name) <= 5):
         return False, "用法：#合道 体系名（1~5 字，例：#合道 岁月剑河）。", {}
     st["system_name"] = name
-    try:
-        from . import extra_cultivation
-        route = extra_cultivation.selected_track(doc)
-        if route:
-            st["route"] = route
-    except (ImportError, AttributeError, ValueError):
-        pass
+    st["route"] = route
     save(doc, st)
     try:
         from . import zhengdao as _dz
@@ -350,6 +516,13 @@ def divine(doc: PlayerDoc, now: float | None = None,
     """#推演红尘仙：折算 50 万灵石，解锁九世仙路并展示命题与三愿。"""
     now = time.time() if now is None else float(now)
     st = state_of(doc)
+    from . import extra_cultivation
+    route = extra_cultivation.selected_track(doc)
+    mijing_level = extra_cultivation.level_of(doc, "mijing")
+    xiangu_level = extra_cultivation.level_of(doc, "xiangu")
+    if not ((route == "mijing" and mijing_level >= 16)
+            or (route == "xiangu" and xiangu_level >= 15)):
+        return False, "只有人体秘境第 16 境大帝绝巅或仙古第 15 境至尊，才可 #推演红尘仙。"
     if st.get("unlocked"):
         return True, ("红尘仙路已开。当前世愿：" + (st["vow"] or "未立") +
                       f"｜已逆活 {st['life']}/9 世——#立下世愿 化凡/争渡/逆天。")
@@ -460,20 +633,30 @@ def live(doc: PlayerDoc, era: Mapping[str, Any] | None, now: float | None = None
         st["title"] = "红尘仙"
         save(doc, st)
         try:
+            from . import extra_cultivation
+            route = extra_cultivation.selected_track(doc)
+            if route == "mijing" and extra_cultivation.level_of(doc, "mijing") == 16:
+                extra_cultivation.set_level(doc, "mijing", 17)
+            elif route == "xiangu":
+                extra_cultivation.sync_xiangu_companion_mijing(doc)
             from . import wudao as _wd
             _wst = _wd.state_of(doc)
-            _wst["completed"] = [node["name"] for node in _wd.DAO_NODES]
+            completed = list(_wst.get("completed") or [])
+            for node in _wd.DAO_NODES[:5]:
+                if node["name"] not in completed:
+                    completed.append(node["name"])
+            _wst["completed"] = completed
             _wd.save(doc, _wst)
             from . import zhengdao as _dz
+            _dz.clear(doc, "红尘仙九世归一", now)
             _s = _dz.state_of(doc, now)
             _s["power_bonus"] = round(min(3.0, float(_s.get("power_bonus", 0) or 0) + 1.0), 3)
-            _dz.clear(doc, "红尘仙九世归一")
             _dz.save(doc, _s)
         except Exception:
             pass
         return True, ("≡≡≡ 九世归一 · 红尘仙 ≡≡≡\n"
-                      "九世道果归一，此前大道自动圆满——岁月长河中，你走了出来。\n"
-                      "帝威 +100%｜八重己道尽皆圆满｜道伤尽消｜称号【红尘仙】。")
+                      "九世道果归一，准帝前的人道、圣道、圣王、大圣与准帝道则随之圆满。\n"
+                      "红尘仙及其后的悟道仍需自行修习｜道伤尽消｜称号【红尘仙】。")
     save(doc, st)
     return True, (f"【逆活九世 · 第 {n} 世】一世沉浮，道果入腹"
                   f"（成功率 {chance:.0%}）——已逆活 {n}/9 世。\n"
