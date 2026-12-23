@@ -88,7 +88,7 @@ def test_sect_session_forces_guard_boss_every_fifth_layer_and_applies_sect_facto
 
     assert not fled
     assert updated.floor == 5
-    assert factors == [8.7]
+    assert factors == [secret.SECT_GUARD_FACTOR]
 
 
 @lru_cache(maxsize=1)
@@ -153,12 +153,13 @@ def test_procedural_depth_affix_saturates_and_elite_keeps_twenty_percent_bonus()
     assert tuple(secret.place_factor(place) for place in secret.PLACES) == (
         0.6, 1.0, 1.8, 3.0)
 
-    # The sect-guardian override remains a separate ×3 location base before
-    # the same non-location stack cap.
+    # The sect guardian uses a separate bounded combat multiplier instead of
+    # multiplying an already-high sect location factor by three.
     monster = secret.make_monster(
         "试炼宗门·宗门秘境", 9, (1000, 1000, 1000), _WorstAffixRng(),
-        elite=False, factor_override=2.9 * 3)
-    expected_stat = int(1000 * ((2.9 * 3) * secret.PROCEDURAL_DEPTH_AFFIX_SCALE_CAP))
+        elite=False, factor_override=secret.SECT_GUARD_FACTOR)
+    expected_stat = int(1000 * (secret.SECT_GUARD_FACTOR
+                               * secret.PROCEDURAL_DEPTH_AFFIX_SCALE_CAP))
     assert (monster.atk, monster.defense, monster.hp) == (
         expected_stat, expected_stat, expected_stat)
 

@@ -115,6 +115,13 @@ def is_magic_root(root: Mapping | None) -> bool:
     return isinstance(root, Mapping) and str(root.get("type") or "") in ("魔头", "天魔")
 
 
+def is_evil_cultivator(doc: Any) -> bool:
+    """Original calamity refinement eligibility: high魔道 or an innate magic root."""
+    ext = getattr(doc, "ext", {}) or {}
+    root = ext.get("linggen") if isinstance(ext, Mapping) else None
+    return int(ext.get("modao", 0) or 0) >= 1000 or is_magic_root(root)
+
+
 def advance_magic_root(root: Mapping, stones: int, rng: Any) -> tuple[bool, str, dict, int]:
     name = str((root or {}).get("name") or "")
     index = next((i for i, row in enumerate(MAGIC_ROOTS) if row["name"] == name), -1)

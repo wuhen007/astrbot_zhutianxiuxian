@@ -23,6 +23,7 @@ QUICK_TESTS = (
     "tests/test_addiction_auto_settlement.py",
     "tests/test_reported_issue_fixes.py",
     "tests/test_era_tick_single_owner.py",
+    "tests/test_imperial_pass_notifications.py",
 )
 
 

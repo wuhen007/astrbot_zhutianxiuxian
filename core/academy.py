@@ -5,8 +5,8 @@
 核心弟子→长老亲传→书院首席）逐阶晋升，每阶有境界门与源石消耗，并解锁
 每日俸禄；入院后一次性择院（仙院/圣院，不可更改）：
 - 仙院：道种掉落判定 ×1.1，仙气战斗乘区 ×1.15；
-- 圣院：战斗乘区 +20%（今世法全极境词条），解锁 #涅槃重塑道基（端口等价
-  #道基重塑 增益，登记 shortcut）。
+- 圣院：战斗乘区 +20%（今世法全极境词条），并可用独立的
+  #涅槃重塑道基 消耗仙道潜力消除至尊外道载道隐患；#道基重塑仍只负责祛道伤。
 
 数值 ÷1000：晋升消耗 100/500/2000/8000/20000 源石；日俸禄 100/500/2000/
 5000/12000 源石。俸禄每日一次（原版 Redis 按日期键 NX → 端口按本地日期键
@@ -41,7 +41,7 @@ BRANCH_EFFECTS: dict[str, dict] = {
     "仙院": {"seed_rate": 0.10, "xianqi_mult": 1.15, "combat_mult": 1.0,
              "desc": "道种掉落判定 ×1.1，仙气压制与护体减伤 +15%"},
     "圣院": {"seed_rate": 0.0, "xianqi_mult": 1.0, "combat_mult": 1.20,
-             "desc": "今世法全极境属性与战斗词条 +20%（战斗乘区）；#道基重塑 消耗五行本源×5与灵石，祛除 1 点道伤（基础灵石消耗 50 万，实际金额受命格影响）"},
+             "desc": "今世法全极境属性与战斗词条 +20%（战斗乘区）；达至尊境后可用 #涅槃重塑道基 消除外道载道隐患"},
 }
 
 
@@ -190,13 +190,40 @@ def choose_branch(doc: Any, branch: str) -> tuple[bool, str]:
     eff = BRANCH_EFFECTS[branch]
     flavor = ("仙院重仙古法，道种孕育全属性率额外 +10%，三道仙气压制与护体减伤提升 +15%！"
               if branch == "仙院" else
-              "圣院重今世法，全极境属性与战斗词条效果提升 +20%。#道基重塑 可消耗五行本源×5与灵石祛除 1 点道伤（基础灵石消耗 50 万，实际金额受命格影响）。")
+              "圣院重今世法，全极境属性与战斗词条效果提升 +20%。达到至尊境并出现外道载道隐患后，可发送 #涅槃重塑道基 消耗仙道潜力重塑道基。")
     return True, "\n".join([
         f"【{branch}·择院】",
         f"你已选择{branch}作为后续修行方向。",
         flavor,
         f"当前流派被动：{eff['desc']}",
         "当前选择不可重复更改。"])
+
+
+def resolve_zhizun_external_dao_flaw(doc: Any, xiangu_level: int) -> tuple[bool, str, int]:
+    """原版 #涅槃重塑道基：用仙道潜力消除至尊外道载道隐患。"""
+    ext = getattr(doc, "ext", None)
+    if not isinstance(ext, dict) or not bool(ext.get("xiangu_zhizun_external_dao_flaw")):
+        return False, "你的至尊道果浑然无瑕，并无外道载道隐患。", 0
+    if int(xiangu_level or 0) < 15:
+        return False, "尚未踏足仙古至尊境。", 0
+
+    is_shengyuan = branch_of(doc) == "圣院"
+    # 仙古第 12 境会写入以身为种凭据；兼容旧档时用已抵达该阶段推断。
+    has_yishenweizhong = bool(ext.get("xiangu_yishenweizhong")) or int(xiangu_level or 0) >= 12
+    if not is_shengyuan and not has_yishenweizhong:
+        return False, "重塑至尊道基需拜入天神书院·圣院，或曾修成【以身为种】真义。", 0
+
+    potential_cost = 15 if is_shengyuan else 20
+    from . import wallet
+    shortage = wallet.pay_potential(doc, potential_cost)
+    if shortage:
+        return False, f"【仙道潜力不足】涅槃重塑至尊道基需消耗 {potential_cost} 点仙道潜力。{shortage}", 0
+
+    ext["xiangu_zhizun_external_dao_flaw"] = False
+    ext["xiangu_yishenweizhong"] = True
+    ext["xiangu_zhizun_flaw_resolved"] = True
+    return True, ("昔日外道载道枷锁已斩去，至尊道果重归无瑕；"
+                  "恢复完整至尊法则与极境上限。"), potential_cost
 
 
 def claim_salary(doc: Any, stones_have: int) -> tuple[bool, str, int]:

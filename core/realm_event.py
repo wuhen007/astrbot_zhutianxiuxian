@@ -245,6 +245,7 @@ def _default_pass() -> dict[str, Any]:
         "last_checked_year": None,
         "next_wave_year": None,
         "outcome": None,
+        "pending_broadcasts": [],
     }
 
 
@@ -1900,10 +1901,23 @@ def maybe_tick(ps: dict, world_year: int, now: float, rng: Any,
     due = due_reminders(a, wy)
     if due:
         a["reminded_years"] = sorted(set(int(x) for x in (a.get("reminded_years") or [])) | set(due))
-        left = max(0, deadline - wy)
-        return (f"【帝关烽火 · 叩关第 {due[-1]} 年】\n"
-                f"异域战车遮蔽大地，城砖已被鲜血染红，距防守期限尚余 {left} 诸天年。\n"
-                f"发「#驰援帝关」迎战，「#帝关战况」查看战局。"), [], True
+        reminders = []
+        for elapsed in due:
+            left = max(0, deadline - wy)
+            final_warning = left <= REMINDER_YEARS
+            title = ("【帝关泣血·最后千年】" if final_warning
+                     else f"【帝关烽火·叩关第{elapsed}年】")
+            danger = ("不朽法旨横压天渊，安澜、俞陀的法相已在异域尽头显化。帝城阵纹成片熄灭，城关将破！"
+                      if final_warning else
+                      "天渊震荡不止，异域战车与铁骑遮蔽大地。原始帝城墙体开裂，守城者的血染红了城砖。")
+            stakes = ("再无人登城驰援，异域不朽之王便会越过天渊，九天十地与遮天位面都将被战火撕裂。"
+                      if final_warning else
+                      "异域大军仍在叩关，诸族援军却迟迟未至。若烽火继续无人回应，帝关终将被攻破。")
+            reminders.append(
+                f"{title}\n{danger}\n{stakes}\n"
+                f"距离防守期限尚余 {left} 诸天年。发「#驰援帝关」迎战，"
+                "发「#帝关战况」查看战局。")
+        return "\n\n".join(reminders), [], True
     return "", [], False
 
 

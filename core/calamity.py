@@ -27,6 +27,7 @@ from .battle import Unit, spar_full, spar_full_result, speed_of, initial_action_
 MAX_ACTIVE = 100
 PAGE_REQUIREMENT = 10
 BATTLE_CD_SECONDS = 15 * 60
+OVERLORD_BATTLE_CD_SECONDS = 15 * 60
 REFINE_WINDOW_SECONDS = 5 * 60
 NATURAL_YEAR = 1000
 OVERLORD_BASE_KILLS = 10
@@ -524,14 +525,40 @@ def grant_refine(doc: Any, entity: Mapping, now: float,
     return pending
 
 
-def take_refine(doc: Any, now: float) -> dict | None:
-    pending = doc.ext.get("calamity_refine")
+def grant_overlord_refine(doc: Any, entity: Mapping, now: float,
+                          weight: float = 0.5) -> dict[str, Any]:
+    """Create a distinct, short-lived token for a defeated calamity overlord."""
+    pending = {
+        "entity_id": entity.get("id"),
+        "name": entity.get("name"),
+        "source_life_source": max(1, int(float(entity.get("life_source", 100) or 100))),
+        "weight": max(0.0, float(weight)),
+        "expires_at": float(now) + REFINE_WINDOW_SECONDS,
+    }
+    doc.ext["calamity_overlord_refine"] = pending
+    return pending
+
+
+def _take_refine(doc: Any, key: str, now: float) -> dict | None:
+    pending = doc.ext.get(key)
     if not isinstance(pending, Mapping):
         return None
     if float(pending.get("expires_at") or 0) < now:
-        doc.ext.pop("calamity_refine", None)
+        doc.ext.pop(key, None)
         return None
+    # Consume on first successful claim so repeated commands cannot duplicate rewards.
+    doc.ext.pop(key, None)
     return dict(pending)
+
+
+def take_refine(doc: Any, now: float) -> dict | None:
+    """Consume a regular calamity refinement token once."""
+    return _take_refine(doc, "calamity_refine", now)
+
+
+def take_overlord_refine(doc: Any, now: float) -> dict | None:
+    """Consume an overlord refinement token without affecting regular tokens."""
+    return _take_refine(doc, "calamity_overlord_refine", now)
 
 
 def advance_era(state: dict, avg: Mapping, rng: random.Random,

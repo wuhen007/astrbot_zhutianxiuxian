@@ -34,6 +34,7 @@ ENCOUNTER_WEIGHTS = (45, 8, 20, 15, 12)
 
 # 程序化怪物词缀系数
 ELITE_MULT = 1.2
+SECT_GUARD_FACTOR = 1.3  # Boss uses an independent multiplier, not sect factor ×3.
 PREFIX_MULT = {"受伤的": 0.7, "凶暴的": 1.15, "远古的": 1.4, "嗜血的": 1.25, "变异的": 1.3}
 # Custom procedural encounters preserve location progression. Depth and prefix
 # growth saturate at the location baseline; elite encounters remain 20% stronger.
@@ -742,7 +743,7 @@ def explore(
 ) -> tuple[Session, Unit, str, bool]:
     """寻宝一次。返回 (更新后的会话, 战斗后的我, 文本, 是否被打出局)。
 
-    宗门秘境（sect_mode）每 5 层强制遭遇守关 Boss（强度 ×3、奖励 ×5）。
+    宗门秘境（sect_mode）每 5 层强制遭遇守关 Boss（独立倍率 1.3、奖励 ×5）。
     我方血量由调用方以 Unit.hp 传入（当前气血），战斗后同步回 ext。
     buff：战斗开始时的阵法回调 () -> {atk_mult, bao_add, enemy:{atk,def}, stun}；
     只在真正进入战斗时调用，避免空探索白烧次数。
@@ -794,7 +795,7 @@ def explore(
     if boss_floor:
         monster = make_monster(
             session.place, session.floor - 1, base, rng,
-            elite=False, factor_override=combat_pf * 3.0,
+            elite=False, factor_override=SECT_GUARD_FACTOR,
         )
         me_f, foe_f, skip = _battle_fighters(me, monster, buff, me_fighter)
         res = run_1v1(me_f, foe_f, rng, skip_first=skip)
