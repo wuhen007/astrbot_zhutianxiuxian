@@ -60,7 +60,8 @@ def load_plugin_methods(clock: FakeClock):
     env = {
         "PlayerDoc": PlayerDoc, "time": clock, "math": math,
         "timed_action_mod": timed_action_mod, "occupation": occupation,
-        "mingge": mingge, "random": random, "logger": __import__("logging").getLogger("test"),
+        "mingge": mingge, "random": random,
+        "logger": SimpleNamespace(warning=lambda *_args, **_kwargs: None),
         "CMD_HUNT": "#狩猎",
     }
     exec(compile(ast.fix_missing_locations(module), "main.py:occupation", "exec"), env)

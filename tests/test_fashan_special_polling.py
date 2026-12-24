@@ -85,7 +85,7 @@ def _load_settle_due():
            "PlayerDoc": PlayerDoc, "dungeon": dungeon, "fashan": fashan,
            "random": random, "time": time,
            "AsyncExitStack": __import__("contextlib").AsyncExitStack,
-           "logger": __import__("logging").getLogger("test-fashan-poll")}
+           "logger": SimpleNamespace(warning=lambda *_args, **_kwargs: None)}
     exec(compile(ast.fix_missing_locations(module), "main.py:fashan-poll", "exec"), env)
     return env["_settle_due_dungeon_actions"]
 

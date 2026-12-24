@@ -68,7 +68,7 @@ def _load_spawn():
     ], type_ignores=[])
     env = {"_format_game_number": _format_game_number,
            "PlayerDoc": PlayerDoc, "calamity": calamity, "boss": boss, "time": time,
-           "logger": __import__("logging").getLogger("test-boss")}
+           "logger": SimpleNamespace(info=lambda *_args, **_kwargs: None)}
     exec(compile(ast.fix_missing_locations(module), "main.py:boss-spawn", "exec"), env)
     return env["_auto_boss_spawn"]
 
