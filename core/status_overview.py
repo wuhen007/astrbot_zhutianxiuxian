@@ -11,7 +11,7 @@ import math
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from . import fashan, inner_world, xiaoshijie, yuanshen
+from . import fashan, inner_world, pet, xiaoshijie, yuanshen
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -201,6 +201,55 @@ def _inner_world_card(raw: Mapping[str, Any], cls_of: Callable[[str], str] | Non
     )
 
 
+def _pet_card(raw: Mapping[str, Any], inventory: Mapping[str, Any] | None = None,
+              cls_of: Callable[[str], str] | None = None) -> dict[str, Any] | None:
+    active = raw.get("pet")
+    active = active if isinstance(active, Mapping) and active.get("name") else None
+    roster = raw.get("pet_roster")
+    roster = [row for row in roster if isinstance(row, Mapping) and row.get("name")] \
+        if isinstance(roster, (list, tuple)) else []
+    instances = raw.get("pet_inventory")
+    instances = [row for row in instances if isinstance(row, Mapping) and row.get("name")] \
+        if isinstance(instances, (list, tuple)) else []
+    habitat = raw.get("xiaoshijie")
+    habitat = habitat if isinstance(habitat, Mapping) else {}
+    residents = habitat.get("pets", habitat.get("栖息地", []))
+    residents = [row for row in residents if isinstance(row, Mapping) and row.get("name")] \
+        if isinstance(residents, list) else []
+    inventory = inventory if isinstance(inventory, Mapping) else {}
+    bag_pet_count = 0
+    if callable(cls_of):
+        for name, quantity in inventory.items():
+            try:
+                if str(cls_of(str(name)) or "") == "仙宠":
+                    bag_pet_count += max(0, _integer(quantity))
+            except Exception:
+                continue
+    if active is None and not roster and not instances and not residents and not bag_pet_count:
+        return None
+
+    rows: list[tuple[str, str]] = []
+    if active is not None:
+        snapshot = active.get("instance_data")
+        info = dict(snapshot) if isinstance(snapshot, Mapping) else {}
+        info.update(dict(active))
+        quality = str(info.get("品级", info.get("quality", "仙胎")) or "仙胎")
+        level = max(1, _integer(info.get("level", info.get("等级", 1)), 1))
+        level_cap = max(level, _integer(info.get("等级上限", pet.GRADE_CAPS.get(quality, 100)),
+                                         pet.GRADE_CAPS.get(quality, 100)))
+        bonus = max(0.0, float(pet.stored_bonus(info) or 0))
+        rows.append(("出战仙宠", f"{info.get('name') or active.get('name')}（{quality}）"))
+        rows.append(("等级 / 修炼", f"{level}/{level_cap} · 加成 +{bonus:.1%}"))
+    if roster or instances or bag_pet_count:
+        rows.append(("契约与纳戒", f"{len(roster)} 只契约宠 · {len(instances)} 只独立仙宠 · 纳戒 {bag_pet_count} 只"))
+    if residents:
+        names = "、".join(str(row.get("name") or "仙宠") for row in residents[:3])
+        if len(residents) > 3:
+            names += f" 等 {len(residents)} 只"
+        rows.append(("小世界寄养", names))
+    return _card("pet", "仙宠", *rows)
+
+
 def _proxy_card(raw: Mapping[str, Any], now: float) -> dict[str, Any] | None:
     state = raw.get("idle_proxy")
     state = state if isinstance(state, Mapping) else {}
@@ -240,7 +289,8 @@ def _proxy_card(raw: Mapping[str, Any], now: float) -> dict[str, Any] | None:
     return _card("occupation_proxy", "职业与代行", *rows)
 
 
-def overview(doc: Any, now: float, *, cls_of: Callable[[str], str] | None = None) \
+def overview(doc: Any, now: float, *, cls_of: Callable[[str], str] | None = None,
+             inventory: Mapping[str, Any] | None = None) \
         -> list[dict[str, Any]]:
     """Build cards from activated player snapshots without mutating `doc`."""
     ext = getattr(doc, "ext", {})
@@ -250,6 +300,7 @@ def overview(doc: Any, now: float, *, cls_of: Callable[[str], str] | None = None
     for card in (
         _fashan_card(doc, stamp),
         _world_card(ext, stamp),
+        _pet_card(ext, inventory, cls_of),
         _yuanshen_card(doc, stamp),
         _inner_world_card(ext, cls_of),
         _proxy_card(ext, stamp),

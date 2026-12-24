@@ -5808,8 +5808,9 @@ class ZhutianPlugin(Star):
             note = f"正在「{(doc.ext.get('explore') or {}).get('place', '?')}」探索"
             lines.append("状态：" + note)
             state_note = note
+        status_inventory = await self.db.get_inventory(doc.uid)
         overview_cards = status_overview_mod.overview(
-            doc, time.time(), cls_of=self._cls_of)
+            doc, time.time(), cls_of=self._cls_of, inventory=status_inventory)
         data["overview"] = overview_cards
         current_action = state_note or (
             str(doc.state) if str(doc.state or "").strip() not in {"", "空闲"}
@@ -37769,7 +37770,8 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        msg = flower_mod.panel(doc, time.time())
+        current_plane = plane.current(plane.state_of(doc))
+        msg = flower_mod.panel(doc, time.time(), current_plane=current_plane)
         await self._fl_apply(doc, {})
         async for r in self._smart(event, msg, "花粉进化路"):
             yield r
@@ -37787,7 +37789,6 @@ class ZhutianPlugin(Star):
         async for r in self._smart(event, flower_mod.levels_text(), "花粉二十五境"):
             yield r
 
-    @_serialized_player_command
     @filter.command(CMD_FL_PLANE, "花粉位面")
     async def handle_fl_plane(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
@@ -37797,16 +37798,59 @@ class ZhutianPlugin(Star):
             yield event.plain_result(err)
             return
         parts = (arg or "").replace("*", " ").strip().split()
-        if not parts:
-            yield event.plain_result(f"用法：{CMD_FL_PLANE} 小阴间|大阴间|阳间")
+        choices = ("小阴间", "大阴间", "阳间")
+        st = plane.state_of(doc)
+        current = plane.current(st)
+        if parts and parts[0] not in flower_mod.PLANES:
+            yield event.plain_result(f"可查询或前往：{'、'.join(choices)}。用法：{CMD_FL_PLANE} 位面名")
             return
-        ok, msg, delta = flower_mod.set_plane(doc, parts[0])
-        if not ok:
-            yield event.plain_result(msg)
+        if parts:
+            target = parts[0]
+            if target == current:
+                yield event.plain_result(f"你已在「{target}」。花粉进化按当前实际位面法则判定。")
+                return
+            quote = plane.quote(doc, target)
+            known = target in plane.known_of(st)
+            if quote.get("needs_coordinate", True) and not known:
+                text = (f"当前位面：{current}\n「{target}」坐标尚未记忆，花粉路不会直接切换位面。\n"
+                        f"先发送「{CMD_PLANE_REMEMBER} {target}」，成功记忆后再发送「{CMD_PLANE_TRAVEL} {target}」。")
+                row = _uk_row([
+                    _uk_btn("page.cmd", "记忆坐标", a1=f"{CMD_PLANE_REMEMBER} {target}",
+                            uid=doc.uid, style="primary")
+                ], fallback=f"{CMD_PLANE_REMEMBER} {target}")
+                result = self._kb(event, text, row)
+                if result is not None:
+                    yield result
+                else:
+                    yield event.plain_result(text)
+                return
+            async for result in self.handle_plane_travel(event, target):
+                yield result
             return
-        await self._fl_apply(doc, delta)
-        async for r in self._smart(event, msg, "花粉位面"):
-            yield r
+
+        known = set(plane.known_of(st))
+        rows = [
+            _uk_row([_uk_btn("page.cmd", f"记{target}",
+                             a1=f"{CMD_PLANE_REMEMBER} {target}", uid=doc.uid)
+                     for target in choices],
+                    fallback=" / ".join(f"{CMD_PLANE_REMEMBER} {target}" for target in choices)),
+            _uk_row([_uk_btn("page.cmd", f"去{target}",
+                             a1=f"{CMD_PLANE_TRAVEL} {target}", uid=doc.uid,
+                             style="primary" if target in known else "default")
+                     for target in choices],
+                    fallback=" / ".join(f"{CMD_PLANE_TRAVEL} {target}" for target in choices)),
+        ]
+        targets = "、".join(
+            f"{name}{'（已记忆）' if name in known else '（需先记坐标）'}"
+            for name in choices)
+        text = (f"【花粉进化路·位面坐标】\n当前实际位面：{current}\n可前往：{targets}\n"
+                f"前往流程：先「{CMD_PLANE_REMEMBER} 位面名」记忆坐标，再「{CMD_PLANE_TRAVEL} 位面名」穿梭。\n"
+                "横渡会按位面系统核验肉身、境界、坐标、消耗与旅途；抵达后花粉进化才按该界法则结算。")
+        result = self._kb(event, text, *rows)
+        if result is not None:
+            yield result
+        else:
+            yield event.plain_result(text)
 
     @_serialized_player_command
     @filter.command(CMD_FL_SENSE, "感应异变")
@@ -37840,8 +37884,16 @@ class ZhutianPlugin(Star):
         era_state = await self._era_state()
         era_index = max(0, min(4, int(era_mod.state_of(
             int(era_state.get("years_total", 0) or 0))["index"])))
+        current_plane = plane.current(plane.state_of(doc))
+        grand = doc.ext.get("grand_universe")
+        visiting_universe = doc.ext.get("universe_pos")
         ok, msg, delta = flower_mod.evolve(doc, inv, parts[0] if parts else "",
-                                           time.time(), random.Random(), era_index=era_index)
+                                           time.time(), random.Random(), era_index=era_index,
+                                           current_plane=current_plane,
+                                           grand_universe_exception=(
+                                               isinstance(grand, Mapping)
+                                               or (isinstance(visiting_universe, Mapping)
+                                                   and bool(visiting_universe.get("owner")))))
         if not ok:
             yield event.plain_result(msg)
             return
@@ -38014,17 +38066,238 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
+        now = time.time()
+        if await self._flower_tribulation_locked(doc, now):
+            yield event.plain_result("【花粉渡劫·正在进行】请等待当前雷劫结算，暂不能重复引劫。")
+            return
+        if str(doc.state or "空闲") not in {"", "空闲"}:
+            yield event.plain_result(f"道友正在「{doc.state}」中，先结束当前行动再引动花粉劫。")
+            return
         era_state = await self._era_state()
         era_index = max(0, min(4, int(era_mod.state_of(
             int(era_state.get("years_total", 0) or 0))["index"])))
-        ok, msg, delta = flower_mod.tribulation(
-            doc, time.time(), random.Random(), era_index=era_index)
+        inventory = await self.db.get_inventory(doc.uid)
+        unique_owners = await self._flower_unique_owners(doc.uid)
+        stone_jar = str(unique_owners.get(flower_mod.JAR) or "") == str(doc.uid)
+        use_herb = int(inventory.get("本源圣药", 0) or 0) > 0
+        use_dew = not use_herb and int(inventory.get("净化花露", 0) or 0) > 0
+        stats = self._stats(doc)
+        _hp_current, hp_max = self._hp_pair(doc)
+        level_tables = {
+            "cultivation": self.content.table("Level/练气境界") or [],
+            "physique": self.content.table("Level/炼体境界") or [],
+            "secret": self.content.table("Level/秘境体系") or [],
+            "ancient": self.content.table("Level/仙古今世法") or [],
+            "flower": self.content.table("Level/花粉进化路体系") or [],
+        }
+        ok, msg, plan = flower_mod.tribulation_plan(
+            doc, era_index=era_index, levels=level_tables,
+            stone_jar=stone_jar, use_dew=use_dew, use_herb=use_herb,
+            now=now, defense=stats.defense)
         if not ok:
             yield event.plain_result(msg)
             return
-        await self._fl_apply(doc, delta)
-        async for r in self._smart(event, msg, "花粉渡劫"):
-            yield r
+        flower_mod.begin_tribulation(doc, plan)
+        doc.ext["hp"] = int(hp_max)
+        doc.ext["hp_max"] = int(hp_max)
+        doc.ext["flower_tribulation_lock"] = {
+            "locked": True, "kind": "花粉渡劫", "started_at": now,
+            "expires_at": now + 30 * 60,
+        }
+        # The Suiyun prayer is a one-use passive. Resolve it into the wave
+        # snapshot and clear it now so disconnects cannot grant a second free run.
+        sui = suiyun_mod.state_of(doc)
+        if sui and sui.get("trib_shield"):
+            sui["trib_shield"] = False
+            suiyun_mod.set_state(doc, sui)
+        item_delta = ({"本源圣药": -1} if use_herb else
+                      {"净化花露": -1} if use_dew else {})
+        await self._fl_apply(doc, item_delta)
+        plan["max_hp"] = max(1, int(hp_max))
+        hp = max(1, int(hp_max))
+        level = int(plan["level"])
+        rule = plan["rule"]
+        rng = random.Random(f"{doc.uid}:flower-tribulation:{level}:{int(now)}")
+        lines = [
+            f"【{rule[0]}·引劫】",
+            f"雷劫基准攻击：{_format_game_number(plan['base_attack'])}（练气、炼体、秘境、仙古与花粉基础境界）",
+            f"时代难度 ×{flower_mod.TRIBULATION_ERA_DIFFICULTY[era_index]:g}｜"
+            f"雷劫共 {int(rule[1]) * flower_mod.TRIBULATION_WAVES_PER_STAGE} 道，分 {rule[1]} 阶段，逐道结算。",
+            f"满血迎劫：{_format_game_number(hp_max)}｜减伤链 {float(plan['mitigation']):.0%}｜"
+            f"额外渡劫承伤倍率 ×{float(plan['damage_multiplier']):g}。",
+            f"本次消耗修为与血气各 {_format_game_number(plan['cost'])}。",
+        ]
+        if stone_jar:
+            lines.append("神秘石罐本体护持生效：花粉劫伤害额外降低 8%。")
+        if use_herb:
+            lines.append("本源圣药自动护劫：本场雷劫伤害额外降低 25%。")
+        elif use_dew:
+            lines.append("净化花露自动护劫：本场雷劫伤害额外降低 15%。")
+        try:
+            yield event.plain_result("\n".join(lines))
+            failed_stage: str | None = None
+            mingge_checked = False
+            stage_names = flower_mod.TRIBULATION_STAGE_NAMES.get(
+                level, tuple(f"花粉阶段{i + 1}" for i in range(int(rule[1]))))
+            for stage_index in range(int(rule[1])):
+                stage_label = stage_names[stage_index]
+                yield event.plain_result(f"【第 {stage_index + 1}/{rule[1]} 阶段：{stage_label}】")
+                for wave in range(1, flower_mod.TRIBULATION_WAVES_PER_STAGE + 1):
+                    trib.tick_revival_cooldowns(doc)
+                    result = flower_mod.tribulation_wave_damage(plan, stage_index, wave)
+                    damage = int(result["damage"])
+                    effect_notes: list[str] = []
+                    damage, effect_notes = flower_mod.apply_revival_wave_effects(doc, damage)
+                    hp = max(1, min(int(hp_max), int(doc.ext.get("hp", hp) or 0)))
+                    # Keep the stage-by-stage attack and damage output visible;
+                    # this is the original 10-wave battle model rather than a
+                    # single success-rate roll.
+                    actual_damage = max(0, int(damage))
+                    died_at_wave = actual_damage >= hp
+                    if not died_at_wave:
+                        hp -= actual_damage
+                    else:
+                        hp = 0
+                    doc.ext["hp"] = hp
+                    wave_lines = [
+                        f"第 {stage_index + 1} 阶段·第 {wave} 道雷劫",
+                        f"劫伤 {_format_game_number(actual_damage)}"
+                        + (f"（防御减免 {_format_game_number(result['reduction'])}）"
+                           if int(result.get("reduction", 0) or 0) else ""),
+                        f"剩余气血 {_format_game_number(hp)}/{_format_game_number(hp_max)}",
+                        *effect_notes,
+                    ]
+                    if died_at_wave:
+                        if not mingge_checked:
+                            mingge_checked = True
+                            revive_chance = max(0.0, min(1.0,
+                                float(mingge.bonus(doc, "复活概率") or 0)))
+                            if revive_chance and rng.random() < revive_chance:
+                                hp = max(1, int(int(hp_max) * 0.3))
+                                doc.ext["hp"] = hp
+                                wave_lines.extend([
+                                    "【命格·凤凰余血】残存真灵于死境复燃，挡下本次致命劫伤。",
+                                    f"复活概率 {revive_chance:.0%}｜恢复气血 {_format_game_number(hp)}/{_format_game_number(hp_max)}。",
+                                ])
+                                died_at_wave = False
+                        if died_at_wave:
+                            choices = trib.available_revival_skills(doc)
+                            selected = choices[0] if choices and trib.revive_mode(doc) == "自动" else None
+                            if choices and trib.revive_mode(doc) == "手动":
+                                uid = str(doc.uid)
+                                future = asyncio.get_running_loop().create_future()
+                                pending = {"future": future, "choices": tuple(choices),
+                                           "kind": "flower-tribulation"}
+                                self._xiangu_revives[uid] = pending
+                                buttons = [_uk_row(
+                                    [_uk_btn("page.cmd", f"复活{i + 1}",
+                                              a1=f"{CMD_REVIVE_SELECT} {i + 1}", uid=doc.uid)
+                                     for i in range(start, min(start + 5, len(choices)))],
+                                    fallback=" / ".join([
+                                        f"{CMD_REVIVE_SELECT} {i + 1}"
+                                        for i in range(start, min(start + 5, len(choices)))
+                                    ]), timeout=trib.REVIVE_WINDOW)
+                                    for start in range(0, len(choices), 5)]
+                                prompt = (f"【花粉劫濒死·第 {stage_index + 1} 阶段第 {wave} 道】\n"
+                                          f"请在 {trib.REVIVE_WINDOW} 秒内发送「{CMD_REVIVE_SELECT} 序号」：\n"
+                                          + "、".join(f"{i + 1}.{name}" for i, name in enumerate(choices)))
+                                res = self._kb(event, prompt, *buttons)
+                                yield res if res is not None else event.plain_result(prompt)
+                                try:
+                                    selected = await asyncio.wait_for(
+                                        future, timeout=trib.REVIVE_WINDOW)
+                                except asyncio.TimeoutError:
+                                    selected = None
+                                finally:
+                                    if self._xiangu_revives.get(uid) is pending:
+                                        self._xiangu_revives.pop(uid, None)
+                            if selected in choices:
+                                revival_text = trib.apply_revive(
+                                    doc, int(doc.exp), float(hp_max), selected)
+                                if "本次损耗未能挽回" not in revival_text:
+                                    hp = max(1, int(doc.ext.get("hp", 1) or 1))
+                                    revival_state = doc.ext.get("tribulation_effects")
+                                    revival_state = revival_state if isinstance(revival_state, Mapping) else {}
+                                    willow = revival_state.get(selected)
+                                    if selected in {"柳神法", "如月长存"} and isinstance(willow, Mapping):
+                                        doc.ext["柳神效果"] = {
+                                            "庇护层数": int(willow.get("layers", 0) or 0),
+                                            "减伤比例": float(willow.get("reduction", 0.45) or 0.45),
+                                            "持续恢复": {
+                                                "回合数": int(willow.get("regen_rounds", 0) or 0),
+                                                "治疗量": int(willow.get("regen_ratio", 0.15) * hp_max),
+                                            },
+                                            "名称": selected,
+                                        }
+                                    wave_lines.extend([
+                                        revival_text,
+                                        "复活成功，跳过本道致命雷劫并继续花粉劫。",
+                                    ])
+                                    died_at_wave = False
+                                else:
+                                    wave_lines.append(revival_text)
+                            if died_at_wave:
+                                failed_stage = stage_label
+                                doc.ext["hp"] = 1
+                                wave_lines.append("【生命真形破碎】花粉劫中断，按渡劫失败规则结算。")
+                    yield event.plain_result("\n".join(wave_lines))
+                    await self._fl_apply(doc, {})
+                    if failed_stage:
+                        break
+                    await asyncio.sleep(flower_mod.TRIBULATION_WAVE_INTERVAL_SECONDS)
+                if failed_stage:
+                    break
+
+                learned = {str(name) for name in (doc.ext.get("gongfa") or [])}
+                legacy = doc.ext.get("legacy_source")
+                if isinstance(legacy, Mapping):
+                    raw_learned = legacy.get("学习的功法") or legacy.get("功法") or []
+                    if isinstance(raw_learned, (list, tuple, set)):
+                        learned.update(str(name) for name in raw_learned)
+                daoyin = "盗引呼吸法" if "盗引呼吸法" in learned else (
+                    "道引呼吸法" if "道引呼吸法" in learned else "")
+                if daoyin:
+                    ratio, accumulation = ((0.12, 5) if daoyin == "盗引呼吸法"
+                                           else (0.06, 2))
+                    before_hp = hp
+                    healed = min(int(hp_max) - hp, max(1, math.floor(int(hp_max) * ratio)))
+                    hp += max(0, healed)
+                    doc.ext["hp"] = hp
+                    state = flower_mod.state_of(doc)
+                    if state is not None:
+                        state["accum"] = int(state["accum"]) + accumulation
+                        flower_mod.set_state(doc, state)
+                    yield event.plain_result(
+                        f"【{daoyin}·鲸吞雷劫】吞纳阶段造化，恢复气血 "
+                        f"{_format_game_number(max(0, healed))}，进化积淀 +{accumulation}。")
+                    await self._fl_apply(doc, {})
+
+            outcome = flower_mod.settle_tribulation(
+                doc, plan, success=failed_stage is None,
+                failed_stage=failed_stage, now=time.time(), rng=rng)
+            doc.ext.pop("_xiangu_tribulation_revived", None)
+            if outcome.get("ok"):
+                summary = (f"【{rule[0]}·渡尽】全部 {int(rule[1]) * flower_mod.TRIBULATION_WAVES_PER_STAGE} 道雷劫扛过。\n"
+                           f"进化积淀 +{outcome['reward']}｜隐患 -{outcome['risk_relief']}｜"
+                           f"始祖污染 -{outcome['pollution_relief']}｜剩余气血 "
+                           f"{_format_game_number(doc.ext.get('hp', 0))}/{_format_game_number(hp_max)}。")
+            else:
+                summary = (f"【{rule[0]}·{'始祖异变' if outcome.get('mutated') else '未渡尽'}】"
+                           f"在「{failed_stage or '花劫'}」阶段失守。\n"
+                           f"修为 -{_format_game_number(outcome.get('cultivation_loss', 0))}｜"
+                           f"血气 -{_format_game_number(outcome.get('blood_loss', 0))}｜"
+                           f"道伤 +{float(outcome.get('loss_multiplier', 1) or 1):g}｜"
+                           f"隐患 +{rule[4]}｜始祖污染 +{outcome.get('pollution_gain', 0)}｜"
+                           f"失败保护：下次渡劫伤害 -{min(15, int(outcome.get('failures', 0)) * 3)}%。")
+            doc.ext.pop("flower_tribulation_lock", None)
+            await self._fl_apply(doc, {})
+            yield event.plain_result(summary)
+        finally:
+            latest_raw = await self.db.get_player(str(doc.uid))
+            if latest_raw:
+                latest = PlayerDoc(**latest_raw)
+                latest.ext.pop("flower_tribulation_lock", None)
+                await self.db.save_player(latest.model_dump())
 
     @_serialized_player_command
     @filter.command(CMD_FL_EXTREME, "极尽蜕变")
@@ -46903,8 +47176,23 @@ class ZhutianPlugin(Star):
                 cal["xiangu"] = world
                 async with self.db.transaction():
                     await self.db.save_calamity(cal)
+            lifecycle_text = str(notice.get("text") or "")
+            stage = str(notice.get("stage") or "")
+            keyboard = None
+            if stage == "opened" and _uk_avail():
+                keyboard = _uk_row(
+                    [_uk_btn("page.cmd", "进入仙古秘境", a1=CMD_XGM_ENTER,
+                              style="primary")],
+                    fallback=CMD_XGM_ENTER, timeout=24 * 3600)
+            elif stage == "closed" and _uk_avail():
+                keyboard = _uk_row(
+                    [_uk_btn("page.cmd", "紧急撤离", a1=CMD_XGM_EMERGENCY,
+                              style="primary"),
+                     _uk_btn("page.cmd", "查看秘境", a1=CMD_XGM_STATUS)],
+                    fallback=f"{CMD_XGM_EMERGENCY} / {CMD_XGM_STATUS}", timeout=24 * 3600)
             await self._push_to_subscribers(
-                "game", f"{notice['text']}\n发送「#仙古秘境」查看状态与个人冷却。",
+                "game", f"{lifecycle_text}\n\n发送「{CMD_XGM_STATUS}」查看状态与个人冷却。",
+                keyboard,
             )
 
     async def _xg_world(self, advance: bool = True, *, world_year: int | None = None,
@@ -46930,16 +47218,21 @@ class ZhutianPlugin(Star):
                 if tr:
                     note = {
                         "preparing": (
-                            "【仙古秘境·花蕾现世】九天十地上空，仙古花蕾自混沌雾霭中显化，"
-                            "古老道音隐约传来。门户尚未开启，预计约一千年后绽放；请诸位道友提前整备。"
+                            "【仙古秘境·花蕾现世】\n"
+                            "九天十地上空，仙古花蕾自混沌雾霭中显化，古老道音隐约传来。\n"
+                            "门户尚未开启，预计约一千年后绽放；请诸位道友提前整备。"
                         ),
                         "opened": (
-                            "【仙古秘境·门户开启】三千道州气运汇聚，花蕾绽放，仙虹照亮九天十地。"
-                            "仙古境界在第 5 境铭文至第 7 境尊者之间、且身处九天十地的道友，可发送「#进入仙古秘境」入境探索。"
+                            "【仙古秘境·门户开启】\n"
+                            "三千道州气运汇聚，花蕾绽放，仙虹照亮九天十地。\n"
+                            "仙古境界在第 5 境铭文至第 7 境尊者之间、且身处九天十地的道友，"
+                            f"可发送「{CMD_XGM_ENTER}」入境探索。"
                         ),
                         "closed": (
-                            "【仙古秘境·门户关闭】万年一期，花蕾凋零，新的入口已关闭。"
-                            "仍在秘境中的道友，请尽快使用「#紧急撤离」离开；发送「#仙古秘境」查看个人状态。"
+                            "【仙古秘境·门户关闭】\n"
+                            "万年一期，花蕾凋零，新的入口已关闭。\n"
+                            f"仍在秘境中的道友，请尽快使用「{CMD_XGM_FORCE_LEAVE}」离开；"
+                            f"发送「{CMD_XGM_STATUS}」查看个人状态。"
                         ),
                     }.get(tr, "")
                     notice_id = {

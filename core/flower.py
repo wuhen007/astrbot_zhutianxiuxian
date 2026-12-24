@@ -17,10 +17,10 @@ shortcut（仍与原版有差异，需在路线全景计划中逐项复核）：
    `EVOLUTION_BASE_COST` 取 10 万（÷1000）；主入口已把全服时代系数和成功率偏移传入。
 2. 原版祖种/石罐为圣墟副本机缘并全服唯一；「感应异变」不再直接发放祖种或石罐，
    防止绕过圣墟探索与石罐线索认主流程。
-3. 原版极境每项 +3% 花粉基础三维；本移植按 B0 决策「第三轨不给三维乘区」，
-   改为每项 +1% 进化成功率 / +3% 悟道收益 / +1 等效权柄。
-4. 原版三级圣墟位面靠副本坐标穿梭；本移植收敛为 `#花粉位面` 选择所在位面，
-   位面只决定进化上限（小阴间 11 / 大阴间 13 / 阳间 17）与感应异变的媒介品阶。
+3. 花粉极境按原版每项增加 3% 花粉路基础三维；成功率、悟道收益和等效权柄
+   是移植额外加成，继续保留。
+4. 花粉位面由原版坐标记忆与位面穿梭系统决定；`#花粉位面` 只展示坐标与穿梭指引，
+   不能直接切换位面或绕过境界、资源和旅途条件。
 5. 花粉悟道已接入原版收益因子、道心/悟道功法/岁云成本修正、先天道痕、普通悟道熟练度增长
    与祖种独立折扣；普通悟道应用问道签，祖种悟道不应用。玩家行动中不能悟道，惰性成熟的祖种
    状态在失败返回时也会落盘。超级异果仍按本移植规则清空根基损伤与始祖污染、补满已开启但未圆满的道则。
@@ -133,6 +133,33 @@ TRIB_RULES: dict[int, tuple[str, int, float, float, int, int, int, int, int]] = 
     23: ("祭道焚因果劫", 4, 0.42, 0.14, 26, 20, 300, 30, 20),
     24: ("超脱离尘劫", 4, 0.38, 0.15, 28, 22, 360, 32, 22),
 }
+TRIBULATION_WAVES_PER_STAGE = 10
+TRIBULATION_WAVE_INTERVAL_SECONDS = 3.0
+TRIBULATION_DAMAGE_MULTIPLIERS = {
+    5: 2, 7: 3, 9: 3, 11: 4, 14: 5, 16: 6,
+    17: 5, 19: 7, 21: 8, 22: 9, 23: 11, 24: 13,
+}
+TRIBULATION_STAGE_RATIOS = {
+    3: (0.25, 0.6, 1.0),
+    4: (0.2, 0.45, 0.75, 1.0),
+}
+TRIBULATION_STAGE_NAMES: dict[int, tuple[str, ...]] = {
+    5: ("花粉入梦", "观想真形", "神魂定锚"),
+    7: ("王域初鸣", "血肉重塑", "王道落印"),
+    9: ("圣域显化", "花粉潮汐", "圣道定锚"),
+    11: ("映照自身", "诸天回响", "真灵分光", "法则归一"),
+    14: ("神王真形", "万道共振", "生命跃迁", "神王道果"),
+    16: ("混元归一", "本源反噬", "大宇门槛", "究极定型"),
+    17: ("分支显影", "道果分岔", "自身路定型"),
+    19: ("不朽真形", "界海回响", "王域成环", "仙王道果"),
+    21: ("文明道火", "诸天映照", "道祖立誓", "祖源反扑"),
+    22: ("路尽回望", "万道寂灭", "自身路尽", "终极定锚"),
+    23: ("焚尽旧道", "祭掉因果", "新道重燃", "祭道定形"),
+    24: ("诸世剥离", "唯一真形", "超脱定锚", "彼岸回望"),
+}
+TRIBULATION_ERA_DIFFICULTY = (0.8, 0.85, 1.0, 1.3, 1.6)
+TRIBULATION_FAILURE_PROTECTION = 0.03
+TRIBULATION_FAILURE_PROTECTION_CAP = 0.15
 
 # 极境：(所需花粉境, 名称, 消耗积淀, 隐患上限)
 EXTREMES: tuple[tuple[int, str, int, int], ...] = (
@@ -163,7 +190,7 @@ def _defaults() -> dict[str, Any]:
         "level": 1, "accum": 0, "risk": 0, "pollution": 0, "mark_until": 0.0,
         "root": 0, "extremes": [], "dao": {}, "dao_date": "", "dao_count": 0,
         "branch": "", "former_branch": "",
-        "completed": [], "trib_fail": {}, "seed_wudao": 0,
+        "completed": [], "trib_fail": {}, "trib_history": [], "seed_wudao": 0,
         "breed_at": 0.0, "dormant_until": 0.0, "ready": 0, "super_used": 0,
         "sense_date": "", "plane": "小阴间",
     }
@@ -179,6 +206,7 @@ def state_of(doc: Any) -> dict[str, Any] | None:
     st["completed"] = list(st["completed"] or [])
     st["dao"] = dict(st["dao"] or {})
     st["trib_fail"] = dict(st["trib_fail"] or {})
+    st["trib_history"] = list(st.get("trib_history") or [])
     legacy = doc.ext.get("legacy_source") if isinstance(doc.ext, Mapping) else None
     if isinstance(legacy, Mapping):
         if not st["branch"]:
@@ -195,6 +223,20 @@ def state_of(doc: Any) -> dict[str, Any] | None:
         if st["former_branch"] not in FLOWER_BRANCHES:
             st["former_branch"] = st["branch"]
     return st
+
+
+def path_attribute_multiplier(doc: Any) -> float:
+    """Original flower-route base-stat multiplier: pollution and flower wounds."""
+    st = state_of(doc)
+    pollution_multiplier = (0.9 if st is not None
+                            and int(st.get("pollution", 0) or 0) >= POLLUTED_THRESHOLD
+                            else 1.0)
+    try:
+        from . import zhengdao
+        wound_multiplier = float(zhengdao.effects(doc).get("attr_multiplier", 1.0) or 1.0)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        wound_multiplier = 1.0
+    return max(0.0, pollution_multiplier * wound_multiplier)
 
 
 def set_state(doc: Any, st: Mapping[str, Any]) -> None:
@@ -266,7 +308,8 @@ def tribulation_lock_active(doc: Any, now: float | None = None) -> bool:
     ext = getattr(doc, "ext", {}) or {}
     if not isinstance(ext, Mapping):
         return False
-    for key in ("tribulation_lock", "渡劫锁", "tribulation_active", "渡劫中"):
+    for key in ("tribulation_lock", "flower_tribulation_lock", "渡劫锁",
+                "tribulation_active", "渡劫中"):
         raw = ext.get(key)
         if isinstance(raw, Mapping):
             if raw.get("locked") is False or raw.get("active") is False:
@@ -387,6 +430,8 @@ def set_plane(doc: Any, name: str) -> tuple[bool, str, dict[str, int]]:
         return False, "尚未踏上花粉路（#踏上花粉路）。", {}
     if name not in PLANES:
         return False, f"未知位面。可选：{' / '.join(PLANES)}。", {}
+    # Compatibility pure helper retained for old imports/self-checks. The
+    # production command does not call this shortcut; it uses core.plane.
     st["plane"] = name
     set_state(doc, st)
     return True, f"已置身「{name}」，该位面法则允许的花粉进化上限为第 {PLANES[name]} 境。", {}
@@ -889,7 +934,9 @@ def _pick_medium(inv: Mapping[str, int], quality: int, asked: str) -> str | None
 
 
 def evolve(doc: Any, inv: Mapping[str, int], asked: str, now: float,
-           rng: random.Random, *, era_index: int = 2
+           rng: random.Random, *, era_index: int = 2,
+           current_plane: str | None = None,
+           grand_universe_exception: bool = False
            ) -> tuple[bool, str, dict[str, int]]:
     """#进化：扣修为/血气 + 媒介；成功跃迁，失败扣 30%，异变累积始祖污染。"""
     st = state_of(doc)
@@ -904,10 +951,24 @@ def evolve(doc: Any, inv: Mapping[str, int], asked: str, now: float,
     if high_gate:
         return False, high_gate, {}
     target = level + 1
-    cap = PLANES.get(str(st["plane"]), 11)
-    if target <= 17 and target > cap:
-        return False, (f"「{st['plane']}」法则上限第 {cap} 境，第 {target} 境需前往更高位面"
-                       "（#花粉位面 大阴间 / 阳间）。"), {}
+    # The route is governed by the player's actual source plane. Older saves
+    # retain a selected ``flower.plane`` value, but it cannot substitute for
+    # travelling through the shared coordinate/consumption/cooldown system.
+    legacy_plane_mode = current_plane is None and not grand_universe_exception
+    active_plane = str(current_plane or st.get("plane") or "小阴间")
+    plane_exception = bool(grand_universe_exception or active_plane == "仙域")
+    cap = PLANES.get(active_plane, 25)
+    need_yangjian = target >= 14 and active_plane != "阳间" and not plane_exception
+    if legacy_plane_mode:
+        restricted = target <= 17 and target > cap
+    else:
+        restricted = not plane_exception and (target > cap or need_yangjian)
+    if restricted:
+        target_plane = ("阳间" if need_yangjian else "大阴间" if cap <= 11 else "阳间")
+        return False, (f"【位面法则未全】你当前位于「{active_plane}」，法则承载上限第 {cap} 境；"
+                       + (f"第 {target} 境及以上需先抵达阳间（#记坐标 阳间 → #穿梭阳间）。"
+                          if need_yangjian else
+                          f"第 {target} 境超出此界承载，需前往「{target_plane}」（先 #记坐标 位面名，再 #穿梭位面名）。")), {}
     if target >= 18 and doc.realm_index < 30:
         return False, f"第 {target} 境需主修权柄达第 31 境（当前 {doc.realm_index + 1}）。", {}
     cur, need = dao_progress(st, level)
@@ -1232,9 +1293,19 @@ def super_fruit(doc: Any, now: float) -> tuple[bool, str, dict[str, int]]:
                   f"根基损伤与始祖污染清零｜已服 {st['super_used']} 枚"), {}
 
 
-def tribulation(doc: Any, now: float, rng: random.Random, *, era_index: int = 2
-                ) -> tuple[bool, str, dict[str, int]]:
-    """#花粉渡劫：每阶段 10 道雷劫，逐阶段判定，全过方成。"""
+def _level_row(rows: Any, level_id: int) -> Mapping[str, Any]:
+    if not isinstance(rows, (list, tuple)):
+        return {}
+    return next((row for row in rows if isinstance(row, Mapping)
+                 and int(row.get("level_id", 0) or 0) == int(level_id)), {})
+
+
+def tribulation_plan(doc: Any, *, era_index: int = 2,
+                     levels: Mapping[str, Any] | None = None,
+                     stone_jar: bool = False, use_dew: bool = False,
+                     use_herb: bool = False, now: float | None = None,
+                     defense: int = 0) -> tuple[bool, str, dict[str, Any]]:
+    """Validate and quote the original per-wave flower tribulation."""
     st = state_of(doc)
     if st is None:
         return False, "尚未踏上花粉路（#踏上花粉路）。", {}
@@ -1247,58 +1318,254 @@ def tribulation(doc: Any, now: float, rng: random.Random, *, era_index: int = 2
     cur, need = dao_progress(st, level)
     if need and cur < need:
         return False, f"「{DAO_RULES[level][0]}」未圆满（{cur}/{need}），先 #花粉悟道。", {}
+    era_index = _era_index(era_index)
     cost = max(100_000, int(evo_cost(level, era_index) * rule[3]))
-    if doc.exp < cost or _xueqi(doc) < cost:
+    if int(getattr(doc, "exp", 0) or 0) < cost or _xueqi(doc) < cost:
         return False, f"渡劫需修为与血气各 {_format_game_number(cost)}。", {}
-    doc.exp = int(doc.exp) - cost
-    _set_xueqi(doc, _xueqi(doc) - cost)
-    fails = int(st["trib_fail"].get(str(level), 0) or 0)
+
+    tables = levels if isinstance(levels, Mapping) else {}
+    from . import extra_cultivation, zhengdao
+    tracks = extra_cultivation.levels_of(doc)
+    cultivation_id = int(getattr(doc, "realm_index", 0) or 0) + 1
+    physique_id = int(getattr(doc, "physique_index", 0) or 0) + 1
+    def stat(row: Mapping[str, Any], key: str) -> float:
+        try:
+            return max(0.0, float(row.get(key, 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+    base_attack = sum(stat(_level_row(tables.get(key), level_id), "基础攻击")
+                      for key, level_id in (
+                          ("cultivation", cultivation_id), ("physique", physique_id),
+                          ("secret", int(tracks["mijing"])),
+                          ("ancient", int(tracks["xiangu"])),
+                      ))
+    flower_row = _level_row(tables.get("flower"), level)
+    base_attack += stat(flower_row, "基础攻击") * path_attribute_multiplier(doc)
+    failures = max(0, int(st["trib_fail"].get(str(level), 0) or 0))
+    branch, _former = branch_state(doc, st)
+    # _best_breathing_bonus already applies the polluted-state half multiplier;
+    # the source's tribulation mitigation then contributes the extra ×0.5 term.
+    breathing = _best_breathing_bonus(doc, st) * 0.5
+    mitigation = (
+        breathing
+        + {"究极": 0.08, "宇究": 0.06, "大宇": -0.03}.get(branch, 0.0)
+        + (0.05 if int(st["pollution"]) >= POLLUTED_THRESHOLD else 0.0)
+        + (0.10 if float(st.get("mark_until", 0) or 0) > (time.time() if now is None else float(now)) else 0.0)
+        + (0.08 if stone_jar else 0.0)
+        + (0.25 if use_herb else 0.15 if use_dew else 0.0)
+        + min(TRIBULATION_FAILURE_PROTECTION_CAP,
+              failures * TRIBULATION_FAILURE_PROTECTION)
+    )
+    mitigation = max(0.0, min(0.70, mitigation))
+    damage_multiplier = 1.0
+    xuanhuang_ready = False
     try:
-        from . import zhengdao as _dz
-        dz_pen = _dz.effects(doc)["chance_penalty"]
-        dz_frost = _dz.frost_active(doc)
-    except Exception:
-        dz_pen, dz_frost = 0.0, False
-    chance = max(0.1, min(0.95, rule[2] + ERA_CHANCE_SHIFTS[_era_index(era_index)]
-                          + min(0.15, fails * 0.03) - dz_pen))
-    passed = 0
-    for _ in range(int(rule[1])):
-        if rng.random() >= chance:
-            break
-        passed += 1
-    waves = int(rule[1]) * 10
-    if passed == int(rule[1]):
-        st["completed"].append(level)
-        st["accum"] = int(st["accum"]) + rule[6]
-        st["risk"] = max(0, int(st["risk"]) - rule[7])
-        st["pollution"] = max(0, int(st["pollution"]) - rule[8])
+        from . import xtzb, suiyun
+        treasure_state = xtzb.state_of(doc, now)
+        if xtzb.has(doc, "万劫天碑", now):
+            damage_multiplier *= 0.85
+        shield_until = float((treasure_state.get("flags") or {}).get(
+            "玄黄护道待用", 0) or 0)
+        if (shield_until > (time.time() if now is None else float(now))
+                and xtzb.has(doc, "天地玄黄玲珑塔", now)):
+            xuanhuang_ready = True
+            damage_multiplier *= 0.70
+        suiyun_state = suiyun.state_of(doc)
+        if suiyun_state and suiyun_state.get("trib_shield"):
+            damage_multiplier *= 0.5
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        pass
+    return True, "", {
+        "level": level, "rule": rule, "cost": cost, "era_index": era_index,
+        "base_attack": max(1, int(base_attack)),
+        "defense": max(0, int(defense)),
+        "mitigation": mitigation, "damage_multiplier": max(0.01, damage_multiplier),
+        "failures": failures, "stone_jar": bool(stone_jar),
+        "use_dew": bool(use_dew), "use_herb": bool(use_herb),
+        "xuanhuang_ready": xuanhuang_ready,
+    }
+
+
+def begin_tribulation(doc: Any, plan: Mapping[str, Any]) -> None:
+    """Charge the original cultivation/blood cost once at flower tribulation start."""
+    cost = max(0, int(plan.get("cost", 0) or 0))
+    doc.exp = max(0, int(getattr(doc, "exp", 0) or 0) - cost)
+    _set_xueqi(doc, max(0, _xueqi(doc) - cost))
+    st = state_of(doc)
+    if st is not None:
+        set_state(doc, st)
+    if bool(plan.get("xuanhuang_ready")):
+        from . import xtzb
+        treasure_state = xtzb.state_of(doc)
+        flags = treasure_state.get("flags")
+        if isinstance(flags, dict):
+            flags.pop("玄黄护道待用", None)
+            xtzb.save(doc, treasure_state)
+
+
+def tribulation_wave_damage(plan: Mapping[str, Any], stage_index: int,
+                            wave: int) -> dict[str, int | float]:
+    rule = plan.get("rule")
+    stages = rule[1] if isinstance(rule, tuple) and len(rule) > 1 else 3
+    ratios = TRIBULATION_STAGE_RATIOS.get(int(stages), TRIBULATION_STAGE_RATIOS[3])
+    stage_ratio = ratios[min(max(0, int(stage_index)), len(ratios) - 1)]
+    level = max(1, int(plan.get("level", 1) or 1))
+    raw = max(1, math.trunc(
+        int(plan.get("base_attack", 1) or 1)
+        * stage_ratio
+        * TRIBULATION_DAMAGE_MULTIPLIERS.get(level, 10)
+        * TRIBULATION_ERA_DIFFICULTY[_era_index(plan.get("era_index", 2))]
+        * (1 + 0.02 * (max(1, int(wave)) - 1))))
+    reduction = min(max(0.0, raw - 1.0),
+                    max(0, int(plan.get("defense", 0) or 0)) * 0.3)
+    after_defense = max(1.0, raw - reduction)
+    damage = max(1, math.trunc(
+        after_defense * (1 - max(0.0, min(0.7, float(plan.get("mitigation", 0) or 0))))
+        * max(0.01, float(plan.get("damage_multiplier", 1) or 1))))
+    return {"raw": raw, "reduction": int(reduction), "damage": damage}
+
+
+def apply_revival_wave_effects(doc: Any, damage: int) -> tuple[int, list[str]]:
+    """Consume the 柳神 / 如月长存 shield explicitly handled by the source flower loop."""
+    ext = getattr(doc, "ext", None)
+    if not isinstance(ext, dict):
+        return max(1, int(damage)), []
+    hp_max = max(1, int(ext.get("hp_max", 1) or 1))
+    hp = max(0, min(hp_max, int(ext.get("hp", hp_max) or 0)))
+    state = ext.get("柳神效果")
+    if not isinstance(state, dict):
+        return max(1, int(damage)), []
+    incoming = max(1, int(damage))
+    notes: list[str] = []
+    layers = max(0, int(state.get("庇护层数", 0) or 0))
+    if layers:
+        rate = max(0.0, min(0.95, float(state.get("减伤比例", 0.45) or 0.45)))
+        saved = math.floor(incoming * rate)
+        incoming = max(0, incoming - saved)
+        state["庇护层数"] = layers - 1
+        notes.append(f"【柳神庇护】减伤 {_format_game_number(saved)}，剩余 {layers - 1} 层。")
+    healing = state.get("持续恢复")
+    if isinstance(healing, dict) and int(healing.get("回合数", 0) or 0) > 0:
+        rounds = int(healing.get("回合数", 0) or 0)
+        amount = max(0, int(healing.get("治疗量", 0) or math.floor(hp_max * 0.15)))
+        healed = min(hp_max - hp, amount)
+        hp += max(0, healed)
+        healing["回合数"] = rounds - 1
+        state["持续恢复"] = healing
+        notes.append(f"【柳神生机】恢复 {_format_game_number(max(0, healed))}。")
+    ext["柳神效果"] = state
+    ext["hp"] = min(hp_max, hp)
+    return max(0, incoming), notes
+
+
+def settle_tribulation(doc: Any, plan: Mapping[str, Any], *, success: bool,
+                       failed_stage: str | None, now: float,
+                       rng: random.Random) -> dict[str, Any]:
+    st = state_of(doc)
+    if st is None:
+        return {"ok": False, "reason": "inactive"}
+    level = int(plan.get("level", st["level"]) or st["level"])
+    rule = TRIB_RULES.get(level)
+    if not rule:
+        return {"ok": False, "reason": "no-rule"}
+    if success:
+        if level not in st["completed"]:
+            st["completed"].append(level)
+        st["accum"] += rule[6]
+        st["risk"] = max(0, st["risk"] - rule[7])
+        st["pollution"] = max(0, st["pollution"] - rule[8])
+        st["trib_history"].append({
+            "realmId": level, "name": rule[0], "ok": True,
+            "at": float(now),
+        })
+        st["trib_history"] = st["trib_history"][-20:]
         _clamp(st)
         set_state(doc, st)
         try:
-            from . import zhengdao as _dz2
-            _dz2.clear(doc, "花劫淬炼")           # W8-B6：淬炼成功清空道伤
+            from . import zhengdao
+            zhengdao.clear(doc, "花劫淬炼")
         except Exception:
             pass
-        return True, (f"【{rule[0]}·渡尽】{rule[1]} 阶段 {waves} 道雷劫尽数扛过！\n"
-                      f"进化积淀 +{rule[6]}｜隐患 -{rule[7]}｜始祖污染 -{rule[8]}｜"
-                      f"消耗修为与血气各 {_format_game_number(cost)}"), {}
-    doc.exp = int(int(doc.exp) * 0.85)
-    _set_xueqi(doc, int(_xueqi(doc) * 0.85))
-    st["risk"] = int(st["risk"]) + rule[4]
-    st["pollution"] = int(st["pollution"]) + rule[5]
-    st["accum"] = int(st["accum"]) + max(6, rule[6] // 5)
-    st["trib_fail"][str(level)] = fails + 1
+        return {"ok": True, "rule": rule, "reward": rule[6],
+                "risk_relief": rule[7], "pollution_relief": rule[8]}
+
+    fails = max(0, int(st["trib_fail"].get(str(level), 0) or 0)) + 1
+    st["trib_fail"][str(level)] = fails
+    st["risk"] += rule[4]
+    mutation_chance = _mutation(st)
+    mutated = float(rng.random()) < mutation_chance
+    pollution_gain = max(1, math.trunc(rule[5] * (0.5 if plan.get("stone_jar") else 1.0)))
+    if mutated:
+        pollution_gain += 6
+    st["pollution"] += pollution_gain
+    st["accum"] += max(6, math.trunc(rule[6] * 0.2))
+    st["trib_history"].append({
+        "realmId": level, "name": rule[0], "ok": False,
+        "failedStage": str(failed_stage or ""), "at": float(now),
+    })
+    st["trib_history"] = st["trib_history"][-20:]
     _clamp(st)
-    set_state(doc, st)
     try:
-        from . import zhengdao as _dz3
-        wound = _dz3.add_wounds(doc, 1.0, "花粉渡劫失败", halve=dz_frost)
-        wnote = f"｜道伤 +{0.5 if dz_frost else 1:g}（现 {wound:.1f}）"
+        from . import suiyun
+        loss_multiplier = 0.5 if suiyun.has_authority(doc, "霜华") else 1.0
+    except (AttributeError, TypeError, ValueError):
+        loss_multiplier = 1.0
+    cultivation_loss = math.floor(max(0, int(doc.exp)) * 0.15 * loss_multiplier)
+    blood_loss = math.floor(_xueqi(doc) * 0.15 * loss_multiplier)
+    doc.exp = max(0, int(doc.exp) - cultivation_loss)
+    _set_xueqi(doc, max(0, _xueqi(doc) - blood_loss))
+    try:
+        from . import zhengdao
+        wound = zhengdao.add_wounds(doc, loss_multiplier, "花粉渡劫失败")
     except Exception:
-        wnote = ""
-    return True, (f"【{rule[0]}·未渡尽】第 {passed + 1}/{rule[1]} 阶段雷劫失守（单阶段 {chance:.0%}）。\n"
-                  f"修为与血气再损 15%｜隐患 +{rule[4]}｜污染 +{rule[5]}{wnote}｜"
-                  f"失败保护：下次渡劫单阶段成功率 +3%（累计 {fails + 1} 次）"), {}
+        wound = 0.0
+    set_state(doc, st)
+    return {"ok": False, "rule": rule, "failed_stage": failed_stage,
+            "failures": fails, "mutation_chance": mutation_chance,
+            "mutated": mutated, "pollution_gain": pollution_gain,
+            "cultivation_loss": cultivation_loss, "blood_loss": blood_loss,
+            "wound": wound, "loss_multiplier": loss_multiplier}
+
+
+def tribulation(doc: Any, now: float, rng: random.Random, *, era_index: int = 2,
+                levels: Mapping[str, Any] | None = None,
+                max_hp: int | None = None, defense: int | None = None,
+                stone_jar: bool = False, use_dew: bool = False,
+                use_herb: bool = False) -> tuple[bool, str, dict[str, int]]:
+    """Pure fallback runner using the original 10-wave-per-stage damage model."""
+    ok, msg, plan = tribulation_plan(
+        doc, era_index=era_index, levels=levels, stone_jar=stone_jar,
+        use_dew=use_dew, use_herb=use_herb, now=now,
+        defense=max(0, int(defense or 0)))
+    if not ok:
+        return False, msg, {}
+    doc.exp = max(0, int(doc.exp) - int(plan["cost"]))
+    _set_xueqi(doc, max(0, _xueqi(doc) - int(plan["cost"])))
+    hp_max = max(1, int(max_hp or (doc.ext.get("hp_max") if isinstance(doc.ext, Mapping) else 1) or 1))
+    hp = hp_max
+    failed_stage = None
+    for stage_index in range(int(plan["rule"][1])):
+        for wave in range(1, TRIBULATION_WAVES_PER_STAGE + 1):
+            hp -= int(tribulation_wave_damage(plan, stage_index, wave)["damage"])
+            if hp <= 0:
+                failed_stage = str(plan["rule"][0])
+                break
+        if failed_stage:
+            break
+    outcome = settle_tribulation(
+        doc, plan, success=failed_stage is None, failed_stage=failed_stage,
+        now=now, rng=rng)
+    if outcome.get("ok"):
+        return True, (f"【{plan['rule'][0]}·渡尽】{plan['rule'][1]} 阶段 "
+                      f"{plan['rule'][1] * TRIBULATION_WAVES_PER_STAGE} 道雷劫尽数扛过！\n"
+                      f"进化积淀 +{outcome['reward']}｜隐患 -{outcome['risk_relief']}｜"
+                      f"始祖污染 -{outcome['pollution_relief']}｜消耗修为与血气各 "
+                      f"{_format_game_number(plan['cost'])}"), {}
+    return True, (f"【{plan['rule'][0]}·未渡尽】雷劫在「{failed_stage}」阶段击碎生命真形。\n"
+                  f"修为 -{_format_game_number(outcome['cultivation_loss'])}、血气 "
+                  f"-{_format_game_number(outcome['blood_loss'])}｜道伤 +{outcome['loss_multiplier']:g}｜"
+                  f"隐患 +{plan['rule'][4]}｜污染 +{outcome['pollution_gain']}\n"
+                  f"失败保护：下次渡劫伤害 -{min(15, outcome['failures'] * 3)}%。"), {}
 
 
 def extreme(doc: Any) -> tuple[bool, str, dict[str, int]]:
@@ -1333,7 +1600,7 @@ def levels_text() -> str:
     return "\n".join(lines)
 
 
-def panel(doc: Any, now: float) -> str:
+def panel(doc: Any, now: float, *, current_plane: str | None = None) -> str:
     st = state_of(doc)
     if st is None:
         return "尚未踏上花粉路。双轨各达第 16 境后可发送 #踏上花粉路 开启第三轨。"
@@ -1343,6 +1610,8 @@ def panel(doc: Any, now: float) -> str:
     target = min(25, level + 1)
     cur, need = dao_progress(st, level)
     trib = TRIB_RULES.get(level)
+    active_plane = str(current_plane or st["plane"] or "小阴间")
+    plane_cap = 25 if active_plane == "仙域" else PLANES.get(active_plane, 25)
     if st["breed_at"] > 0:
         seed_txt = f"孕育中（还需 {max(1, int(float(st['breed_at']) + BREED_SECONDS - now) // 3600)}h）"
     elif now < float(st["dormant_until"] or 0):
@@ -1356,8 +1625,8 @@ def panel(doc: Any, now: float) -> str:
         f"境界：第 {level} 境 · {level_name(level)}｜等效权柄 {equivalent_level(doc)} 重天",
         f"进化积淀 {st['accum']}｜花粉隐患 {st['risk']}/{RISK_MAX}｜"
         f"始祖污染 {st['pollution']}/{POLLUTION_MAX}｜根基损伤 {st['root']}/{ROOT_MAX}",
-        f"极境 {len(st['extremes'])}/{len(EXTREMES)} 项｜所在位面 {st['plane']}"
-        f"（进化上限第 {PLANES.get(str(st['plane']), 11)} 境）",
+        f"极境 {len(st['extremes'])}/{len(EXTREMES)} 项｜所在位面 {active_plane}"
+        f"（进化上限第 {plane_cap} 境）",
         ("道则：" + (f"{DAO_RULES[level][0]} {cur}/{need}" if need else "当前境界无道则")),
         ("渡劫：" + (f"「{trib[0]}」" + ("已渡尽" if level in st["completed"] else "未渡尽")
                     if trib else "当前境界无花劫")),
