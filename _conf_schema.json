@@ -100,8 +100,8 @@
       "NIGHT_QUIET_ENABLED": {
         "description": "启用夜间静默",
         "type": "bool",
-        "default": false,
-        "hint": "开启后，指定时段冻结世界历法并暂停灵界裂缝定时结算。"
+        "default": true,
+        "hint": "默认北京时间 00:00-08:00。指定时段跳过定时世界玩法，不推进世界年份、不生成夜间事件；白天从暂停点继续。"
       },
       "NIGHT_QUIET_START_HOUR": {
         "description": "夜间静默开始小时",
@@ -124,8 +124,8 @@
       "ERA_TICK_HOURS": {
         "description": "时代历法：每多少小时推进一次",
         "type": "float",
-        "default": 2.0,
-        "hint": "原版 cron 为每 2 小时；与 ERA_YEARS_PER_TICK 一起决定一个时代（1 万年）持续多久"
+        "default": 1.0,
+        "hint": "原版服务运行配置每小时推进一次；夜间静默期间暂停计时。与 ERA_YEARS_PER_TICK 一起决定时代更替速度"
       },
       "ERA_YEARS_PER_TICK": {
         "description": "时代历法：每次推进多少年",

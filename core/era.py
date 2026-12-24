@@ -1,7 +1,7 @@
 """时代系统（W7-2）：五时代轮转 / 突破修正 / 秘境出金率 / 禁仙六封。
 
 原版依据：
-- 轮转与历法 `apps/tasks/EraChangeTask.js`（每 2 小时推进 1000 年，一时代 1 万年，五时代一轮）
+- 轮转与历法 `apps/tasks/EraChangeTask.js`（每次推进 1000 年，一时代 1 万年，五时代一轮；具体频率由运行配置决定）
 - 修正值 `apps/tasks/EraStatusPlugin.js:56-105`
 - 封印 `apps/Occupation/Occupation.js:409-451`（源天师 100 万源石，目标境界不得高出 2 境）
 
@@ -32,10 +32,11 @@ from collections.abc import Mapping
 from typing import Any, Callable
 
 ERA_YEARS = 10_000          # 一个时代 1 万年
-DEFAULT_TICK_HOURS = 2.0    # 原版 cron：每 2 小时
+DEFAULT_TICK_HOURS = 1.0    # 对齐报告中的原版服务运行配置：每小时
 DEFAULT_YEARS_PER_TICK = 1_000
 MAX_CATCHUP_TICKS = 720     # 最多补 60 天
 SCHEDULE_VERSION = 2        # version 2 anchors ticks to Beijing wall-clock slots
+QUIET_CLOCK_VERSION = 1     # active-time accumulator excludes configured quiet windows
 SHANGHAI_OFFSET_SECONDS = 8 * 3600
 SEAL_KEY = "seal"
 DEFAULT_SEAL = {"one": 0.99, "two": 0.5, "three": 0.25}   # 原版 SecretPlace.one/two/three
@@ -83,6 +84,11 @@ def _wall_slot(now: float, span: float) -> int:
 def _slot_timestamp(slot: int, span: float) -> float:
     span_hours = max(1, int(round(float(span) / 3600)))
     return int(slot) * span_hours * 3600 - SHANGHAI_OFFSET_SECONDS
+
+
+def slot_timestamp(slot: int, tick_seconds: float) -> float:
+    """Public schedule-slot timestamp helper for durable notification cleanup."""
+    return _slot_timestamp(int(slot), float(tick_seconds))
 
 
 def default_state(now: float | None = None) -> dict[str, Any]:
@@ -298,6 +304,110 @@ def tick(
     st["years_total"] = int(st["years_total"]) + ticks * step
     st["last_tick_slot"] = stored_slot + ticks
     st["last_tick"] = _slot_timestamp(st["last_tick_slot"], span)
+    after = state_of(st["years_total"])
+    info.update({
+        "ticks": ticks,
+        "years": ticks * step,
+        "old": before,
+        "new": after,
+        "changed": after["index"] != before["index"] or after["epoch"] != before["epoch"],
+    })
+    return st, info
+
+
+def tick_with_quiet(
+    state: Mapping,
+    now: float,
+    tick_seconds: float = DEFAULT_TICK_HOURS * 3600,
+    years_per_tick: int = DEFAULT_YEARS_PER_TICK,
+    *,
+    quiet_enabled: Any = False,
+    quiet_start_hour: Any = 0,
+    quiet_end_hour: Any = 8,
+    quiet_utc_offset: Any = 8,
+    allow_tick: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Advance the world clock using elapsed time outside the quiet window.
+
+    ``clock_cursor_wall`` is only advanced when a world tick is committed. This
+    lets a restart during quiet hours account for the active time before quiet,
+    skip the quiet interval, and resume with only the still-pending active time.
+    ``allow_tick=False`` is used by the scheduler while quiet: migration state may
+    be anchored, while no world-year effects can be produced.
+    """
+    from .night_quiet import quiet_seconds_between
+
+    wall_now = float(now)
+    step = max(1, int(years_per_tick))
+    span = max(1.0, float(tick_seconds))
+    st = ensure(state, wall_now)
+    before = state_of(st["years_total"])
+    info: dict[str, Any] = {
+        "ticks": 0, "years": 0, "old": before, "new": before, "changed": False,
+    }
+
+    try:
+        clock_version = int(st.get("quiet_clock_version", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        clock_version = 0
+    if clock_version < QUIET_CLOCK_VERSION:
+        # Migrate only elapsed time after the old build's last committed tick.
+        # Quiet overlap is removed so old night slots never become morning replay.
+        try:
+            legacy_anchor = float(st.get("last_tick") or wall_now)
+        except (TypeError, ValueError, OverflowError):
+            legacy_anchor = wall_now
+        quiet_elapsed = quiet_seconds_between(
+            legacy_anchor, wall_now, quiet_enabled, quiet_start_hour,
+            quiet_end_hour, quiet_utc_offset)
+        active_elapsed = max(0.0, wall_now - legacy_anchor - quiet_elapsed)
+        st["quiet_clock_version"] = QUIET_CLOCK_VERSION
+        st["clock_cursor_wall"] = wall_now
+        st["clock_remainder"] = active_elapsed
+        st["last_tick_wall"] = legacy_anchor
+        if "last_tick_slot" not in st:
+            st["last_tick_slot"] = _wall_slot(wall_now, span)
+        if allow_tick:
+            ticks = min(int(active_elapsed // span), MAX_CATCHUP_TICKS)
+            if ticks > 0:
+                st["years_total"] = int(st["years_total"]) + ticks * step
+                st["last_tick_slot"] = int(st.get("last_tick_slot", 0) or 0) + ticks
+                st["last_tick"] = wall_now
+                st["last_tick_wall"] = wall_now
+                st["clock_remainder"] = max(0.0, active_elapsed - ticks * span)
+                after = state_of(st["years_total"])
+                info.update({
+                    "ticks": ticks,
+                    "years": ticks * step,
+                    "new": after,
+                    "changed": after["index"] != before["index"]
+                    or after["epoch"] != before["epoch"],
+                })
+        return st, info
+
+    try:
+        cursor = float(st.get("clock_cursor_wall", wall_now) or wall_now)
+        remainder = max(0.0, float(st.get("clock_remainder", 0.0) or 0.0))
+    except (TypeError, ValueError, OverflowError):
+        cursor, remainder = wall_now, 0.0
+    quiet_elapsed = quiet_seconds_between(
+        cursor, wall_now, quiet_enabled, quiet_start_hour,
+        quiet_end_hour, quiet_utc_offset)
+    elapsed = max(0.0, wall_now - cursor - quiet_elapsed)
+    total = remainder + elapsed
+    if not allow_tick:
+        return st, info
+
+    ticks = min(int(total // span), MAX_CATCHUP_TICKS)
+    if ticks <= 0:
+        return st, info
+
+    st["years_total"] = int(st["years_total"]) + ticks * step
+    st["last_tick_slot"] = int(st.get("last_tick_slot", 0) or 0) + ticks
+    st["last_tick"] = wall_now
+    st["last_tick_wall"] = wall_now
+    st["clock_cursor_wall"] = wall_now
+    st["clock_remainder"] = max(0.0, total - ticks * span)
     after = state_of(st["years_total"])
     info.update({
         "ticks": ticks,

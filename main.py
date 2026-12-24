@@ -11,6 +11,7 @@ import copy
 import contextvars
 import functools
 import hashlib
+import inspect
 import json
 import math
 import random
@@ -18,6 +19,7 @@ import re
 import secrets
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from collections.abc import Iterable, Mapping
@@ -33,7 +35,7 @@ from .core import dispatch as dispatch_mod, wallet as wallet_mod
 
 from .core.player import PlayerDoc, create_player, next_realm_entry, realm_entry
 from .core import night_quiet as night_quiet_mod
-from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dungeon, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, gongfa_teaching as gft_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_destruction as pd_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
+from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dimension_guard as dg_mod, dungeon, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, gongfa_teaching as gft_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_destruction as pd_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
 from .core import other_shore_true_world
 from .core import dungeon_location_events, river_team
 
@@ -2255,6 +2257,7 @@ class ZhutianPlugin(Star):
         self._rift_task = asyncio.create_task(self._rift_loop())
         self._era_push_task = asyncio.create_task(self._era_push_loop())
         self._border_guard_task = asyncio.create_task(self._border_guard_loop())
+        self._dimension_guard_task = asyncio.create_task(self._dimension_guard_loop())
         self._xiangu_npc_task = asyncio.create_task(self._xiangu_npc_loop())
         self._xg_auction_task = asyncio.create_task(self._xg_auction_loop())
         self._dark_revolt_schedule_task = asyncio.create_task(self._dark_revolt_schedule_loop())
@@ -2485,6 +2488,13 @@ class ZhutianPlugin(Star):
         task = getattr(self, "_border_guard_task", None)
         if task:
             task.cancel()
+        task = getattr(self, "_dimension_guard_task", None)
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         task = getattr(self, '_xiangu_npc_task', None)
         if task:
             task.cancel()
@@ -3083,7 +3093,7 @@ class ZhutianPlugin(Star):
     async def _era_push_loop(self) -> None:
         """后台唯一推进世界历法并处理 tick 副作用；时代广播失败时保留待发队列。
 
-        原版 EraChangeTask：每 tick（默认 2h/1000 年）发进度播报，跨时代发变迁推送。
+        原版 EraChangeTask：每 tick（服务配置默认 1h/1000 年）发进度播报，跨时代发变迁推送。
         查询和玩法命令只能读取历法，不能先推进并消费本循环的 tick。
         """
         try:
@@ -3095,12 +3105,32 @@ class ZhutianPlugin(Star):
                         quiet = self._night_quiet(now)
                         span, step = self._era_tick_args()
                         raw = await self.db.get_era()
-                        st, info = era_mod.tick(
-                            raw, now, tick_seconds=span, years_per_tick=step)
+                        try:
+                            raw_clock_version = int(
+                                (raw or {}).get("quiet_clock_version", 0) or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            raw_clock_version = 0
+                        quiet_settings = self._night_quiet_settings()
+                        st, info = era_mod.tick_with_quiet(
+                            raw, now, tick_seconds=span, years_per_tick=step,
+                            quiet_enabled=quiet_settings[0],
+                            quiet_start_hour=quiet_settings[1],
+                            quiet_end_hour=quiet_settings[2],
+                            quiet_utc_offset=quiet_settings[3],
+                            allow_tick=not quiet,
+                        )
                         try:
                             raw_version = int((raw or {}).get("schedule_version", 0) or 0)
                         except (TypeError, ValueError, OverflowError):
                             raw_version = 0
+
+                        if quiet:
+                            # The original skips the whole scheduled world tick at
+                            # night. No world-year effects or event outbox entries are
+                            # produced, and the active-time clock resumes in the day.
+                            if raw_clock_version < era_mod.QUIET_CLOCK_VERSION:
+                                await self.db.save_era(st)
+                            continue
 
                         # Stage era notices before dependent side effects. If the
                         # process stops while generating an event or opening
@@ -3129,6 +3159,7 @@ class ZhutianPlugin(Star):
                                     pending.append({"id": notice_id, "kind": "era",
                                                     "key": key,
                                                     "years": int(st.get("years_total", 0) or 0),
+                                                    "created_at": now,
                                                     "text": changed_text})
                             pushed_years = int(push_state.get("pushed_years", 0) or 0)
                             queued_years = max(
@@ -3143,6 +3174,7 @@ class ZhutianPlugin(Star):
                                            for row in pending if isinstance(row, Mapping)):
                                     pending.append({"id": notice_id, "kind": "progress",
                                                     "years": int(st.get("years_total", 0) or 0),
+                                                    "created_at": now,
                                                     "text": era_mod.progress_text(
                                                         info["new"], info["years"])})
                             push_state["pending"] = pending[-48:]
@@ -3159,7 +3191,8 @@ class ZhutianPlugin(Star):
                             # last_tick_year, and realm-event randomness is year-seeded.
                             for tick_index in range(int(info["ticks"])):
                                 tick_year = first_year + (tick_index + 1) * step
-                                await self._era_apply_world_year(tick_year, now)
+                                await self._era_apply_world_year(
+                                    tick_year, now, scheduled=True)
                         elif int(st.get("years_total", 0) or 0) > 0:
                             # Reconcile a world year already advanced by an older
                             # multi-writer build. Subsystems keep their own processed
@@ -3179,19 +3212,22 @@ class ZhutianPlugin(Star):
                                     processed_year = -1
                                 needs_event_reconcile = current_year > processed_year
                             if needs_event_reconcile:
-                                await self._realm_event_era_tick(
-                                    current_year, now, notify=True)
-                            await self._xg_world(world_year=current_year, notify=False)
+                                await self._call_realm_event_era_tick(
+                                    current_year, now, notify=True, scheduled=True)
+                            await self._xg_world(
+                                world_year=current_year, notify=False, scheduled=True)
 
                         if (not raw or info["ticks"]
+                                or raw_clock_version < era_mod.QUIET_CLOCK_VERSION
                                 or raw_version < era_mod.SCHEDULE_VERSION
                                 or (raw or {}).get("last_tick_slot") != st.get("last_tick_slot")):
                             await self.db.save_era(st)
 
-                        # Realm-event broadcasts already queued by a world-year tick
-                        # are independent of the quiet window and can be retried here.
+                        # Drop legacy night-generated notices from older builds before
+                        # retrying daytime delivery. Daytime send failures remain retryable.
+                        await self._drop_night_realm_event_notices(now)
                         await self._flush_pending_realm_event_broadcasts()
-                        await self._bz_tick_and_notify(now)
+                        await self._bz_tick_and_notify(now, scheduled=True)
                         if not quiet:
                             await self._flush_xiangu_lifecycle_notice()
 
@@ -3220,6 +3256,7 @@ class ZhutianPlugin(Star):
                                     pending.append({"id": notice_id, "kind": "era",
                                                     "key": key,
                                                     "years": int(st.get("years_total", 0) or 0),
+                                                    "created_at": now,
                                                     "text": changed_text})
                             pushed_years = int(push_state.get("pushed_years", 0) or 0)
                             queued_years = max(
@@ -3234,10 +3271,14 @@ class ZhutianPlugin(Star):
                                            for row in pending if isinstance(row, Mapping)):
                                     pending.append({"id": notice_id, "kind": "progress",
                                                     "years": int(st.get("years_total", 0) or 0),
+                                                    "created_at": now,
                                                     "text": era_mod.progress_text(
                                                         info["new"], info["years"])})
                         # Bound recovery after a long offline period; the newest
-                        # progress/change notices remain available for delivery.
+                        # daytime progress/change notices remain available for delivery.
+                        pending = [row for row in pending if not (
+                            isinstance(row, Mapping)
+                            and self._era_notice_was_created_in_quiet(row, span))]
                         push_state["pending"] = pending[-48:]
                         if push_state["pending"]:
                             await self.db.save_era(st)
@@ -3262,20 +3303,89 @@ class ZhutianPlugin(Star):
                                         int(latest_push.get("pushed_years", 0) or 0),
                                         int(notice.get("years", 0) or 0))
                                 await self.db.save_era(latest)
-                        dark_notes = await self._dark_world_tick()
+                        dark_notes = await self._dark_world_tick(scheduled=True)
                         if dark_notes:
                             await self._push_to_subscribers("game", "\n".join(dark_notes))
-                        await self._forbidden_event_tick(rev_mod.world_year_of(st))
+                        await self._forbidden_event_tick(
+                            rev_mod.world_year_of(st), scheduled=True)
                         if getattr(self, "_tianjiao_battle_lock", None) is not None:
-                            await self._tianjiao_reincarnation_tick(now)
-                            await self._flush_pending_tianjiao_notices()
+                            await self._tianjiao_reincarnation_tick(now, scheduled=True)
+                            if not quiet:
+                                await self._flush_pending_tianjiao_notices()
                 except Exception as exc:
                     logger.warning(f"[zhutian] 时代推送轮询异常：{exc}")
         except asyncio.CancelledError:
             pass
 
+    def _era_notice_was_created_in_quiet(self, notice: Mapping,
+                                         span: float) -> bool:
+        """Recognize durable notices produced by older builds during quiet hours."""
+        try:
+            created_at = float(notice.get("created_at", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            created_at = 0.0
+        if created_at > 0:
+            return self._night_quiet(created_at)
+        notice_id = str(notice.get("id") or "")
+        parts = notice_id.split(":")
+        if len(parts) < 2 or parts[0] not in {"era", "progress"}:
+            return False
+        try:
+            slot = int(parts[1])
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return self._night_quiet(era_mod.slot_timestamp(slot, span))
+
+    async def _drop_night_realm_event_notices(self, now: float) -> None:
+        """Discard legacy scheduled event announcements created in quiet hours."""
+        if self._night_quiet(now):
+            return
+        lock = getattr(self.db, "calamity_lock", None)
+        if lock is None:
+            return
+        world_year = rev_mod.world_year_of(await self.db.get_era())
+        async with lock:
+            cal = await self.db.get_calamity()
+            events, fresh = rev_mod.event_state(cal, world_year)
+            pending = list(events.get("pending_broadcasts") or [])
+            retained = []
+            for row in pending:
+                if not isinstance(row, Mapping):
+                    continue
+                try:
+                    created_at = float(row.get("created_at", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    created_at = 0.0
+                policy = str(row.get("quiet_policy") or "scheduled")
+                if policy == "scheduled" and created_at > 0 and self._night_quiet(created_at):
+                    continue
+                retained.append(dict(row))
+            if fresh or len(retained) != len(pending):
+                events["pending_broadcasts"] = retained
+                cal[rev_mod.EVENT_KEY] = events
+                async with self.db.transaction():
+                    await self.db.save_calamity(cal)
+
+    async def _call_realm_event_era_tick(self, world_year: int, now: float,
+                                         *, notify: bool,
+                                         scheduled: bool) -> str:
+        """Keep old test/extension callables without a scheduled kwarg compatible."""
+        callback = self._realm_event_era_tick
+        try:
+            parameters = inspect.signature(callback).parameters.values()
+            supports_scheduled = any(
+                item.name == "scheduled" or item.kind == inspect.Parameter.VAR_KEYWORD
+                for item in parameters)
+        except (TypeError, ValueError):
+            supports_scheduled = True
+        if supports_scheduled:
+            return await self._realm_event_era_tick(
+                world_year, now, notify=notify, scheduled=scheduled)
+        return await self._realm_event_era_tick(world_year, now, notify=notify)
+
     async def _realm_event_era_tick(self, world_year: int, now: float,
-                                    *, notify: bool = True) -> str:
+                                    *, notify: bool = True,
+                                    scheduled: bool = False) -> str:
         """原版每次推进一千年时尝试生成位面事件，并向订阅群播报。"""
         text = ""
         changed = False
@@ -3309,6 +3419,7 @@ class ZhutianPlugin(Star):
                     "id": str(active_event.get("id") or ""),
                     "text": text,
                     "created_at": float(now),
+                    "quiet_policy": "scheduled" if scheduled else "manual",
                     "expires_at": float(active_event.get("expires_at") or now),
                     "attempts": 0,
                     "next_attempt_at": float(now),
@@ -3322,21 +3433,27 @@ class ZhutianPlugin(Star):
             await self._flush_pending_realm_event_broadcasts()
         return text if changed else ""
 
-    async def _era_apply_world_year(self, world_year: int, now: float) -> str:
+    async def _era_apply_world_year(self, world_year: int, now: float,
+                                    *, scheduled: bool = False) -> str:
         """Apply the world-year-driven event and Xiangu transitions once.
 
         Caller must hold ``_era_tick_lock``. Each subsystem persists its own
         processed-year watermark, making retries after an era save safe.
         """
-        event_text = await self._realm_event_era_tick(
-            int(world_year), float(now), notify=True)
+        event_text = await self._call_realm_event_era_tick(
+            int(world_year), float(now), notify=True, scheduled=scheduled)
         tianjiao_text = ""
         if getattr(self, "_tianjiao_battle_lock", None) is not None:
-            tianjiao_text = await self._tianjiao_growth_tick(int(world_year), float(now))
-        await self._xg_world(world_year=int(world_year), notify=False)
+                tianjiao_text = await self._tianjiao_growth_tick(
+                    int(world_year), float(now), scheduled=scheduled)
+        await self._xg_world(
+            world_year=int(world_year), notify=False, scheduled=scheduled)
+        if not scheduled:
+            await self._flush_xiangu_lifecycle_notice()
         return "\n\n".join(text for text in (event_text, tianjiao_text) if text)
 
-    async def _tianjiao_growth_tick(self, world_year: int, now: float) -> str:
+    async def _tianjiao_growth_tick(self, world_year: int, now: float,
+                                    *, scheduled: bool = False) -> str:
         """Apply source Tianjiao growth once for a world-year tick.
 
         The JS task runs every era tick: recovery and Huayunfei/Overlord
@@ -3452,7 +3569,9 @@ class ZhutianPlugin(Star):
                 blocks.append("\n".join(["【天骄血脉·本源蜕变】", *bloodline_notices]))
             message = "\n\n".join(blocks)
             if message:
-                self._tj_queue_notice(world, f"growth:{year}", message)
+                self._tj_queue_notice(
+                    world, f"growth:{year}", message,
+                    created_at=now, quiet_policy="scheduled" if scheduled else "manual")
             if changed:
                 async with self.db.transaction():
                     await self.db.save_tianjiao(world)
@@ -3536,6 +3655,14 @@ class ZhutianPlugin(Star):
             retained = []
             changed = fresh
             for row in pending_rows:
+                try:
+                    created_at = float(row.get("created_at", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    created_at = 0.0
+                if (str(row.get("quiet_policy") or "scheduled") == "scheduled"
+                        and created_at > 0 and self._night_quiet(created_at)):
+                    changed = True
+                    continue
                 event_row = active.get(str(row.get("id") or ""))
                 if (not event_row or float(row.get("expires_at") or 0) <= now
                         or float(event_row.get("expires_at") or 0) <= now):
@@ -4187,13 +4314,13 @@ class ZhutianPlugin(Star):
             pass
 
     async def _daily_reminder_loop(self) -> None:
-        """每日 00:05（上海时区）向订阅群推送日常刷新提醒。"""
+        """夜间静默结束后 08:05（上海时区）向订阅群提醒日常刷新。"""
         try:
             while True:
                 now = time.time()
                 hm = time.strftime("%H:%M", time.gmtime(now + 8 * 3600))
                 dkey = time.strftime("%Y-%m-%d", time.gmtime(now + 8 * 3600))
-                if hm == "00:05" and getattr(self, "_last_reminder_date", "") != dkey:
+                if hm == "08:05" and getattr(self, "_last_reminder_date", "") != dkey:
                     self._last_reminder_date = dkey
                     text = (
                         "【诸天修仙 · 每日刷新】\n"
@@ -4480,7 +4607,7 @@ class ZhutianPlugin(Star):
             "无法查询本群主动消息开关（可能是 QQ 接口权限或适配器版本限制），将按实际发送结果处理。"
         )
         yield event.plain_result(
-            "本群已订阅时代、每日、拍卖、活动推送。频次：时代进度默认每 2 小时一次、跨时代时推送，每日 00:05，"
+            "本群已订阅时代、每日、拍卖、活动推送。频次：时代进度默认每小时一次、跨时代时推送，每日 08:05，"
             f"拍卖结算或开拍时，活动在裂缝开启/探索归来时。{permission_note}"
             "如需调整请用「#群推送分类 时代 每日 拍卖 活动」；可随时「#退出群推送」。"
         )
@@ -4531,7 +4658,7 @@ class ZhutianPlugin(Star):
             "本群未开放主动消息，推送会暂停。" if can_push is False else
             "无法读取本群主动消息状态，实际发送时再确认。"
         )
-        yield event.plain_result(f"本群推送类别已设置为：{selected}。{status}频次：时代进度默认每 2 小时、跨时代时推送；每日 00:05；拍卖按结算或开拍；活动按玩法事件触发。")
+        yield event.plain_result(f"本群推送类别已设置为：{selected}。{status}频次：时代进度默认每小时、跨时代时推送；每日 08:05；拍卖按结算或开拍；活动按玩法事件触发。")
 
     @filter.command(CMD_GROUP_GRANT, "群主创建玩家私聊领取的发放单")
     async def handle_group_grant(self, event: AstrMessageEvent):
@@ -11989,9 +12116,11 @@ class ZhutianPlugin(Star):
         rows[plane_name]["permanent"] = False
         state.setdefault("destroyed_planes", {})[plane_name] = float(now)
 
-    async def _dark_world_tick(self) -> list[str]:
+    async def _dark_world_tick(self, *, scheduled: bool = False) -> list[str]:
         """Advance the dark event's 5,000-year idle destruction and 2,000-year repair clocks."""
         now = time.time()
+        if scheduled and self._night_quiet(now):
+            return []
         world_year = int((await self._era_state()).get("years_total", 0) or 0)
         notes: list[str] = []
         changed_players: list[PlayerDoc] = []
@@ -12217,9 +12346,12 @@ class ZhutianPlugin(Star):
     def _forbidden_location_view(location: Mapping) -> dict:
         return {**dict(location), "location": str(location.get("name") or "")}
 
-    async def _forbidden_event_tick(self, world_year: int) -> bool:
-        """原版 10 分钟 cron：自动清算 + 自动大道惊鸿（夜静时不调用）。"""
+    async def _forbidden_event_tick(self, world_year: int,
+                                    *, scheduled: bool = False) -> bool:
+        """原版 10 分钟 cron：自动清算 + 自动大道惊鸿。"""
         now = time.time()
+        if scheduled and self._night_quiet(now):
+            return False
         async with self.db.calamity_lock:
             cal = await self.db.get_calamity()
             state = fe_mod.state_of(cal)
@@ -23953,14 +24085,65 @@ class ZhutianPlugin(Star):
             "失败时仅保留一半战利品。可先用 #巡界签到 领取玉符。"
         )
 
+    def _rift_extend_for_quiet(self, state: dict, now: float) -> bool:
+        """Project each rift deadline on the clock that stops during quiet hours."""
+        enabled, start_hour, end_hour, offset = self._night_quiet_settings()
+        quiet_window = night_quiet_mod.quiet_window_at(
+            now, enabled, start_hour, end_hour, offset)
+        if quiet_window is None:
+            quiet_window = night_quiet_mod.last_completed_window(
+                now, enabled, start_hour, end_hour, offset)
+        changed = False
+        rows = state.get("rifts")
+        if not isinstance(rows, list):
+            legacy = state.get("rift")
+            rows = [dict(legacy)] if isinstance(legacy, Mapping) else []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                opened_at = float(row.get("opened_at", row.get("created_at", 0)) or 0)
+                expires_at = float(row.get("expires_at", 0) or 0)
+                stored_duration = row.get("quiet_base_duration")
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if stored_duration is None:
+                # Migrate an old absolute deadline only while the rift is still
+                # active at quiet-window start. A deadline that elapsed during
+                # quiet is extended; one that elapsed before quiet is not revived.
+                if (opened_at <= 0 or quiet_window is None
+                        or expires_at <= quiet_window[0]
+                        or opened_at >= quiet_window[1]):
+                    continue
+                base_duration = max(0.0, expires_at - opened_at)
+                row["quiet_base_duration"] = base_duration
+                changed = True
+            else:
+                try:
+                    base_duration = max(0.0, float(stored_duration))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            paused_deadline = night_quiet_mod.deadline_after_quiet_pause(
+                opened_at, base_duration, enabled, start_hour, end_hour, offset)
+            if abs(expires_at - paused_deadline) > 0.001:
+                row["expires_at"] = paused_deadline
+                changed = True
+        return changed
+
     async def _rift_ensure_locked(self, now: float) -> tuple[dict, str | None]:
         """在持有裂界锁时按世界年刷新裂界，暂存待发送的开界公告。"""
         import random as _random
         g = await self.db.get_rift()
         before = json.dumps(g, ensure_ascii=False, sort_keys=True)
+        self._rift_extend_for_quiet(g, now)
         era_state = await self._era_state()
         world_year = rev_mod.world_year_of(era_state)
-        boundary = world_year // rift.RIFT_REFRESH_YEARS * rift.RIFT_REFRESH_YEARS
+        if self._night_quiet(now):
+            # Queries may read active rifts during quiet, but a periodic
+            # world-year refresh is never allowed to open one at night.
+            world_year = None
+        boundary = (world_year // rift.RIFT_REFRESH_YEARS * rift.RIFT_REFRESH_YEARS
+                    if world_year is not None else 0)
         last_checked = max(0, int(g.get("last_check_world_year", 0) or 0))
         # 时代在北京时间偶数整点推进；裂界刷新延后 5 分钟，避免抢同一时刻。
         if boundary > last_checked and boundary > 0 \
@@ -23971,7 +24154,7 @@ class ZhutianPlugin(Star):
             g, now, _random.Random(f"rift:{world_year}:{int(now // 60)}"),
             world_year=world_year)
         notices = []
-        if created:
+        if created and not self._night_quiet(now):
             new_rifts = [item for item in rift.active_rifts(g, now)
                          if str(item.get("id") or "") not in known_ids]
             if not new_rifts and opened_rift:
@@ -24010,8 +24193,15 @@ class ZhutianPlugin(Star):
                 return
             active_ids = {str(item.get("id") or "")
                           for item in rift.active_rifts(g, now)}
+            opened_at_by_id = {
+                str(item.get("id") or ""): float(item.get("opened_at", 0) or 0)
+                for item in rift._rift_rows(dict(g))
+                if isinstance(item, Mapping)
+            }
             pending = [item for item in queued if isinstance(item, Mapping)
-                       and item.get("message") and str(item.get("id") or "") in active_ids]
+                       and item.get("message") and str(item.get("id") or "") in active_ids
+                       and not self._night_quiet(
+                           opened_at_by_id.get(str(item.get("id") or ""), 0.0))]
             g["pending_open_notices"] = []
             await self.db.save_rift(g)
         if not pending:
@@ -24032,13 +24222,14 @@ class ZhutianPlugin(Star):
             raise
 
     async def _rift_loop(self) -> None:
-        """后台刷新裂界、结算已闭合远征，并补发开启播报。"""
+        """后台刷新裂界；夜间跳过刷新与结算，不排队夜间开启播报。"""
         try:
             while True:
                 try:
                     now = time.time()
-                    await self._rift_ensure(now)
-                    await self._rift_settle_expired_players(now)
+                    if not self._night_quiet(now):
+                        await self._rift_ensure(now)
+                        await self._rift_settle_expired_players(now)
                 except Exception as exc:
                     logger.warning(f"[zhutian] 裂界轮询或闭合结算异常：{exc}")
                 await asyncio.sleep(60)
@@ -24063,7 +24254,7 @@ class ZhutianPlugin(Star):
 
     @staticmethod
     def _queue_border_notice(pass_state: dict, world_year: int, text: str,
-                             now: float) -> None:
+                             now: float, *, quiet_policy: str = "manual") -> None:
         if not text:
             return
         rows = pass_state.setdefault("pending_broadcasts", [])
@@ -24074,6 +24265,7 @@ class ZhutianPlugin(Star):
                for row in rows):
             return
         rows.append({"id": notice_id, "text": str(text), "created_at": float(now),
+                     "quiet_policy": str(quiet_policy or "manual"),
                      "expires_at": float(now) + 24 * 60 * 60,
                      "attempts": 0, "next_attempt_at": float(now),
                      "targets": [], "delivered_targets": []})
@@ -24099,6 +24291,11 @@ class ZhutianPlugin(Star):
                     continue
                 row = dict(original)
                 created_at = float(row.get("created_at", now) or now)
+                legacy_scheduled = "quiet_policy" not in row
+                if ((legacy_scheduled or str(row.get("quiet_policy") or "manual") == "scheduled")
+                        and self._night_quiet(created_at)):
+                    changed = True
+                    continue
                 expires_at = float(row.get("expires_at", created_at + 24 * 60 * 60) or 0)
                 if expires_at <= now:
                     changed = True
@@ -24208,7 +24405,8 @@ class ZhutianPlugin(Star):
             message, ops, changed = rev_mod.maybe_tick(
                 ps, world_year, now, rng, eligible, threshold)
             if changed:
-                self._queue_border_notice(ps, world_year, message, now)
+                self._queue_border_notice(
+                    ps, world_year, message, now, quiet_policy="scheduled")
                 rev_mod.commit(cal, rev_mod.event_state(cal, world_year)[0], ps)
                 async with self.db.transaction():
                     await self.db.save_calamity(cal)
@@ -24220,12 +24418,201 @@ class ZhutianPlugin(Star):
             await self._rev_flush(cal, ev, ps)
         await self._flush_border_notices(now)
 
+    async def _dimension_guard_players(
+            self, now: float) -> tuple[list[dict[str, str]], bool]:
+        guardians: list[dict[str, str]] = []
+        emperor_appeared = False
+        for uid in await self.db.all_player_uids():
+            uid = str(uid or "")
+            if not uid:
+                continue
+            async with self._pl_lock(uid):
+                raw = await self.db.get_player(uid)
+                if not raw:
+                    continue
+                try:
+                    doc = PlayerDoc(**raw)
+                    if authority_mod.authority_21(doc) < 21:
+                        continue
+                    emperor_appeared = True
+                    guard = doc.ext.get("guard") if isinstance(doc.ext, Mapping) else None
+                    if not isinstance(guard, Mapping) or guard.get("ended"):
+                        continue
+                    actor = str(guard.get("actor") or "self")
+                    if actor == "fashan":
+                        fs = fashan.state_of(doc)
+                        guarding = bool(fs.get("owned")) and str(
+                            fs.get("plane") or "") == "永恒未知之地"
+                    else:
+                        guarding = plane.current(plane.state_of(doc)) == "永恒未知之地"
+                    if not guarding:
+                        continue
+                    label = "法身" if actor == "fashan" else "真身"
+                    guardians.append({
+                        "id": uid,
+                        "name": f"{doc.name or uid}（{label}）",
+                    })
+                except Exception as exc:
+                    logger.debug(f"[zhutian] 跳过永恒镇守者 {uid}: {exc}")
+        return guardians, emperor_appeared
+
+    async def _settle_dimension_guard_reward(self) -> list[str]:
+        """Idempotently grant the queued reward from a defended dimension assault."""
+        cal = await self.db.get_calamity()
+        state = dg_mod.ensure_state(
+            cal.get("dimension_guard") if isinstance(cal, Mapping) else None)
+        pending_rows = list(state.get("pending_guard_rewards") or [])
+        if not pending_rows:
+            return []
+        rows = []
+        settled_due: set[float] = set()
+        for pending in pending_rows:
+            try:
+                due_at = float(pending.get("due_at", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                due_at = 0.0
+            if due_at <= 0:
+                continue
+            for uid in (pending.get("player_ids") or ()):
+                uid = str(uid or "")
+                if not uid:
+                    continue
+                async with self._pl_lock(uid):
+                    raw = await self.db.get_player(uid)
+                    if not raw:
+                        continue
+                    doc = PlayerDoc(**raw)
+                    ext = doc.ext if isinstance(doc.ext, dict) else {}
+                    try:
+                        last_reward = float(ext.get("dimension_guard_reward_at", 0) or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        last_reward = 0.0
+                    if last_reward >= due_at:
+                        continue
+                    reward = fashan.add_era(doc, dg_mod.ETERNAL_GUARD_ERA_REWARD)
+                    doc.ext["dimension_guard_reward_at"] = due_at
+                    async with self.db.transaction(immediate=True):
+                        await self.db.save_player(doc.model_dump())
+                    rows.append(
+                        f"{doc.name or uid}：纪元积累 +{reward}（受当前上限约束）")
+            settled_due.add(due_at)
+        if settled_due:
+            async with self.db.calamity_lock:
+                latest = calamity.ensure(await self.db.get_calamity())
+                latest_state = dg_mod.ensure_state(latest.get("dimension_guard"))
+                latest_state["pending_guard_rewards"] = [
+                    row for row in latest_state.get("pending_guard_rewards", [])
+                    if float(row.get("due_at", 0) or 0) not in settled_due
+                ]
+                latest_state["pending_guard_reward"] = (
+                    latest_state["pending_guard_rewards"][0]
+                    if latest_state["pending_guard_rewards"] else None)
+                latest["dimension_guard"] = latest_state
+                async with self.db.transaction():
+                    await self.db.save_calamity(latest)
+        return rows
+
+    async def _dimension_guard_tick(self, now: float | None = None) -> bool:
+        now = time.time() if now is None else float(now)
+        if self._night_quiet(now):
+            return False
+        rewards = await self._settle_dimension_guard_reward()
+        guardians, emperor_appeared = await self._dimension_guard_players(now)
+        async with self.db.calamity_lock:
+            cal = calamity.ensure(await self.db.get_calamity())
+            destroyed = cal.get("destroyed_planes")
+            highland_destroyed = bool(
+                isinstance(destroyed, Mapping) and destroyed.get("厄土高原"))
+            state = dg_mod.ensure_state(cal.get("dimension_guard"))
+            quiet_settings = self._night_quiet_settings()
+            quiet_window = night_quiet_mod.last_completed_window(now, *quiet_settings)
+            if quiet_window:
+                dg_mod.defer_assault_after_quiet(
+                    state, now, quiet_window[1], grace_seconds=10 * 60)
+            state, event = dg_mod.advance_state(
+                state, now=now, emperor_appeared=emperor_appeared,
+                guarded=bool(guardians), highland_destroyed=highland_destroyed)
+            if event and event.get("type") == "guard-defense" \
+                    and event.get("threat_type") == dg_mod.THREAT_DIMENSION_CALAMITY:
+                due_at = float(event.get("due_at") or now)
+                pending_rows = list(state.get("pending_guard_rewards") or [])
+                reward_row = next((row for row in pending_rows
+                                   if float(row.get("due_at", 0) or 0) == due_at), None)
+                if reward_row is None:
+                    reward_row = {"due_at": due_at, "player_ids": []}
+                    pending_rows.append(reward_row)
+                reward_row["player_ids"] = [str(row["id"]) for row in guardians]
+                state["pending_guard_rewards"] = pending_rows
+                state["pending_guard_reward"] = pending_rows[0] if pending_rows else None
+            if event and event.get("type") in {
+                    dg_mod.THREAT_HIGHLAND_TERROR, dg_mod.THREAT_DIMENSION_CALAMITY}:
+                rows = cal.setdefault("destroyed_planes", {})
+                world_year = int((await self._era_state()).get("years_total", 0) or 0)
+                for target in event.get("targets") or ():
+                    rows[str(target)] = {
+                        "source": "dimension_guard",
+                        "at": now,
+                        "world_year": world_year,
+                        "permanent": False,
+                    }
+            cal["dimension_guard"] = state
+            async with self.db.transaction():
+                await self.db.save_calamity(cal)
+
+        rewards.extend(await self._settle_dimension_guard_reward())
+        if not event:
+            return False
+        guardians_text = "、".join(row["name"] for row in guardians) or "无"
+        next_at = float(state.get("next_assault_at", 0) or 0)
+        next_text = (datetime.fromtimestamp(next_at, timezone(timedelta(hours=8)))
+                     .strftime("%Y-%m-%d %H:%M") if next_at else "尚未排定")
+        if event.get("type") == "emperor-era-started":
+            text = "\n".join((
+                "【仙帝纪元·高维灾厄苏醒】",
+                "世间第一缕路尽级帝光照破古史，沉寂于维度之外的存在同时睁开了眼。",
+                "从此，厄土大恐怖与维度灾厄每小时进入一次来袭判定。",
+                f"当前镇守仙帝：{guardians_text}",
+            ))
+        elif event.get("type") == "guard-defense":
+            text = "\n".join((
+                f"【永恒大战·{('厄土大恐怖' if event.get('threat_type') == dg_mod.THREAT_HIGHLAND_TERROR else '维度灾厄')}来袭】",
+                f"{guardians_text}镇守永恒未知之地，与高维来敌征战。",
+                "帝光横断万古，本轮来袭已被挡在上苍之外，诸天万界得以延续。",
+                *rewards,
+                f"累计击退：{int(state.get('defense_count', 0) or 0)}次｜下轮来袭：{next_text}",
+            ))
+        else:
+            threat = ("厄土大恐怖" if event.get("threat_type") == dg_mod.THREAT_HIGHLAND_TERROR
+                      else "维度灾厄")
+            targets = "、".join(str(item) for item in (event.get("targets") or ()))
+            text = "\n".join((
+                "【维度灾厄·永恒失守】",
+                f"仙帝纪元已经开启，永恒未知之地却无人镇守，{threat}越过了最后防线。",
+                "大恐怖席卷而下，上苍之上与诸天万界的现世锚点被逐一打灭。",
+                f"本次覆灭位面：{targets or '暂无可写入位面'}",
+                "仙帝真身或法身开始镇守后，可阻止下一轮灾厄；已毁位面需以映照权能重塑。",
+            ))
+        return await self._push_to_subscribers("game", text)
+
+    async def _dimension_guard_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    if not self._night_quiet(time.time()):
+                        await self._dimension_guard_tick()
+                except Exception as exc:
+                    logger.warning(f"[zhutian] 永恒镇守与维度灾厄巡查失败：{exc}")
+        except asyncio.CancelledError:
+            pass
+
     async def _border_guard_loop(self) -> None:
         """Check 帝关 every five minutes, matching the original cron task."""
         try:
             while True:
                 try:
-                    await self._border_guard_tick()
+                    if not self._night_quiet(time.time()):
+                        await self._border_guard_tick()
                 except Exception as exc:
                     logger.warning(f"[zhutian] 帝关轮询或公告发送异常: {exc}")
                 await asyncio.sleep(300)
@@ -25392,13 +25779,24 @@ class ZhutianPlugin(Star):
         raw = await self.db.get_era()
         return era_mod.ensure(raw, time.time())
 
+    def _night_quiet_settings(self) -> tuple[bool, int, int, int]:
+        def value(key: str, default):
+            try:
+                return self._val(key, default)
+            except (AttributeError, KeyError, TypeError):
+                return default
+
+        return (
+            bool(value("NIGHT_QUIET_ENABLED", False)),
+            value("NIGHT_QUIET_START_HOUR", 0),
+            value("NIGHT_QUIET_END_HOUR", 8),
+            value("NIGHT_QUIET_UTC_OFFSET", 8),
+        )
+
     def _night_quiet(self, now: float) -> bool:
+        enabled, start_hour, end_hour, offset = self._night_quiet_settings()
         return night_quiet_mod.is_quiet(
-            now,
-            self._val("NIGHT_QUIET_ENABLED", False),
-            self._val("NIGHT_QUIET_START_HOUR", 0),
-            self._val("NIGHT_QUIET_END_HOUR", 8),
-            self._val("NIGHT_QUIET_UTC_OFFSET", 8),
+            now, enabled, start_hour, end_hour, offset,
         )
 
     async def _era_sealed_count(self, st: dict) -> int:
@@ -25672,7 +26070,9 @@ class ZhutianPlugin(Star):
         return tj_mod.world_ensure(await self.db.get_tianjiao())
 
     @staticmethod
-    def _tj_queue_notice(world: dict, notice_id: str, text: str) -> None:
+    def _tj_queue_notice(world: dict, notice_id: str, text: str, *,
+                         created_at: float | None = None,
+                         quiet_policy: str = "manual") -> None:
         if not str(notice_id or "").strip() or not str(text or "").strip():
             return
         pending = world.get("pending_notices")
@@ -25680,7 +26080,11 @@ class ZhutianPlugin(Star):
         if any(isinstance(item, Mapping) and str(item.get("id") or "") == notice_id
                for item in pending):
             return
-        pending.append({"id": str(notice_id), "text": str(text)})
+        pending.append({
+            "id": str(notice_id), "text": str(text),
+            "created_at": float(created_at if created_at is not None else time.time()),
+            "quiet_policy": str(quiet_policy or "manual"),
+        })
         world["pending_notices"] = pending[-48:]
 
     @staticmethod
@@ -25699,6 +26103,31 @@ class ZhutianPlugin(Star):
         """Deliver durable Tianjiao announcements and keep failed routes queued."""
         world = await self._tj_world()
         pending = list(world.get("pending_notices") or [])
+        retained = []
+        for item in pending:
+            if not isinstance(item, Mapping):
+                retained.append(item)
+                continue
+            notice_id = str(item.get("id") or "")
+            policy = str(item.get("quiet_policy") or (
+                "scheduled" if notice_id.startswith(("growth:", "reincarnation:"))
+                else "manual"))
+            try:
+                created_at = float(item.get("created_at", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                created_at = 0.0
+            if policy == "scheduled" and (
+                    (created_at > 0 and self._night_quiet(created_at))
+                    or created_at <= 0):
+                continue
+            retained.append(item)
+        if len(retained) != len(pending):
+            async with self._tianjiao_battle_lock:
+                latest = await self._tj_world()
+                latest["pending_notices"] = retained
+                async with self.db.transaction():
+                    await self.db.save_tianjiao(latest)
+            pending = retained
         for notice in pending:
             if not isinstance(notice, Mapping):
                 continue
@@ -25717,8 +26146,11 @@ class ZhutianPlugin(Star):
                 async with self.db.transaction():
                     await self.db.save_tianjiao(latest)
 
-    async def _tianjiao_reincarnation_tick(self, now: float) -> None:
+    async def _tianjiao_reincarnation_tick(self, now: float,
+                                           *, scheduled: bool = False) -> None:
         """Restore due Tianjiao lives and queue the source-style return notice."""
+        if scheduled and self._night_quiet(now):
+            return
         changed = False
         async with self._tianjiao_battle_lock:
             world = await self._tj_world()
@@ -25753,7 +26185,9 @@ class ZhutianPlugin(Star):
                     "「纵死一次，大道不灭」",
                 ))
                 self._tj_queue_notice(
-                    world, f"reincarnation:{name}:{int(revive_at)}", notice)
+                    world, f"reincarnation:{name}:{int(revive_at)}", notice,
+                    created_at=now,
+                    quiet_policy="scheduled" if scheduled else "manual")
                 changed = True
             if changed:
                 async with self.db.transaction():
@@ -31298,9 +31732,12 @@ class ZhutianPlugin(Star):
                 eligible.add(player_uid)
         return bz_mod.maybe_tick(world, now, eligible)
 
-    async def _bz_tick_and_notify(self, now: float):
+    async def _bz_tick_and_notify(self, now: float, *, scheduled: bool = False):
         """按分钟推进秦门兵图，并把新开启的一届通知到活动订阅群。"""
         from .core import calamity as cal_mod, bingzi_legacy as bz_mod
+
+        if scheduled and self._night_quiet(now):
+            return await self.db.get_calamity(), False, ""
 
         notice = ""
         event_id = ""
@@ -32686,28 +33123,51 @@ class ZhutianPlugin(Star):
     async def _lingjie_tick(self) -> None:
         now = time.time()
         state = lingjie.ensure(await self.db.get_lingjie())
-        if self._night_quiet(now):
-            if not state.get("_quiet_since"):
-                state["_quiet_since"] = night_quiet_mod.window_start(
-                    now,
-                    int(self._val("NIGHT_QUIET_START_HOUR", 0)),
-                    int(self._val("NIGHT_QUIET_END_HOUR", 8)),
-                    int(self._val("NIGHT_QUIET_UTC_OFFSET", 8)),
-                )
-                await self.db.save_lingjie(state)
-            return
-        quiet_since = float(state.pop("_quiet_since", 0) or 0)
-        if quiet_since:
-            if state.get("rift"):
-                rift = state["rift"]
-                start = max(quiet_since, float(rift.get("created_at", quiet_since)))
-                end = float(rift.get("expires_at", now))
-                rift["expires_at"] = end + max(0.0, min(now, end) - start)
-            for task in (state.get("tasks") or {}).values():
-                start = max(quiet_since, float(task.get("start", quiet_since)))
-                end = float(task.get("end", now))
-                task["end"] = end + max(0.0, min(now, end) - start)
+        enabled, start_hour, end_hour, offset = self._night_quiet_settings()
+        changed = False
+        rift_state = state.get("rift")
+        if isinstance(rift_state, dict):
+            try:
+                started_at = float(rift_state.get("created_at", 0) or 0)
+                deadline = float(rift_state.get("expires_at", 0) or 0)
+                duration = float(rift_state.get("quiet_base_duration")
+                                 if rift_state.get("quiet_base_duration") is not None
+                                 else deadline - started_at)
+            except (TypeError, ValueError, OverflowError):
+                started_at, deadline, duration = 0.0, 0.0, 0.0
+            paused_deadline = night_quiet_mod.deadline_after_quiet_pause(
+                started_at, duration, enabled, start_hour, end_hour, offset)
+            if rift_state.get("quiet_base_duration") is None:
+                rift_state["quiet_base_duration"] = max(0.0, duration)
+                changed = True
+            if abs(deadline - paused_deadline) > 0.001:
+                rift_state["expires_at"] = paused_deadline
+                changed = True
+        for task in (state.get("tasks") or {}).values():
+            if not isinstance(task, dict):
+                continue
+            try:
+                started_at = float(task.get("start", 0) or 0)
+                deadline = float(task.get("end", 0) or 0)
+                duration = float(task.get("quiet_base_duration")
+                                 if task.get("quiet_base_duration") is not None
+                                 else deadline - started_at)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            paused_deadline = night_quiet_mod.deadline_after_quiet_pause(
+                started_at, duration, enabled, start_hour, end_hour, offset)
+            if task.get("quiet_base_duration") is None:
+                task["quiet_base_duration"] = max(0.0, duration)
+                changed = True
+            if abs(deadline - paused_deadline) > 0.001:
+                task["end"] = paused_deadline
+                changed = True
+        if state.pop("_quiet_since", None) is not None:
+            changed = True
+        if changed:
             await self.db.save_lingjie(state)
+        if self._night_quiet(now):
+            return
         rift = state.get("rift")
         changed = False
         for uid, task in list((state.get("tasks") or {}).items()):
@@ -47165,6 +47625,25 @@ class ZhutianPlugin(Star):
                 notice = world.get("lifecycle_notice")
                 if not isinstance(notice, Mapping):
                     return
+                try:
+                    created_at = float(notice.get("created_at", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    created_at = 0.0
+                if created_at <= 0:
+                    # Legacy notices have no creation timestamp, so they cannot be
+                    # distinguished from the old build's queued night transitions.
+                    world.pop("lifecycle_notice", None)
+                    cal["xiangu"] = world
+                    async with self.db.transaction():
+                        await self.db.save_calamity(cal)
+                    return
+                if (str(notice.get("quiet_policy") or "scheduled") == "scheduled"
+                        and created_at > 0 and self._night_quiet(created_at)):
+                    world.pop("lifecycle_notice", None)
+                    cal["xiangu"] = world
+                    async with self.db.transaction():
+                        await self.db.save_calamity(cal)
+                    return
                 if not self._xiangu_lifecycle_notice_is_current(world, notice):
                     world.pop("lifecycle_notice", None)
                     cal["xiangu"] = world
@@ -47196,7 +47675,7 @@ class ZhutianPlugin(Star):
             )
 
     async def _xg_world(self, advance: bool = True, *, world_year: int | None = None,
-                        notify: bool = True):
+                        notify: bool = True, scheduled: bool = False):
         """读全服仙古世界态（calamity_state["xiangu"]）并懒推进生命周期。
 
         返回 (cal, world, note)：note 为生命周期跃迁播报（无则空串）。
@@ -47244,6 +47723,8 @@ class ZhutianPlugin(Star):
                     lc["last_transition_id"] = notice_id
                     world["lifecycle_notice"] = {
                         "id": notice_id, "stage": tr, "text": note,
+                        "created_at": time.time(),
+                        "quiet_policy": "scheduled" if scheduled else "manual",
                     }
                     # 审计 #12：轮次闭合后清理该轮一次性认领（机缘格/NPC 死亡）
                     if tr == "closed" and world.get("lifecycle", {}).get("open_year"):
