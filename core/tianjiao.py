@@ -12,11 +12,12 @@
 - 一处便利：天骄「在世」时任何玩家都能讨伐，但**必须先有有效踪迹**（#打听天机 或 #神识共享）
 
 当前移植状态（仍有原版差异）：
-- 参悟仿制的 12% 触发、绑定仿制装备掉落与 #反哺炼化已接入；私有仿制卡不进入全服动态装备索引。
-- 普通讨伐已接入护体法宝每日三次、盘古奖励/碎宝、诛仙仇恨与避战、击杀时护道人真实接战及终结全服仇恨清理。
-- 天骄轮回恢复初始模板、独立天骄起始装备并递增世数/踪迹代数、更新称号。
+- 普通讨伐已接入固定胜负进度、护体法宝每日三次、盘古奖励/碎宝、黑皇阵纹、护道人二战、仿制装备触发/掉落与斗字秘战后偷学。
+- 轮回恢复初始模板、独立天骄起始装备并递增世数/踪迹代数；养伤、仿制品和护身状态随轮回清理。
+- 世界年成长纯逻辑由本模块处理，主入口负责每年调用、持久化、轮回定时恢复与可重试群公告。
 - 旅行伏击中的护道人接战、救援和轮回已接入。
-- 黑皇阵纹区间偏移、道伤完整压制、岁云多项权柄细节及帝尊组队线仍有差异；以上本轮接线未验证。
+- 当前实现与原版静态名单优先；报告提到的独立玩家天骄 JSON 名册在当前原版源码快照中未找到，不作为本轮移植项。
+- 天骄求饶是移植版现有扩展；源版普通讨伐中未找到同一触发链。黑皇阵纹的独立原版触发与移植的自动阵纹选择仍有差异。
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import random
 import time
 from datetime import datetime
 from collections.abc import Callable, Mapping
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Mapping
 
 from .player import PlayerDoc
@@ -623,11 +625,12 @@ def mark_fight(doc: Any, now: float) -> None:
 # ---------------------------------------------------------------- 世界状态（天骄共享血条）
 
 def world_default() -> dict[str, Any]:
-    return {"bosses": {}}
+    return {"enabled": True, "bosses": {}}
 
 
 def world_ensure(value: Mapping | None) -> dict[str, Any]:
     state = dict(value or {})
+    state.setdefault("enabled", True)
     bosses = state.get("bosses")
     state["bosses"] = dict(bosses) if isinstance(bosses, Mapping) else {}
     return state
@@ -708,6 +711,8 @@ REINCARNATION_TEMPLATE_FIELDS = frozenset({
 })
 REINCARNATION_RESET_FIELDS = (
     "攻击加成", "防御加成", "生命加成", "吞噬本源次数", "吞噬本源记录", "公开踪迹",
+    "isHealing", "养伤", "下次自强倍率", "下次证道阻断", "护身法宝已碎",
+    "护体法宝触发日", "护体法宝当日次数", "本世败绩", "参悟仿制",
 )
 REINCARNATION_PREFIXES = ("紫微", "星墟", "北斗", "天外", "轮回", "太初", "九霄", "万古")
 REINCARNATION_SUFFIXES = ("转世身", "归来者", "道胎", "新生", "轮回子", "再世身")
@@ -1244,6 +1249,53 @@ def on_kill(boss: dict, killer: str, now: float, *, source_row: Mapping | None =
     boss["kills"] = int(boss.get("kills", 0) or 0) + 1
     boss["last_killer"] = str(killer)
     boss["contrib"] = {}
+
+
+def reset_reincarnation_status(status: dict[str, Any]) -> None:
+    """Clear per-life setback, growth modifiers and escape talisman state."""
+    for key in ("isHealing", "养伤", "下次自强倍率", "下次证道阻断", "护身法宝已碎",
+                "护体法宝触发日", "护体法宝当日次数", "本世败绩"):
+        status.pop(key, None)
+    status["currentHP"] = 100.0
+    status["isAlive"] = False
+
+
+def try_learn_tianjiao_gongfa(doc: PlayerDoc, target_gongfa: Any,
+                              rng: Any) -> dict[str, Any]:
+    """Original post-win 斗字秘 imitation attempt against a Tianjiao's arts."""
+    from . import trib
+    ext = doc.ext if isinstance(getattr(doc, "ext", None), dict) else {}
+    learned_raw = ext.get("gongfa")
+    legacy = ext.get("legacy_source") if isinstance(ext.get("legacy_source"), Mapping) else {}
+    if not isinstance(learned_raw, (list, tuple, set)):
+        learned_raw = legacy.get("学习的功法") or legacy.get("功法") or ()
+    learned = {str(name).strip() for name in learned_raw if str(name).strip()} \
+        if isinstance(learned_raw, (list, tuple, set)) else set()
+    if "斗字秘" not in learned:
+        return {"ok": False, "reason": "unlearned", "chance": 0.0}
+    proficiency = trib.prof_of(doc)
+    chance = trib.douzi_mimic_chance(float(proficiency.get("斗字秘", 0) or 0))
+    candidates = []
+    for value in target_gongfa if isinstance(target_gongfa, (list, tuple, set)) else ():
+        name = str(value or "").strip()
+        if name and name not in learned and name not in candidates:
+            candidates.append(name)
+    if not candidates:
+        return {"ok": False, "reason": "mastered", "chance": chance}
+    if min(1.0, max(0.0, float(rng.random()))) >= chance:
+        return {"ok": False, "reason": "missed", "chance": chance}
+    index = min(len(candidates) - 1,
+                int(min(1.0 - math.ulp(1.0), max(0.0, float(rng.random()))) * len(candidates)))
+    name = candidates[index]
+    if not isinstance(ext, dict):
+        doc.ext = ext = {}
+    learned_list = list(learned_raw) if isinstance(learned_raw, (list, tuple, set)) else []
+    learned_list.append(name)
+    ext["gongfa"] = learned_list
+    proficiency = dict(proficiency)
+    proficiency.setdefault(name, 0)
+    ext["prof"] = proficiency
+    return {"ok": True, "name": name, "chance": chance}
 
 
 def damage_bonus(doc: Any, boss: Mapping, killer: str) -> float:
@@ -1969,3 +2021,675 @@ def slay_tianjiao(doc: PlayerDoc, evil: dict[str, Any], name: str,
     evil["modao"] = modao
     doc.ext["modao"] = modao
     return True, "【灭杀天骄】形神俱灭，魔威震世——魔道 +20！", {"灵宝残片": 8}, backlash
+
+
+# ---------------------------------------------------------------- 世界年成长（原版 model/tianjiaoGrowth.js）
+
+TIANJIAO_GROWTH_INTERVAL = 3_000
+TIANJIAO_GROWTH_REALM_LIMITS: dict[str, int] = {
+    "mijinglevel_id": 24,
+    "xiangulevel_id": 25,
+    "huafenlevel_id": 25,
+}
+TIANJIAO_GROWTH_ERA_FACTORS = (1.0, 0.75, 0.5, 0.08, 0.02)
+TIANJIAO_GROWTH_IMPROVEMENT_CHANCES = (0.9, 0.85, 0.8, 0.7, 0.6)
+TIANJIAO_STARTER_EQUIPMENT = {
+    "武器": "烂铁匕首", "护具": "破铜护具", "法宝": "廉价炮仗", "帝兵": "废铁",
+}
+TIANJIAO_IMPERIAL_GAINS = (
+    1, 2, 3, 5, 7, 10, 20, 30, 50, 100, 200,
+    *(300 + index * 50 for index in range(27)),
+)
+TIANJIAO_IMPERIAL_RANKS = {
+    "mijing": (
+        "雏形", "通灵", "铭刻道与理", "斩道王兵", "圣兵", "准帝兵",
+        "极道帝兵", "仙器", "仙王器", "准仙帝器", "仙帝器", "祭道器",
+    ),
+    "xiangu": (
+        "雏形", "通灵", "铭刻道与理", "真神兵", "天神兵", "遁一兵",
+        "至尊兵", "仙器", "仙王器", "准仙帝器", "仙帝器", "祭道器",
+    ),
+}
+TIANJIAO_IMPERIAL_RANKS["mijing"] += tuple(
+    f"{prefix}（{number}阶）"
+    for prefix in ("道器", "鸿蒙器", "唯一器")
+    for number in ("一", "二", "三", "四", "五", "六", "七", "八", "九")
+)
+TIANJIAO_IMPERIAL_RANKS["xiangu"] += tuple(
+    f"{prefix}（{number}阶）"
+    for prefix in ("道器", "鸿蒙器", "唯一器")
+    for number in ("一", "二", "三", "四", "五", "六", "七", "八", "九")
+)
+TIANJIAO_ARTIFACT_PREFIXES = (
+    "太初", "紫极", "吞天", "星河", "万劫", "天命", "不灭", "混元", "九霄", "虚空",
+)
+TIANJIAO_ARTIFACT_SUFFIXES = (
+    "问道", "镇世", "破劫", "照夜", "归一", "无双", "葬星", "凌天",
+)
+TIANJIAO_ARTIFACT_CORES = {
+    "武器": ("剑", "战戟", "天刀", "神枪", "羽刃", "道尺", "古矛", "仙锏"),
+    "护具": ("战甲", "仙衣", "道袍", "神铠", "羽衣", "玄甲", "天衣", "圣铠"),
+    "法宝": ("古镜", "神炉", "道塔", "宝印", "天钟", "仙图", "宝轮", "星盘"),
+    "帝兵": ("帝剑", "皇戟", "天刀", "古钟", "神炉", "道塔", "王印", "仙轮"),
+}
+
+
+def _growth_level_rows(context: Mapping[str, Any], field: str) -> list[Mapping[str, Any]]:
+    aliases = {
+        "mijinglevel_id": ("secretLevels", "secret_levels", "Levelmijing_list"),
+        "xiangulevel_id": ("ancientLevels", "ancient_levels", "xiangujinshi_list"),
+        "huafenlevel_id": ("flowerLevels", "flower_levels", "huafen_list"),
+    }
+    for key in aliases.get(field, ()):
+        value = context.get(key)
+        if isinstance(value, (list, tuple)):
+            return [row for row in value if isinstance(row, Mapping)]
+    return []
+
+
+def _growth_realm_row(context: Mapping[str, Any], field: str,
+                      level_id: int) -> Mapping[str, Any] | None:
+    for row in _growth_level_rows(context, field):
+        raw_id = row.get("level_id", row.get("levelId", row.get("id")))
+        try:
+            if int(raw_id) == int(level_id):
+                return row
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return None
+
+
+def _growth_realm_name(context: Mapping[str, Any], field: str,
+                       level_id: int) -> str:
+    row = _growth_realm_row(context, field, level_id)
+    if row is not None:
+        for key in ("level", "name", "境界", "realm"):
+            value = row.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+    return f"第{int(level_id)}境"
+
+
+def _growth_float(value: Any, fallback: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(fallback)
+    return number if math.isfinite(number) else float(fallback)
+
+
+def _growth_rand_index(rng: Any, length: int) -> int:
+    if length <= 1:
+        return 0
+    value = min(1.0 - math.ulp(1.0), max(0.0, _growth_float(rng.random())))
+    return min(length - 1, int(value * length))
+
+
+def _growth_talent(context: Mapping[str, Any], name: str,
+                   fallback: Mapping[str, Any]) -> dict[str, Any]:
+    rows = context.get("talentList", context.get("talent_list", ()))
+    if isinstance(rows, (list, tuple)):
+        for row in rows:
+            if isinstance(row, Mapping) and str(row.get("name") or "") == name:
+                return copy.deepcopy(dict(row))
+    return copy.deepcopy(dict(fallback))
+
+
+def _growth_huayunfei(tianjiao: dict[str, Any],
+                      context: Mapping[str, Any]) -> str | None:
+    try:
+        count = max(0, int(float(tianjiao.get("吞噬本源次数", 0) or 0)))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    root = tianjiao.get("灵根") if isinstance(tianjiao.get("灵根"), Mapping) else {}
+    root_name = str(root.get("name") or "")
+    if count >= 10 and root_name != "混沌体":
+        tianjiao["灵根"] = _growth_talent(context, "混沌体", {
+            "name": "混沌体", "type": "混沌体", "法球倍率": 1.45,
+            "攻击": 5, "防御": 5, "生命": 5,
+        })
+        return "混沌体"
+    if count >= 5 and root_name == "伪·魔胎仙体":
+        tianjiao["灵根"] = _growth_talent(context, "魔胎仙体", {
+            "name": "魔胎仙体", "type": "魔胎", "法球倍率": 8,
+            "攻击": 5, "防御": 2, "生命": 3,
+        })
+        return "魔胎仙体"
+    return None
+
+
+def _growth_advance_special(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                            rng: Any) -> dict[str, Any] | None:
+    name = str(tianjiao.get("name") or tianjiao.get("名号") or "")
+    if name == "霸王浑战":
+        try:
+            level = int(float(tianjiao.get("mijinglevel_id", 1) or 1))
+        except (TypeError, ValueError, OverflowError):
+            level = 1
+        root = tianjiao.get("灵根") if isinstance(tianjiao.get("灵根"), Mapping) else {}
+        if level < 15 or str(root.get("name") or "") == "大成·苍天霸体":
+            return None
+        tianjiao["灵根"] = _growth_talent(context, "大成·苍天霸体", {
+            "name": "大成·苍天霸体", "type": "大成霸体", "法球倍率": 2,
+            "攻击": 5, "防御": 3, "生命": 3,
+        })
+        return {"name": name, "evolvedTo": "大成·苍天霸体",
+                "message": "准帝霸血贯穿轮海，苍天霸体臻至大成"}
+    if name != "华云飞":
+        return None
+
+    evolved = _growth_huayunfei(tianjiao, context)
+    if evolved:
+        try:
+            count = max(0, int(float(tianjiao.get("吞噬本源次数", 0) or 0)))
+        except (TypeError, ValueError, OverflowError):
+            count = 0
+        return {"name": name, "evolvedTo": evolved, "count": count,
+                "message": f"吞噬本源积累圆满，体质进化为【{evolved}】"}
+    try:
+        count = max(0, int(float(tianjiao.get("吞噬本源次数", 0) or 0)))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
+    if count >= 10 or _growth_float(rng.random()) >= 0.4:
+        return None
+
+    try:
+        current_level = max(1, int(float(tianjiao.get("mijinglevel_id", 1) or 1)))
+    except (TypeError, ValueError, OverflowError):
+        current_level = 1
+    realm_row = _growth_realm_row(context, "mijinglevel_id", current_level)
+    if realm_row is not None:
+        realm = next((str(realm_row.get(key)).strip()
+                      for key in ("level", "name", "境界", "realm")
+                      if realm_row.get(key) is not None and str(realm_row.get(key)).strip()),
+                     str(tianjiao.get("境界") or "同境界"))
+    else:
+        realm = str(tianjiao.get("境界") or "同境界")
+    if _growth_float(rng.random()) < 0.5:
+        kind = "圣人先贤尸骸"
+        lands = ("摇光圣地", "姬家", "姜家", "瑶池圣地", "紫府圣地", "万初圣地")
+        surnames = ("姬", "姜", "李", "周", "陆", "顾", "宁", "楚")
+        names = ("玄", "尘", "道一", "凌霄", "无极", "长风", "天衡", "星河")
+        target = f"{lands[_growth_rand_index(rng, len(lands))]}圣人先贤·{surnames[_growth_rand_index(rng, len(surnames))]}{names[_growth_rand_index(rng, len(names))]}"
+        prefix = target.split("圣人先贤", 1)[0]
+        message = f"潜入{prefix}祖地，吞噬【{target}】的遗蜕本源（{count + 1}/10）"
+    else:
+        kind = "同境天骄"
+        surnames = ("姬", "姜", "李", "周", "陆", "顾", "宁", "楚")
+        names = ("玄", "尘", "道一", "凌霄", "无极", "长风", "天衡", "星河")
+        target = f"{realm}天骄·{surnames[_growth_rand_index(rng, len(surnames))]}{names[_growth_rand_index(rng, len(names))]}"
+        message = f"猎杀同境界的【{target}】，吞噬其天骄本源（{count + 1}/10）"
+    tianjiao["吞噬本源次数"] = count + 1
+    records = tianjiao.get("吞噬本源记录")
+    records = list(records) if isinstance(records, list) else []
+    records.append({"目标": target, "类型": kind, "境界": realm})
+    tianjiao["吞噬本源记录"] = records[-10:]
+    evolved = _growth_huayunfei(tianjiao, context)
+    if evolved:
+        message += f"；体质蜕变为【{evolved}】"
+    return {"name": name, "targetName": target, "targetType": kind,
+            "realm": realm, "count": count + 1, "evolvedTo": evolved,
+            "message": message}
+
+
+def _growth_attempt_breakthrough(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                                 era_index: int, rng: Any) -> dict[str, Any] | None:
+    candidates = []
+    for field, limit in TIANJIAO_GROWTH_REALM_LIMITS.items():
+        try:
+            level = int(float(tianjiao.get(field, 1) or 1))
+        except (TypeError, ValueError, OverflowError):
+            level = 1
+        if level > 1 and level < limit:
+            candidates.append(field)
+    if not candidates:
+        return None
+    field = candidates[_growth_rand_index(rng, len(candidates))]
+    old_level = max(1, int(float(tianjiao.get(field, 1) or 1)))
+    is_immortal_barrier = ((field == "mijinglevel_id" and old_level == 16)
+                           or (field == "xiangulevel_id" and old_level == 15))
+    if is_immortal_barrier and era_index == 4:
+        return None
+    barrier = 1.0
+    if field == "mijinglevel_id" and old_level == 10:
+        barrier = 0.65
+    elif field == "mijinglevel_id" and old_level == 11:
+        barrier = 0.35
+    elif ((field == "mijinglevel_id" and old_level == 15)
+          or (field == "xiangulevel_id" and old_level == 14)):
+        barrier = 0.12
+    elif is_immortal_barrier:
+        barrier = 0.025
+    era_factor = TIANJIAO_GROWTH_ERA_FACTORS[era_index]
+    chance = min(1.0, 0.55 * (0.9 ** max(0, old_level - 1)) * barrier * era_factor)
+    if _growth_float(rng.random()) >= chance:
+        return None
+    context_keys = {
+        "mijinglevel_id": "secretLevels",
+        "xiangulevel_id": "ancientLevels",
+        "huafenlevel_id": "flowerLevels",
+    }
+    old_realm = _growth_realm_name(context, field, old_level)
+    new_level = old_level + 1
+    new_realm = _growth_realm_name(context, field, new_level)
+    tianjiao[field] = new_level
+    tianjiao["境界"] = new_realm
+    return {"name": str(tianjiao.get("名号") or tianjiao.get("name") or "无名天骄"),
+            "field": field, "oldLevel": old_level, "newLevel": new_level,
+            "oldRealm": old_realm, "newRealm": new_realm, "chance": chance,
+            "contextField": context_keys[field]}
+
+
+def _growth_max_level_row(rows: Any) -> Mapping[str, Any]:
+    if not isinstance(rows, (list, tuple)):
+        return {}
+    candidates = [row for row in rows if isinstance(row, Mapping)]
+    return max(candidates, key=lambda row: _growth_float(row.get("level_id"), 0), default={})
+
+
+def _growth_realm_base(tianjiao: Mapping[str, Any],
+                       context: Mapping[str, Any]) -> dict[str, float]:
+    rows = [
+        _growth_max_level_row(context.get("cultivationLevels", context.get("cultivation_levels"))),
+        _growth_max_level_row(context.get("physiqueLevels", context.get("physique_levels"))),
+    ]
+    for field in TIANJIAO_GROWTH_REALM_LIMITS:
+        level = max(1, int(_growth_float(tianjiao.get(field), 1)))
+        row = next((candidate for candidate in _growth_level_rows(context, field)
+                    if int(_growth_float(candidate.get("level_id"), 0)) == level), {})
+        rows.append(row)
+    return {
+        "攻击": sum(_growth_float(row.get("基础攻击"), 0) for row in rows),
+        "防御": sum(_growth_float(row.get("基础防御"), 0) for row in rows),
+        "血量上限": sum(_growth_float(row.get("基础血量"), 0) for row in rows),
+    }
+
+
+def _growth_item_score(item: Mapping[str, Any] | None,
+                       base: Mapping[str, float]) -> int:
+    if not isinstance(item, Mapping):
+        return 0
+    source_fields = (("atk", "攻击"), ("def", "防御"), ("HP", "血量上限"))
+    raw: dict[str, float] = {}
+    merged = item.get("归一属性")
+    merged = merged.get("百分比") if isinstance(merged, Mapping) else {}
+    merged = merged if isinstance(merged, Mapping) else {}
+    for item_key, base_key in source_fields:
+        raw[base_key] = _growth_float(item.get(item_key), 0)
+    is_fixed = any(value > 499 for value in raw.values())
+    score = 0
+    for item_key, base_key in source_fields:
+        stat = raw[base_key]
+        extra = _growth_float(merged.get(item_key), 0)
+        fixed = stat if is_fixed else 0.0
+        percent = extra if is_fixed else stat + extra
+        score += math.trunc(_growth_float(base.get(base_key), 0)
+                            * (1 + min(499.0, percent)) + fixed)
+    return score
+
+
+def _growth_starter_equipment(context: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    normal = context.get("equipmentList", context.get("equipment_list", ()))
+    imperial = context.get("imperialWeaponList", context.get("imperial_weapon_list", ()))
+    normal = normal if isinstance(normal, (list, tuple)) else ()
+    imperial = imperial if isinstance(imperial, (list, tuple)) else ()
+    out: dict[str, dict[str, Any]] = {}
+    for slot, name in TIANJIAO_STARTER_EQUIPMENT.items():
+        pool = imperial if slot == "帝兵" else normal
+        item = next((row for row in pool if isinstance(row, Mapping)
+                     and str(row.get("name") or row.get("名称") or "") == name), None)
+        out[slot] = (copy.deepcopy(dict(item)) if isinstance(item, Mapping) else
+                     {"name": name, "type": slot, "class": "装备",
+                      "atk": 0, "def": 0, "HP": 0, "bao": 0, "全属性": 0})
+    return out
+
+
+def _growth_equipment(tianjiao: dict[str, Any],
+                      context: Mapping[str, Any]) -> dict[str, Any]:
+    equipment = tianjiao.get("装备")
+    equipment = dict(equipment) if isinstance(equipment, Mapping) else {}
+    starter = _growth_starter_equipment(context)
+    for slot, item in starter.items():
+        if not isinstance(equipment.get(slot), Mapping):
+            equipment[slot] = item
+    tianjiao["装备"] = equipment
+    return equipment
+
+
+def _growth_has_percentage_stats(item: Mapping[str, Any] | None) -> bool:
+    if not isinstance(item, Mapping):
+        return False
+    normalized = item.get("归一属性")
+    percentages = normalized.get("百分比") if isinstance(normalized, Mapping) else {}
+    return isinstance(percentages, Mapping) and any(
+        _growth_float(value, 0) > 0 for value in percentages.values())
+
+
+def _growth_random_artifact_name(slot: str, rng: Any) -> str:
+    cores = TIANJIAO_ARTIFACT_CORES.get(slot, TIANJIAO_ARTIFACT_CORES["帝兵"])
+    return (f"{TIANJIAO_ARTIFACT_PREFIXES[_growth_rand_index(rng, len(TIANJIAO_ARTIFACT_PREFIXES))]}"
+            f"{cores[_growth_rand_index(rng, len(cores))]}·"
+            f"{TIANJIAO_ARTIFACT_SUFFIXES[_growth_rand_index(rng, len(TIANJIAO_ARTIFACT_SUFFIXES))]}")
+
+
+def _growth_wash_percentage_equipment(tianjiao: dict[str, Any],
+                                      equipment: dict[str, Any], slot: str,
+                                      rng: Any) -> str:
+    current = equipment[slot]
+    crafted = copy.deepcopy(dict(current))
+    path_level = max(1, *(int(_growth_float(tianjiao.get(field), 1))
+                          for field in TIANJIAO_GROWTH_REALM_LIMITS))
+    name = str(tianjiao.get("名号") or tianjiao.get("name") or "天骄")
+    if not crafted.get("天骄炼制") or crafted.get("name") == f"{name}祭炼的{slot}":
+        crafted["name"] = _growth_random_artifact_name(slot, rng)
+    crafted["天骄炼制"] = True
+    crafted["百分比洗礼次数"] = max(0, int(_growth_float(crafted.get("百分比洗礼次数"), 0))) + 1
+    normalized = crafted.get("归一属性")
+    normalized = dict(normalized) if isinstance(normalized, Mapping) else {}
+    percentages = normalized.get("百分比")
+    percentages = dict(percentages) if isinstance(percentages, Mapping) else {}
+    stat = ("atk", "def", "HP")[_growth_rand_index(rng, 3)]
+    raw_rate = 0.01 + path_level * 0.002 + _growth_float(rng.random()) * 0.03
+    rate = float(Decimal(str(raw_rate)).quantize(
+        Decimal("0.001"), rounding=ROUND_HALF_UP))
+    percentages[stat] = _growth_float(percentages.get(stat), 0) + rate
+    normalized["百分比"] = percentages
+    crafted["归一属性"] = normalized
+    equipment[slot] = crafted
+    action = f"第{crafted['百分比洗礼次数']}次洗礼" if _growth_has_percentage_stats(current) else "炼成"
+    return f"{action}百分比{slot}【{crafted['name']}】（{stat}+{rate * 100:.1f}%）"
+
+
+def _growth_improve_equipment(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                              rng: Any) -> str:
+    equipment = _growth_equipment(tianjiao, context)
+    slot = ("武器", "护具", "法宝")[_growth_rand_index(rng, 3)]
+    current = equipment[slot]
+    wash_chance = 0.7 if _growth_has_percentage_stats(current) else 0.3
+    if _growth_float(rng.random()) < wash_chance:
+        return _growth_wash_percentage_equipment(tianjiao, equipment, slot, rng)
+    realm = _growth_realm_base(tianjiao, context)
+    normal = context.get("equipmentList", context.get("equipment_list", ()))
+    special = context.get("specialEquipmentList", context.get("special_equipment_list", ()))
+    rows = [row for source in (normal, special) if isinstance(source, (list, tuple))
+            for row in source if isinstance(row, Mapping)]
+    candidates = [row for row in rows
+                  if str(row.get("type") or "") == slot
+                  and not row.get("岁云专属") and not row.get("不可随机获取")
+                  and _growth_item_score(row, realm) > _growth_item_score(current, realm)]
+    if not candidates:
+        class _MinimumRandom:
+            @staticmethod
+            def random() -> float:
+                return 0.0
+        return _growth_wash_percentage_equipment(
+            tianjiao, equipment, "武器", _MinimumRandom())
+    found = candidates[_growth_rand_index(rng, len(candidates))]
+    equipment[slot] = copy.deepcopy(dict(found))
+    return f"搜刮并换上{slot}【{found.get('name') or found.get('名称') or '未知装备'}】"
+
+
+def _growth_improve_extra(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                          rng: Any) -> str:
+    base = _growth_realm_base(tianjiao, context)
+    rate = 0.005 + _growth_float(rng.random()) * 0.015
+    gains = {
+        "攻击加成": max(1, math.trunc(base["攻击"] * rate)),
+        "防御加成": max(1, math.trunc(base["防御"] * rate)),
+        "生命加成": max(1, math.trunc(base["血量上限"] * rate)),
+    }
+    for field, gain in gains.items():
+        tianjiao[field] = _growth_float(tianjiao.get(field), 0) + gain
+    return f"夯实道基，额外全属性提升{rate * 100:.1f}%基础值"
+
+
+def _growth_improve_technique(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                              rng: Any) -> str | None:
+    learned = tianjiao.get("学习的功法")
+    learned = list(learned) if isinstance(learned, (list, tuple)) else []
+    pool = context.get("techniqueList", context.get("technique_list", ()))
+    names = [str(row.get("name") or row.get("名称") or "").strip()
+             for row in pool if isinstance(row, Mapping) and row.get("class") == "功法"] \
+        if isinstance(pool, (list, tuple)) else []
+    names = [name for name in names if name and name not in learned]
+    if not names:
+        return None
+    name = names[_growth_rand_index(rng, len(names))]
+    learned.append(name)
+    tianjiao["学习的功法"] = learned
+    return f"参悟功法【{name}】"
+
+
+def _growth_authority(tianjiao: Mapping[str, Any]) -> tuple[int, str]:
+    mijing = max(0, int(_growth_float(tianjiao.get("mijinglevel_id"), 0)))
+    xiangu_raw = max(0, int(_growth_float(tianjiao.get("xiangulevel_id"), 0)))
+    huafen_raw = max(0, int(_growth_float(tianjiao.get("huafenlevel_id"), 0)))
+    xiangu_map = ((25, 24), (24, 23), (23, 22), (22, 21), (21, 20),
+                  (19, 19), (17, 18), (16, 17), (15, 16), (14, 15),
+                  (13, 14), (12, 13), (11, 12), (9, 11), (8, 10))
+    huafen_map = ((25, 24), (24, 23), (23, 22), (22, 21), (21, 20),
+                  (20, 19), (18, 18), (17, 17), (15, 16), (14, 15),
+                  (13, 14), (12, 13), (11, 12), (10, 11), (8, 10),
+                  (7, 9), (6, 8), (5, 7), (4, 6))
+    xiangu = next((mapped for required, mapped in xiangu_map if xiangu_raw >= required), xiangu_raw)
+    huafen = next((mapped for required, mapped in huafen_map if huafen_raw >= required), huafen_raw)
+    authority = max(mijing, xiangu, huafen)
+    selected = str(tianjiao.get("额外体系") or "")
+    if selected in {"mijing", "xiangu", "huafen"}:
+        path = selected
+    elif huafen >= max(mijing, xiangu) and huafen_raw > 1:
+        path = "huafen"
+    else:
+        path = "xiangu" if xiangu > mijing else "mijing"
+    return authority, path
+
+
+def _growth_imperial_wash_limit(tianjiao: Mapping[str, Any]) -> int:
+    authority, _path = _growth_authority(tianjiao)
+    for required, limit in ((24, 38), (23, 29), (22, 11), (21, 10), (20, 9),
+                            (18, 8), (17, 7), (16, 6), (15, 5), (12, 4),
+                            (11, 3)):
+        if authority >= required:
+            return limit
+    return 2
+
+
+def _growth_imperial_stat_caps(tianjiao: Mapping[str, Any], context: Mapping[str, Any],
+                               wash_count: int) -> dict[str, int]:
+    starter = _growth_starter_equipment(context)["帝兵"]
+    values = {field: max(0, int(_growth_float(starter.get(field), 0)))
+              for field in ("atk", "def", "HP")}
+    for _ in range(max(0, min(_growth_imperial_wash_limit(tianjiao), int(wash_count)))):
+        values = {field: max(1, math.floor(value * 2 + 0.5))
+                  for field, value in values.items()}
+    return values
+
+
+def _growth_imperial_all_cap(tianjiao: Mapping[str, Any]) -> float:
+    authority, _path = _growth_authority(tianjiao)
+    wash_limit = _growth_imperial_wash_limit(tianjiao)
+    rank_growth = sum(TIANJIAO_IMPERIAL_GAINS[:wash_limit])
+    learned = tianjiao.get("学习的功法")
+    nurture = 50 if isinstance(learned, (list, tuple, set)) and "兵字秘" in learned else 10
+    engraving = 5 if authority >= 13 else 0
+    tribulation = (55 if authority >= 15 else 35 if authority >= 14 else
+                   20 if authority >= 13 else 10 if authority >= 12 else
+                   5 if authority >= 11 else 0)
+    return round(1.2 + nurture + rank_growth + engraving + tribulation, 1)
+
+
+def _growth_reconcile_imperial(tianjiao: dict[str, Any],
+                               context: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    equipment = _growth_equipment(tianjiao, context)
+    weapon = equipment.get("帝兵")
+    if not isinstance(weapon, Mapping) or not (
+            weapon.get("author_name") == tianjiao.get("名号") or weapon.get("天骄本命")):
+        return None, None
+    weapon = dict(weapon)
+    wash_limit = _growth_imperial_wash_limit(tianjiao)
+    before_wash = max(0, int(_growth_float(weapon.get("洗礼次数"), 0)))
+    after_wash = min(before_wash, wash_limit)
+    _authority, path = _growth_authority(tianjiao)
+    ranks = TIANJIAO_IMPERIAL_RANKS["mijing" if path == "mijing" else "xiangu"]
+    rank = ranks[min(after_wash, len(ranks) - 1)]
+    cap = _growth_imperial_all_cap(tianjiao)
+    before_all = max(0.0, _growth_float(weapon.get("全属性"), 0))
+    after_all = min(before_all, cap)
+    stat_caps = _growth_imperial_stat_caps(tianjiao, context, after_wash)
+    before_stats = {field: max(0, int(_growth_float(weapon.get(field), 0)))
+                    for field in stat_caps}
+    after_stats = {field: min(before_stats[field], stat_caps[field]) for field in stat_caps}
+    if (before_wash == after_wash and weapon.get("品阶") == rank
+            and before_all == after_all and before_stats == after_stats):
+        return None, None
+    weapon["洗礼次数"] = after_wash
+    weapon["品阶"] = rank
+    weapon["全属性"] = after_all
+    weapon.update(after_stats)
+    weapon["理论三维上限"] = stat_caps
+    equipment["帝兵"] = weapon
+    details = "、".join(f"{field}:{before_stats[field]}→{after_stats[field]}"
+                        for field in stat_caps if before_stats[field] != after_stats[field])
+    note = (f"帝兵自检纠正【{weapon.get('name') or '本命道兵'}】：洗礼{before_wash}→{after_wash}，"
+            f"品阶校准为{rank}，全属性{before_all:g}→{after_all:g}（理论上限{cap:g}）"
+            + (f"，三维{details}" if details else ""))
+    return weapon, note
+
+
+def _growth_improve_imperial(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                             rng: Any) -> str | None:
+    equipment = _growth_equipment(tianjiao, context)
+    weapon, correction = _growth_reconcile_imperial(tianjiao, context)
+    if weapon is None:
+        weapon = copy.deepcopy(dict(equipment["帝兵"]))
+    name = str(tianjiao.get("名号") or tianjiao.get("name") or "天骄")
+    was_forged = weapon.get("author_name") == name and weapon.get("name") != TIANJIAO_STARTER_EQUIPMENT["帝兵"]
+    legacy_name = f"{name}·本命道兵"
+    weapon_name = (_growth_random_artifact_name("帝兵", rng)
+                   if not was_forged or weapon.get("name") == legacy_name else weapon.get("name"))
+    wash_count = max(0, int(_growth_float(weapon.get("洗礼次数"), 0)))
+    wash_limit = _growth_imperial_wash_limit(tianjiao)
+    if wash_count >= wash_limit:
+        return correction
+    next_wash = wash_count + 1
+    gain = TIANJIAO_IMPERIAL_GAINS[wash_count]
+    cap = _growth_imperial_all_cap(tianjiao)
+    stat_caps = _growth_imperial_stat_caps(tianjiao, context, next_wash)
+    authority, path = _growth_authority(tianjiao)
+    ranks = TIANJIAO_IMPERIAL_RANKS["mijing" if path == "mijing" else "xiangu"]
+    def grow(value: Any) -> int:
+        return max(1, math.floor(_growth_float(value, 0) * 2 + 0.5))
+    weapon.update({
+        "name": weapon_name, "type": "帝兵", "class": "装备",
+        "品阶": ranks[min(next_wash, len(ranks) - 1)], "author_name": name,
+        "天骄本命": True, "洗礼次数": next_wash, "洗礼上限": wash_limit,
+        "理论全属性上限": cap, "理论三维上限": stat_caps,
+        "atk": min(stat_caps["atk"], grow(equipment["帝兵"].get("atk"))),
+        "def": min(stat_caps["def"], grow(equipment["帝兵"].get("def"))),
+        "HP": min(stat_caps["HP"], grow(equipment["帝兵"].get("HP"))),
+        "bao": min(1.0, max(_growth_float(weapon.get("bao"), 0), authority * 0.03) + 0.01),
+        "全属性": min(cap, _growth_float(weapon.get("全属性"), 0) + gain),
+    })
+    equipment["帝兵"] = weapon
+    action = f"第{next_wash}/{wash_limit}次洗礼" if was_forged else "炼成"
+    note = f"{action}本命帝兵【{weapon_name}】，晋升{weapon['品阶']}（全属性+{gain}，上限{cap:g}）"
+    return (f"{correction}；{note}") if correction else note
+
+
+def _growth_improve(tianjiao: dict[str, Any], context: Mapping[str, Any],
+                    rng: Any) -> list[str]:
+    actions = ("equipment", "imperial", "extra", "technique")
+    count = 1 + _growth_rand_index(rng, len(actions))
+    shuffled = list(actions)
+    rng.shuffle(shuffled) if callable(getattr(rng, "shuffle", None)) else None
+    out: list[str] = []
+    _weapon, correction = _growth_reconcile_imperial(tianjiao, context)
+    if correction:
+        out.append(correction)
+    for action in shuffled[:count]:
+        if action == "equipment":
+            out.append(_growth_improve_equipment(tianjiao, context, rng))
+        elif action == "imperial":
+            imperial = _growth_improve_imperial(tianjiao, context, rng)
+            if imperial:
+                out.append(imperial)
+        elif action == "extra":
+            out.append(_growth_improve_extra(tianjiao, context, rng))
+        else:
+            technique = _growth_improve_technique(tianjiao, context, rng)
+            if technique:
+                out.append(technique)
+    return out
+
+
+def apply_world_year_growth(tianjiao: dict[str, Any], status: dict[str, Any],
+                            world_year: int, context: Mapping[str, Any] | None = None,
+                            *, rng: Any | None = None,
+                            watermark_key: str = "天骄成长处理纪年",
+                            force: bool = False) -> dict[str, Any]:
+    """Apply source Tianjiao growth once for a world-year milestone.
+
+    This pure API mutates the supplied profile/status and returns a report. It
+    only grows independent Tianjiao (遮天位面/九天十地/阳间). The caller owns
+    persistence and announcements; `watermark_key` makes retries idempotent.
+    """
+    context = context if isinstance(context, Mapping) else {}
+    status = status if isinstance(status, dict) else {}
+    profile = tianjiao if isinstance(tianjiao, dict) else {}
+    name = str(profile.get("name") or profile.get("名号") or "无名天骄")
+    try:
+        year = int(world_year)
+    except (TypeError, ValueError, OverflowError):
+        return {"processed": False, "reason": "invalid-world-year", "name": name}
+    try:
+        last = int(float(status.get(watermark_key, -1) or -1))
+    except (TypeError, ValueError, OverflowError):
+        last = -1
+    if not force and year <= last:
+        return {"processed": False, "reason": "watermark", "name": name, "worldYear": year}
+    status[watermark_key] = year
+    plane = profile.get("位面", profile.get("plane"))
+    try:
+        independent = float(plane) in INDEPENDENT_TIANJIAO_PLANES
+    except (TypeError, ValueError, OverflowError):
+        independent = str(plane or "") in {"遮天位面", "九天十地", "阳间"}
+    result: dict[str, Any] = {
+        "processed": True, "name": name, "worldYear": year,
+        "recovered": None, "breakthrough": None, "improvements": [],
+        "bloodline": None, "blocked": False,
+    }
+    rng = rng or random.Random(f"tianjiao-growth:{name}:{year}")
+    result["recovered"] = recover_tianjiao_from_setback(status, year)
+    if not independent:
+        return result
+    try:
+        raw_era_index = context.get("eraIndex", context.get("era_index", 2))
+        era_index = max(0, min(4, int(2 if raw_era_index is None else raw_era_index)))
+    except (TypeError, ValueError, OverflowError):
+        era_index = 2
+    if not status.get("isAlive", True) or bool(status.get("isHealing")):
+        return result
+    result["bloodline"] = _growth_advance_special(profile, context, rng)
+    if year <= 0 or year % TIANJIAO_GROWTH_INTERVAL:
+        return result
+    if bool(status.pop("下次证道阻断", False)):
+        result["blocked"] = True
+    else:
+        result["breakthrough"] = _growth_attempt_breakthrough(profile, context, era_index, rng)
+    multiplier = _growth_float(status.pop("下次自强倍率", 1.0), 1.0)
+    chance = TIANJIAO_GROWTH_IMPROVEMENT_CHANCES[era_index] * max(0.0, multiplier)
+    if _growth_float(rng.random()) < chance:
+        result["improvements"] = _growth_improve(profile, context, rng)
+    return result
+
+
+def apply_world_year_growth_batch(rows: list[tuple[dict[str, Any], dict[str, Any]]],
+                                  world_year: int, context: Mapping[str, Any] | None = None,
+                                  *, rng: Any | None = None,
+                                  watermark_key: str = "天骄成长处理纪年") -> list[dict[str, Any]]:
+    """Batch wrapper for callers holding a list of (profile, status) pairs."""
+    reports = []
+    for profile, status in rows or ():
+        reports.append(apply_world_year_growth(profile, status, world_year, context,
+                                               rng=rng, watermark_key=watermark_key))
+    return reports

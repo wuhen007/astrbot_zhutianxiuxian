@@ -2637,7 +2637,10 @@ def shop_text(st: Mapping, shop_content: Mapping, celestial: Mapping, now: float
 
 def buy_shop(st: Mapping, product_id: str, qty: int, now: float,
              shop_content: Mapping, celestial: Mapping,
-             era_doc: Any = None) -> tuple[bool, str, dict, dict]:
+             era_doc: Any = None, *, player_doc: Any = None,
+             tianjiao_rows: Sequence[Mapping[str, Any]] | None = None,
+             plane_data: Mapping[str, Any] | None = None,
+             rng: Any = None) -> tuple[bool, str, dict, dict]:
     st2 = copy.deepcopy(dict(st))
     qty = max(1, int(qty or 1))
     key = str(product_id or "").strip()
@@ -2649,8 +2652,26 @@ def buy_shop(st: Mapping, product_id: str, qty: int, now: float,
     if not product:
         return False, f"商店里没有「{product_id}」。", st2, {}
     action = str(product.get("action") or "item")
-    if action not in ("item", "clue", "era"):
+    if action not in ("item", "clue", "era", "tianjiao"):
         return False, f"「{product['name']}」对应系统尚未开放，暂不可购买。", st2, {}
+    tianjiao_pick: Mapping[str, Any] | None = None
+    tianjiao_trace: dict[str, Any] | None = None
+    if action == "tianjiao":
+        candidates = [row for row in (tianjiao_rows or ())
+                      if isinstance(row, Mapping)
+                      and str(row.get("name") or row.get("名号") or "").strip()]
+        if player_doc is None:
+            return False, "天骄位置天机需要玩家档案上下文，购买未扣除道痕。", st2, {}
+        if not candidates:
+            return False, "诸天暂无可查探的天骄踪迹，购买未扣除道痕。", st2, {}
+        chooser = rng or random
+        tianjiao_pick = candidates[min(len(candidates) - 1,
+                                       max(0, int(chooser.random() * len(candidates))))]
+        from . import tianjiao as tianjiao_mod
+        tianjiao_name = str(tianjiao_pick.get("name") or tianjiao_pick.get("名号") or "")
+        tianjiao_trace = tianjiao_mod.make_trace(
+            tianjiao_name, chooser, float(now), tianjiao=tianjiao_pick,
+            plane_data=plane_data)
     today = time_key(now)
     counts = shop_today(st2, now)
     st2["shop_day"] = today
@@ -2679,6 +2700,21 @@ def buy_shop(st: Mapping, product_id: str, qty: int, now: float,
         return True, (f"购入「{product['name']}」×{grant}，耗道痕 {_format_game_number(price)}"
                       f"（余 {_format_game_number(st2['marks_total'])}）｜纪元积累 +{gained}{extra}"
                       f"（{fashan_mod.era_of(era_doc)}/{fashan_mod.ERA_CAP}）。"), st2, {}
+    if action == "tianjiao":
+        from . import tianjiao as tianjiao_mod
+        tianjiao_name = str(tianjiao_pick.get("name") or tianjiao_pick.get("名号") or "")
+        tianjiao_mod.set_trace(player_doc, tianjiao_name, tianjiao_trace)
+        realm = str(tianjiao_pick.get("realm_name") or tianjiao_pick.get("境界") or
+                    tianjiao_pick.get("realm") or "未知")
+        return True, (
+            "【无尽商店·购买成功】\n"
+            f"天骄位置天机｜消耗道痕 {_format_game_number(price)}"
+            f"（余 {_format_game_number(st2['marks_total'])}）\n"
+            "【天骄位置天机·显化】\n"
+            f"天机锁定：{tianjiao_name}\n当前境界：{realm}\n"
+            f"当前位置：{tianjiao_mod.format_trace(tianjiao_trace)}\n"
+            f"踪迹 24 小时内有效，抵达后可发送 #讨伐天骄 {tianjiao_name}"
+        ), st2, {}
     return True, (f"购入「{product['name']}」×{grant}，耗道痕 {_format_game_number(price)}"
                   f"（余 {_format_game_number(st2['marks_total'])}）。"), st2, {str(product["name"]): grant}
 

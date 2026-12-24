@@ -316,7 +316,7 @@
     "暴击伤害": 5,
     "血量上限": 5880000000000,
     "速度": 100,
-    "mijinglevel_id": 11,
+    "mijinglevel_id": 10,
     "xiangulevel_id": 1,
     "学习的功法": [
       "吞天魔功",
@@ -1282,7 +1282,7 @@
     "血量上限": 14500000000000,
     "速度": 100,
     "mijinglevel_id": 1,
-    "xiangulevel_id": 14,
+    "xiangulevel_id": 13,
     "学习的功法": [
       "真龙宝术",
       "龙拳",
@@ -1598,7 +1598,7 @@
     "血量上限": 1080000000000000,
     "速度": 100,
     "mijinglevel_id": 1,
-    "xiangulevel_id": 13,
+    "xiangulevel_id": 12,
     "学习的功法": [
       "无双战诀",
       "不灭经",
@@ -2156,7 +2156,7 @@
     "速度": 1800,
     "mijinglevel_id": 1,
     "xiangulevel_id": 1,
-    "huafenlevel_id": 17,
+    "huafenlevel_id": 16,
     "学习的功法": [
       "大日如来拳",
       "一身化七圣",
@@ -2697,7 +2697,7 @@
     "暴击伤害": 4.3,
     "速度": 120,
     "mijinglevel_id": 1,
-    "xiangulevel_id": 14,
+    "xiangulevel_id": 11,
     "学习的功法": [
       "麒麟宝术",
       "天图镇世",

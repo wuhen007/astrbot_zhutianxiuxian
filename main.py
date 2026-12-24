@@ -1015,6 +1015,11 @@ CMD_TJ_RANK = "#天骄贡献榜"
 CMD_TJ_LIST = "#天骄列表"
 CMD_TJ_STATUS = "#天骄状态"
 CMD_TJ_FIGHT = "#讨伐天骄"
+CMD_TJ_OPEN = "#开启天骄"
+CMD_TJ_CLOSE = "#关闭天骄"
+CMD_TJ_REFEED = "#反哺炼化"
+CMD_TJ_TRAIN_USE = "#消耗天机历练符"
+CMD_TJ_SCENT_USE = "#消耗万里定位符"
 CMD_TAINT_SHOW = "#查看污损"
 CMD_TAINT_FIX = "#修复污损"
 CMD_STONE_LEDGER = "#源石账本"
@@ -3261,6 +3266,9 @@ class ZhutianPlugin(Star):
                         if dark_notes:
                             await self._push_to_subscribers("game", "\n".join(dark_notes))
                         await self._forbidden_event_tick(rev_mod.world_year_of(st))
+                        if getattr(self, "_tianjiao_battle_lock", None) is not None:
+                            await self._tianjiao_reincarnation_tick(now)
+                            await self._flush_pending_tianjiao_notices()
                 except Exception as exc:
                     logger.warning(f"[zhutian] 时代推送轮询异常：{exc}")
         except asyncio.CancelledError:
@@ -3322,8 +3330,137 @@ class ZhutianPlugin(Star):
         """
         event_text = await self._realm_event_era_tick(
             int(world_year), float(now), notify=True)
+        tianjiao_text = ""
+        if getattr(self, "_tianjiao_battle_lock", None) is not None:
+            tianjiao_text = await self._tianjiao_growth_tick(int(world_year), float(now))
         await self._xg_world(world_year=int(world_year), notify=False)
-        return event_text
+        return "\n\n".join(text for text in (event_text, tianjiao_text) if text)
+
+    async def _tianjiao_growth_tick(self, world_year: int, now: float) -> str:
+        """Apply source Tianjiao growth once for a world-year tick.
+
+        The JS task runs every era tick: recovery and Huayunfei/Overlord
+        evolution are checked each time, while breakthrough and self-strength
+        attempts are internally limited to 3000-world-year milestones. Runtime
+        profiles live in ``tianjiao_state`` so the static content tables stay
+        immutable and a status watermark makes retries idempotent.
+        """
+        try:
+            year = int(world_year)
+        except (TypeError, ValueError, OverflowError):
+            return ""
+        if year <= 0:
+            return ""
+        raw_era_index = era_mod.state_of(year).get("index", 2)
+        era_index = max(0, min(4, int(2 if raw_era_index is None else raw_era_index)))
+        context = {
+            "eraIndex": era_index,
+            "cultivationLevels": self.content.table("Level/练气境界") or [],
+            "physiqueLevels": self.content.table("Level/炼体境界") or [],
+            "secretLevels": self.content.table("Level/秘境体系") or [],
+            "ancientLevels": self.content.table("Level/仙古今世法") or [],
+            "flowerLevels": self.content.table("Level/花粉进化路体系") or [],
+            "talentList": self.content.table("item/灵根列表") or [],
+            "equipmentList": self.content.table("item/装备列表") or [],
+            "specialEquipmentList": self.content.table("item/特殊装备列表") or [],
+            "imperialWeaponList": self.content.table("item/帝兵列表") or [],
+            "techniqueList": [],
+        }
+        for table_name in ("item/功法列表", "Timelimit/限定功法",
+                           "item/时空功法", "item/玩家自创帝经"):
+            rows = self.content.table(table_name) or []
+            if isinstance(rows, list):
+                context["techniqueList"].extend(row for row in rows
+                                                if isinstance(row, Mapping))
+        for category in ("atk", "def", "heal"):
+            context["techniqueList"].extend(
+                row for row in (self._battle_skill_tables().get(category) or [])
+                if isinstance(row, Mapping))
+
+        recovery_notices: list[str] = []
+        secret_notices: list[str] = []
+        ancient_notices: list[str] = []
+        bloodline_notices: list[str] = []
+        improvement_notices: list[str] = []
+        changed = False
+        async with self._tianjiao_battle_lock:
+            world = tj_mod.world_ensure(await self.db.get_tianjiao())
+            rows = self._tianjiao_rows()
+            for row in rows:
+                name = str(row.get("name") or row.get("名号") or "").strip()
+                if not name:
+                    continue
+                boss = tj_mod.boss_of(world, name)
+                profile = tj_mod.runtime_row(row, boss)
+                # Existing ported settlement stores status fields on profile;
+                # keep that shape while deriving liveness from the shared boss
+                # lease so a dead/escaped Tianjiao cannot grow off-screen.
+                profile["isAlive"] = tj_mod.blocked_until(boss) <= now
+                profile.setdefault("currentHP", max(1.0, tj_mod.hp_pct_of(boss) * 100.0))
+                report = tj_mod.apply_world_year_growth(
+                    profile, profile, year, context,
+                    rng=random.Random(f"tianjiao-growth:{name}:{year}"))
+                if report.get("processed"):
+                    boss["profile"] = profile
+                    changed = True
+                    if report.get("recovered"):
+                        recovered = report["recovered"]
+                        try:
+                            boss["hp_pct"] = max(0.0, min(1.0, float(profile.get("currentHP", 0) or 0) / 100.0))
+                        except (TypeError, ValueError, OverflowError):
+                            pass
+                        recovery_notices.append(
+                            f"  {name} 养伤千载，自【{recovered.get('type') or '道心受创'}】中走出，"
+                            f"气血恢复到 {float(recovered.get('currentHP', 0) or 0):g}%。")
+                    breakthrough = report.get("breakthrough")
+                    if isinstance(breakthrough, Mapping):
+                        field = str(breakthrough.get("field") or "")
+                        if field == "mijinglevel_id":
+                            secret_notices.append(
+                                f"  {name} 闭关五千年，自【{breakthrough.get('oldRealm')}】"
+                                f"证得【{breakthrough.get('newRealm')}】！")
+                        elif field == "xiangulevel_id":
+                            ancient_notices.append(
+                                f"  {name} 历经磨劫，自【{breakthrough.get('oldRealm')}】"
+                                f"蜕变至【{breakthrough.get('newRealm')}】！")
+                    bloodline = report.get("bloodline")
+                    if isinstance(bloodline, Mapping):
+                        bloodline_notices.append(
+                            f"  {name}：{bloodline.get('message') or '血脉本源发生蜕变'}。")
+                    improvements = report.get("improvements") or []
+                    if improvements:
+                        improvement_notices.append(
+                            f"  {name}：{'；'.join(str(item) for item in improvements)}")
+            blocks: list[str] = []
+            if recovery_notices:
+                blocks.append("\n".join(["【天骄伤愈·再临天下】", *recovery_notices]))
+            if secret_notices:
+                blocks.append("\n".join([
+                    "【遮天秘境·天骄证道】",
+                    "北斗星域，道韵流转，诸天骄于秘境道途中再破关隘！",
+                    *secret_notices,
+                ]))
+            if ancient_notices:
+                blocks.append("\n".join([
+                    "【仙古纪元·神子蜕变】",
+                    "下界八域，血气冲霄，仙古路上的神子们历劫蜕变！",
+                    *ancient_notices,
+                ]))
+            if improvement_notices:
+                blocks.append("\n".join(["【三千年积累·天骄自强】", *improvement_notices]))
+            if bloodline_notices:
+                blocks.append("\n".join(["【天骄血脉·本源蜕变】", *bloodline_notices]))
+            message = "\n\n".join(blocks)
+            if message:
+                self._tj_queue_notice(world, f"growth:{year}", message)
+            if changed:
+                async with self.db.transaction():
+                    await self.db.save_tianjiao(world)
+
+        if not message:
+            return ""
+        await self._flush_pending_tianjiao_notices()
+        return message
 
     async def _realm_event_candidate_context(self, world_year: int,
                                              now: float | None = None
@@ -5100,6 +5237,10 @@ class ZhutianPlugin(Star):
 
     def _item_card(self, doc: PlayerDoc, name: str):
         name = str(name or "")
+        private = doc.ext.get("tianjiao_private_equipment")
+        private_card = private.get(name) if isinstance(private, Mapping) else None
+        if isinstance(private_card, Mapping):
+            return dict(private_card)
         item = (dt_mod.item_card(doc, name)
                 or xt_mod.eternal_item_card(doc, name)
                 or dzl_mod.item_card(doc, name)
@@ -20265,6 +20406,15 @@ class ZhutianPlugin(Star):
                     xt_mod.set_world(cal, world)
                     rev_mod.mark_treasure_rewarded(ev, event, winner_uid)
                     lines.append(f"{tianjiao_name} 夺得先天至宝【{treasure}】，可前往讨伐夺回。")
+                    self._tj_queue_notice(
+                        tianjiao_world,
+                        f"treasure-taken:{event.get('id') or tianjiao_name}:{treasure}",
+                        "\n".join((
+                            "【至宝易主·天骄夺宝】",
+                            f"「{treasure}」择主之争尘埃落定——{tianjiao_name}力压群雄，夺得先天至宝【{treasure}】！",
+                            "天骄持宝，实力陡增，诸天修士皆可前往讨伐夺回！",
+                            "「先天灵宝，有德者居之——今日当归我！」",
+                        )))
                 else:
                     lines.append(f"【{treasure}】本体已有归属，本次天骄择主未覆盖现有持有人。")
                 rev_mod.mark_treasure_rewarded(ev, event, winner_uid)
@@ -22153,7 +22303,9 @@ class ZhutianPlugin(Star):
                 description = (description + "；购买后引动先天至宝出世").strip("；")
             elif action == "era":
                 description = (description + "；购买后直接增加纪元积累").strip("；")
-            elif action not in ("item", "clue", "era"):
+            elif action == "tianjiao":
+                description = (description + "；随机锁定一位天骄的 24 小时踪迹").strip("；")
+            elif action not in ("item", "clue", "era", "tianjiao"):
                 status = "暂未开放"
             rows.append({
                 "name": str(product.get("name") or "未知商品"),
@@ -22197,9 +22349,18 @@ class ZhutianPlugin(Star):
             return
         st = endless.state_of(doc)
         now = time.time()
+        runtime_rows = []
+        for row in self._tianjiao_rows():
+            name = str(row.get("name") or row.get("名号") or "").strip()
+            if not name:
+                continue
+            boss = tj_mod.boss_of(await self._tj_world(), name)
+            runtime_rows.append(tj_mod.runtime_row(row, boss))
         ok, msg, st2, items = endless.buy_shop(
             st, ident.strip(), qty, now, self._endless_shop(), endless.celestial_of(now),
-            era_doc=doc,
+            era_doc=doc, player_doc=doc, tianjiao_rows=runtime_rows,
+            plane_data=self._plane_data(),
+            rng=random.Random(f"endless-tianjiao:{doc.uid}:{int(now)}:{ident.strip()}"),
         )
         if not ok:
             yield event.plain_result(msg)
@@ -25509,6 +25670,353 @@ class ZhutianPlugin(Star):
     async def _tj_world(self) -> dict:
         return tj_mod.world_ensure(await self.db.get_tianjiao())
 
+    @staticmethod
+    def _tj_queue_notice(world: dict, notice_id: str, text: str) -> None:
+        if not str(notice_id or "").strip() or not str(text or "").strip():
+            return
+        pending = world.get("pending_notices")
+        pending = list(pending) if isinstance(pending, list) else []
+        if any(isinstance(item, Mapping) and str(item.get("id") or "") == notice_id
+               for item in pending):
+            return
+        pending.append({"id": str(notice_id), "text": str(text)})
+        world["pending_notices"] = pending[-48:]
+
+    @staticmethod
+    def _tj_treasure_rebirth_notice(name: str, treasure: str, generation: int) -> tuple[str, str]:
+        return (
+            f"treasure-rebirth:{name}:{treasure}:{int(generation)}",
+            "\n".join((
+                "【至宝重出预告】",
+                f"先天至宝【{treasure}】随天骄真灵没入轮回，已重新遁入诸天！",
+                "混沌未分，机缘待定——下一次出世，诸天修士皆可再争！",
+                "「灵宝有灵，自择其主」",
+            )),
+        )
+
+    async def _flush_pending_tianjiao_notices(self) -> None:
+        """Deliver durable Tianjiao announcements and keep failed routes queued."""
+        world = await self._tj_world()
+        pending = list(world.get("pending_notices") or [])
+        for notice in pending:
+            if not isinstance(notice, Mapping):
+                continue
+            notice_id = str(notice.get("id") or "")
+            if not notice_id:
+                continue
+            delivered = await self._push_to_subscribers("game", str(notice.get("text") or ""))
+            if not delivered:
+                return
+            async with self._tianjiao_battle_lock:
+                latest = await self._tj_world()
+                latest["pending_notices"] = [
+                    item for item in (latest.get("pending_notices") or [])
+                    if not isinstance(item, Mapping) or str(item.get("id") or "") != notice_id
+                ]
+                async with self.db.transaction():
+                    await self.db.save_tianjiao(latest)
+
+    async def _tianjiao_reincarnation_tick(self, now: float) -> None:
+        """Restore due Tianjiao lives and queue the source-style return notice."""
+        changed = False
+        async with self._tianjiao_battle_lock:
+            world = await self._tj_world()
+            for row in self._tianjiao_rows():
+                name = str(row.get("name") or row.get("名号") or "").strip()
+                if not name:
+                    continue
+                boss = tj_mod.boss_of(world, name)
+                try:
+                    revive_at = float(boss.get("alive_until", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    revive_at = 0.0
+                if revive_at <= 0 or revive_at > float(now):
+                    continue
+                profile = boss.get("profile") if isinstance(boss.get("profile"), dict) else {}
+                profile["currentHP"] = 100.0
+                profile["isAlive"] = True
+                for key in ("本世败绩", "isHealing", "养伤", "下次自强倍率",
+                            "下次证道阻断", "护身法宝已碎"):
+                    profile.pop(key, None)
+                boss["profile"] = profile
+                boss["hp_pct"] = 1.0
+                boss["alive_until"] = 0.0
+                life = max(1, int(profile.get("轮回世数", 1) or 1))
+                title = str(profile.get("轮回称号") or "轮回者")
+                notice = "\n".join((
+                    "【轮回钟鸣·转世归来】",
+                    f"第{life}世·{title}，{name}！",
+                    "道身崩灭处，一点真灵不灭；轮回深处，昔年印记重新亮起。",
+                    "万载积累尽散，神骨道胎重铸，这一世自原点再踏征途。",
+                    "旧世因果俱消，新敌四起，诸天修士当心，天骄已归来！",
+                    "「纵死一次，大道不灭」",
+                ))
+                self._tj_queue_notice(
+                    world, f"reincarnation:{name}:{int(revive_at)}", notice)
+                changed = True
+            if changed:
+                async with self.db.transaction():
+                    await self.db.save_tianjiao(world)
+
+    async def _tj_clear_all_hatred(self, names: set[str]) -> int:
+        changed = []
+        for raw in await self.db.all_players():
+            doc = PlayerDoc(**raw)
+            table = doc.ext.get("tianjiao_hatred")
+            if not isinstance(table, Mapping) or not names.intersection(str(key) for key in table):
+                continue
+            doc.ext["tianjiao_hatred"] = {
+                str(key): value for key, value in table.items() if str(key) not in names
+            }
+            changed.append(doc)
+        if changed:
+            async with self.db.transaction():
+                for doc in changed:
+                    await self.db.save_player(doc.model_dump())
+        return len(changed)
+
+    @filter.command(CMD_TJ_OPEN)
+    @_serialized_tianjiao_command
+    async def handle_tj_open(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.is_admin:
+            yield event.plain_result("此操作仅限机器人管理员。")
+            return
+        world = await self._tj_world()
+        names = {str(row.get("name") or "") for row in self._tianjiao_rows() if row.get("name")}
+        for name in names:
+            boss = tj_mod.boss_of(world, name)
+            boss.update({"hp_pct": 1.0, "alive_until": 0.0, "escaped_until": 0.0,
+                         "contrib": {}, "innate_treasure": boss.get("innate_treasure", "")})
+            profile = boss.get("profile") if isinstance(boss.get("profile"), dict) else None
+            if profile is not None:
+                tj_mod.reset_reincarnation_status(profile)
+                profile["currentHP"] = 100.0
+                profile["isAlive"] = True
+        world["enabled"] = True
+        cleared = await self._tj_clear_all_hatred(names)
+        async with self.db.transaction():
+            await self.db.save_tianjiao(world)
+        yield event.plain_result(f"【位面天骄·已开启】已重置 {len(names)} 位天骄血量与贡献，并清理 {cleared} 份仇恨记录。")
+
+    @filter.command(CMD_TJ_CLOSE)
+    @_serialized_tianjiao_command
+    async def handle_tj_close(self, event: AstrMessageEvent):
+        if not self._allowed(event):
+            return
+        if not event.is_admin:
+            yield event.plain_result("此操作仅限机器人管理员。")
+            return
+        world = await self._tj_world()
+        names = {str(row.get("name") or "") for row in self._tianjiao_rows() if row.get("name")}
+        for name in names:
+            boss = tj_mod.boss_of(world, name)
+            boss["hp_pct"] = 1.0
+            boss["alive_until"] = 0.0
+            boss["escaped_until"] = 0.0
+            boss["contrib"] = {}
+        world["enabled"] = False
+        cleared = await self._tj_clear_all_hatred(names)
+        async with self.db.transaction():
+            await self.db.save_tianjiao(world)
+        yield event.plain_result(f"【位面天骄·已关闭】挑战已暂停，并清理 {cleared} 份仇恨记录；再次开启会重置共享血量。")
+
+    @staticmethod
+    def _tj_materialize_relic_drops(doc: PlayerDoc, drops: Mapping[str, int], rng) -> tuple[dict[str, int], list[str]]:
+        """Convert the original special "随机遗珍" drop into relic-bag records."""
+        items = dict(drops or {})
+        try:
+            requested = max(0, int(items.pop("随机遗珍", 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            requested = 0
+        if not requested:
+            return items, []
+        state = relic_mod.state_of(doc)
+        made: list[str] = []
+        rejected = 0
+        for _ in range(requested):
+            try:
+                relic = relic_mod.roll_fish_king("圣墟大宇宙", rng)
+                state = relic_mod.add(state, relic)
+                made.append(f"{relic['quality']}·{relic['set']}")
+            except (ValueError, KeyError, TypeError):
+                rejected += 1
+        relic_mod.set_state(doc, state)
+        notes = []
+        if made:
+            notes.append(f"随机遗珍入背包×{len(made)}（{'、'.join(made)}）")
+        if rejected:
+            notes.append(f"遗珍背包已满，{rejected} 件随机遗珍未能入包")
+        return items, notes
+
+    def _tj_apply_suiyun_drop_multiplier(self, doc: PlayerDoc,
+                                         drops: Mapping[str, int]) -> dict[str, int]:
+        """Apply original Suiyun loot scaling per drop, keeping unique items at ×1."""
+        output: dict[str, int] = {}
+        for name, amount in (drops or {}).items():
+            item = self._item_card(doc, str(name))
+            multiplier = suiyun_mod.loot_multiplier(doc, item)
+            output[str(name)] = max(0, int(amount or 0)) * multiplier
+        return {name: amount for name, amount in output.items() if amount > 0}
+
+    def _tj_registered_gongfa_names(self) -> set[str]:
+        names = {str(row.get("name") or "").strip()
+                 for row in self.item_index.values()
+                 if isinstance(row, Mapping) and row.get("class") == "功法"}
+        for table_name in ("item/功法列表", "Timelimit/限定功法", "item/玩家自创帝经",
+                           "item/技能组/攻击技能", "item/技能组/防御技能",
+                           "item/技能组/治疗技能", "item/技能组/复活技能"):
+            rows = self.content.table(table_name) or []
+            if isinstance(rows, list):
+                names.update(str(row.get("name") or "").strip()
+                             for row in rows if isinstance(row, Mapping)
+                             and row.get("class") == "功法")
+        names.discard("")
+        return names
+
+    @filter.command(CMD_TJ_REFEED, "反哺炼化 装备名")
+    @_serialized_player_command
+    async def handle_tj_refeed(self, event: AstrMessageEvent, arg: str = ""):
+        """Return half of a Tianjiao imitation's ratios to its equipped source gear."""
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        source_name = command_tail(self._msg_of(event), (CMD_TJ_REFEED,), arg).strip()
+        if not source_name:
+            yield event.plain_result(f"格式：{CMD_TJ_REFEED} 装备名（需先穿戴本体装备）。")
+            return
+        inventory = await self.db.get_inventory(doc.uid)
+        ok, message, result = tj_mod.refeed_imitation(
+            doc, source_name, inventory, lambda name: self._item_card(doc, name))
+        if not ok:
+            yield event.plain_result(message)
+            return
+        imitation_name = str(result.get("imitation_name") or "")
+        if not imitation_name:
+            yield event.plain_result("仿制装备记录缺少物品名，未消耗任何物品。")
+            return
+        updated = result.get("item")
+        overrides = doc.ext.get("equipment_recast_overrides")
+        overrides = dict(overrides) if isinstance(overrides, Mapping) else {}
+        if isinstance(updated, Mapping):
+            overrides[source_name] = dict(updated)
+            doc.ext["equipment_recast_overrides"] = overrides
+        removed = False
+        async with self.db.transaction():
+            removed = await self.db.remove_item(doc.uid, imitation_name, 1)
+            if removed:
+                await self.db.save_player(doc.model_dump())
+        if not removed:
+            yield event.plain_result("仿制装备库存已变化，本次反哺未扣除物品。")
+            return
+        yield event.plain_result(message)
+
+    @filter.command(CMD_TJ_TRAIN_USE, "消耗天机历练符 [数量]")
+    @_serialized_player_command
+    async def handle_tj_training_talisman(self, event: AstrMessageEvent, arg: str = ""):
+        """Consume Tianji training talismans using the original four-track formula."""
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        raw = command_tail(self._msg_of(event), (CMD_TJ_TRAIN_USE,), arg).replace("*", " ").strip()
+        try:
+            quantity = int(raw or "1")
+        except ValueError:
+            yield event.plain_result(f"格式：{CMD_TJ_TRAIN_USE} 数量（默认 1）。")
+            return
+        if quantity < 1 or quantity > 999:
+            yield event.plain_result("消耗数量需在 1 至 999 之间。")
+            return
+        inventory = await self.db.get_inventory(doc.uid)
+        held = int(inventory.get("天机历练符", 0) or 0)
+        if held < quantity:
+            yield event.plain_result(f"天机历练符不足：需要 {quantity} 张，当前 {held} 张。")
+            return
+        from .core import extra_cultivation as extra_mod
+        levels = extra_mod.levels_of(doc)
+        qi = max(1, int(doc.realm_index) + 1)
+        body = max(1, int(doc.physique_index) + 1)
+        mijing = max(1, int(levels.get("mijing", 1) or 1))
+        xiangu = max(1, int(levels.get("xiangu", 1) or 1))
+        try:
+            luck = float(doc.ext.get("luck", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            luck = 0.0
+        double_chance = min(0.5, max(0.05, 0.2 + luck))
+        rng = random.Random(f"{doc.uid}:tianji-training:{int(time.time())}")
+        cultivation = blood = doubled = 0
+        for _ in range(quantity):
+            cultivation_base = int(2000 + 10000 * qi ** 2 * mijing * xiangu * (2 + rng.random()))
+            blood_base = int(2000 + 10000 * body ** 2 * mijing * xiangu * (2 + rng.random()))
+            factor = 2 if rng.random() < double_chance else 1
+            cultivation += cultivation_base * factor
+            blood += blood_base * factor
+            doubled += int(factor == 2)
+        doc.exp += cultivation
+        wallet_mod.set_xueqi(doc, wallet_mod.xueqi(doc) + blood)
+        removed = False
+        async with self.db.transaction():
+            removed = await self.db.remove_item(doc.uid, "天机历练符", quantity)
+            if removed:
+                await self.db.save_player(doc.model_dump())
+        if not removed:
+            yield event.plain_result("天机历练符库存已变化，本次未结算。")
+            return
+        blessing = (f"天机赐福触发 {doubled} 次，收益翻倍。"
+                    if doubled else f"本次未触发天机赐福（单张概率 {double_chance:.0%}）。")
+        yield event.plain_result(
+            f"【天机历练·符引神藏】\n消耗天机历练符×{quantity}，"
+            f"获得修为 {_format_game_number(cultivation)}、血气 {_format_game_number(blood)}。\n{blessing}")
+
+    @filter.command(CMD_TJ_SCENT_USE, "消耗万里定位符")
+    @_serialized_player_command
+    async def handle_tianjiao_scent_talisman(self, event: AstrMessageEvent, arg: str = ""):
+        """Activate the original three-use, single-target Tianjiao scent seal."""
+        if not self._allowed(event):
+            return
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        raw = command_tail(self._msg_of(event), (CMD_TJ_SCENT_USE,), arg).replace("*", " ").strip()
+        try:
+            quantity = int(raw or "1")
+        except ValueError:
+            quantity = 0
+        if quantity != 1:
+            yield event.plain_result(f"{CMD_TJ_SCENT_USE} 不可叠加使用，请一次消耗一张。")
+            return
+        current = doc.ext.get("万里追息")
+        if isinstance(current, Mapping) and int(current.get("remaining", 0) or 0) > 0:
+            yield event.plain_result(
+                f"追息印仍在生效：已锁定 {current.get('target') or '待定天骄'}，"
+                f"剩余 {int(current.get('remaining', 0) or 0)} 次免线索讨伐。")
+            return
+        inventory = await self.db.get_inventory(doc.uid)
+        if int(inventory.get("万里定位符", 0) or 0) < 1:
+            yield event.plain_result("纳戒中没有万里定位符。")
+            return
+        doc.ext["万里追息"] = {"target": "", "remaining": 3, "activatedAt": time.time()}
+        removed = False
+        async with self.db.transaction():
+            removed = await self.db.remove_item(doc.uid, "万里定位符", 1)
+            if removed:
+                await self.db.save_player(doc.model_dump())
+        if not removed:
+            yield event.plain_result("万里定位符库存已变化，本次未激活。")
+            return
+        yield event.plain_result(
+            "【万里定位符·追息印成】\n符火化作三缕无形道纹，悬于识海。\n"
+            "下一次没有有效踪迹时讨伐天骄，将锁定其气息；该目标连续三次讨伐无需线索与坐标。\n"
+            "讨伐冷却、境界限制与天骄复活时间仍然生效。")
+
     async def _tj_trace_for(self, doc: PlayerDoc, row: Mapping,
                             now: float) -> tuple[dict | None, str]:
         name = str(row.get("name") or row.get("名号") or "")
@@ -25606,12 +26114,13 @@ class ZhutianPlugin(Star):
         done = set(doc.ext.get("tianjiao_defeated") or [])
         for i, r in enumerate(rows, 1):
             boss = tj_mod.boss_of(world, r["name"])
+            display_row = tj_mod.runtime_row(r, boss)
             status = tj_mod.status_of(boss, now)
             hp = tj_mod.hp_pct_of(boss)
             mark = " ✅" if r["name"] in done else ""
             trace, trace_source = await self._tj_trace_for(doc, r, now)
             trace_text = self._tj_trace_text(trace, now)
-            lines.append(f"{i}. {r['name']}{mark}｜{self._tj_realm_name(r)}｜"
+            lines.append(f"{i}. {r['name']}{mark}｜{self._tj_realm_name(display_row)}｜"
                          f"{status}｜气血 {hp:.0%}｜赏 {_format_game_number(int(r['reward']))}｜"
                          f"踪迹 {trace_text}{'（公开活动）' if trace_source == 'public' else ''}")
         left = self._tj_cd_left(doc, now)
@@ -25634,6 +26143,7 @@ class ZhutianPlugin(Star):
             lines = ["--- 所有位面天骄状态 ---"]
             for row in self._tianjiao_rows():
                 boss = tj_mod.boss_of(world, row["name"])
+                display_row = tj_mod.runtime_row(row, boss)
                 trace, source = await self._tj_trace_for(doc, row, now)
                 profile = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
                 extra = []
@@ -25646,7 +26156,7 @@ class ZhutianPlugin(Star):
                     imitation = profile.get("参悟仿制")
                     extra.append(f"仿制:{imitation.get('仿制名', '已参悟') if isinstance(imitation, Mapping) else '已参悟'}")
                 lines.append(
-                    f"{row['name']}｜境界 {self._tj_realm_name(row)}｜"
+                    f"{row['name']}｜境界 {self._tj_realm_name(display_row)}｜"
                     f"状态 {tj_mod.status_of(boss, now)}｜气血 {tj_mod.hp_pct_of(boss):.0%}｜"
                     f"踪迹 {self._tj_trace_text(trace, now)}"
                     f"{'（公开活动）' if source == 'public' else ''}"
@@ -25812,6 +26322,9 @@ class ZhutianPlugin(Star):
             return
         now = time.time()
         world = await self._tj_world()
+        if not bool(world.get("enabled", True)):
+            yield event.plain_result("位面天骄挑战当前已关闭，暂不能讨伐。")
+            return
         boss = tj_mod.boss_of(world, row["name"])
         # Keep the battle snapshot on the mutable reincarnation profile.  The
         # canonical content row is only the initial template; after a rebirth
@@ -25836,7 +26349,12 @@ class ZhutianPlugin(Star):
             return
         ideal = self._tj_ideal_authority(doc)
         trace, trace_source = await self._tj_trace_for(doc, row, now)
-        if not ideal and not trace:
+        scent = doc.ext.get("万里追息") if isinstance(doc.ext.get("万里追息"), Mapping) else None
+        scent_active = bool(scent and int(scent.get("remaining", 0) or 0) > 0)
+        if scent_active and scent.get("target") and str(scent.get("target")) != row["name"]:
+            scent_active = False
+        uses_scent = bool(not ideal and scent_active and not trace)
+        if not ideal and not trace and not uses_scent:
             yield event.plain_result(
                 f"你尚未找到{row['name']}的踪迹。先 #打听天机 {row['name']} 位置"
                 f"（或请道友 #神识共享天骄位置 {row['name']} @你）。")
@@ -25864,6 +26382,11 @@ class ZhutianPlugin(Star):
             yield event.plain_result("还是先疗伤吧，别急着参战了。")
             return
 
+        # Keep the pre-fight hatred snapshot for the original low-HP protector
+        # trigger.  The live hatred value changes after the battle result is
+        # applied, so do not derive this chance from the post-fight profile.
+        hatred_before_fight = tj_mod.hatred_of(doc, row["name"])
+
         # 原版 WorldBossBattle2 separates independent Tianjiao (位面 2/2.5/7)
         # from ordinary realm suppression.  Ordinary opponents fight at 5x
         # full strength, 3x in the near-realm band, and reject a larger gap
@@ -25888,41 +26411,248 @@ class ZhutianPlugin(Star):
             return
 
         st = self._stats(doc)
+        if uses_scent:
+            scent = dict(scent)
+            scent["target"] = row["name"]
+            scent["remaining"] = max(0, int(scent.get("remaining", 0) or 0) - 1)
+            if scent["remaining"] <= 0:
+                d_scent = doc.model_copy(deep=True)
+                d_scent.ext.pop("万里追息", None)
+                doc = d_scent
+            else:
+                d_scent = doc.model_copy(deep=True)
+                d_scent.ext["万里追息"] = scent
+                doc = d_scent
+            st = self._stats(doc)
+        # Source-stone field is a per-player, exact-coordinate PVE bonus.  It
+        # is consumed once when this Tianjiao PVE starts; the same boosted
+        # snapshot is then carried into any protector sub-battle.
+        source_field_note = ""
+        hp_before_pve_bonuses = int(hp_cur)
+        source_combatant = {
+            "atk": int(st.atk), "defense": int(st.defense),
+            "hp": int(hp_cur), "hp_max": int(hp_max),
+        }
+        legacy_field = oe_mod.migrate_legacy_global_source_field(
+            doc, await self.db.get_calamity(), now)
+        source_field_ok, source_field_msg, _source_field = oe_mod.consume_source_stone_field(
+            doc, source_combatant, now)
+        if legacy_field:
+            source_field_note = "旧版源石场已转入该玩家的源石场记录。"
+        if source_field_ok:
+            source_field_note = (source_field_note + "\n" if source_field_note else "") + source_field_msg
+            hp_cur = int(source_combatant["hp"])
+            hp_max = int(source_combatant["hp_max"])
         pct = tj_mod.hp_pct_of(boss)
-        opponent_source = ({"atk": st.atk, "defense": st.defense, "hp_max": hp_max}
+        opponent_source = ({"atk": source_combatant["atk"],
+                           "defense": source_combatant["defense"],
+                           "hp_max": source_combatant["hp_max"]}
                            if not independent else combat_row)
         battle_profile = tj_mod.original_opponent_profile(
             opponent_source, combat_row, multiplier=battle_multiplier,
             independent_stats=independent)
         combat_max_hp = max(1, int(battle_profile["hp"]))
         foe_hp = max(1, int(combat_max_hp * pct))
-        me = battle.Unit(doc.name or doc.uid[:8], int(st.atk), int(st.defense), int(hp_cur), float(st.bao))
+        story_state = story_npc.state_of(doc)
+        formation_mods, used_formations = story_npc.battle_mods(story_state)
+        learned_gongfa = doc.ext.get("gongfa") or (
+            (doc.ext.get("legacy_source") or {}).get("学习的功法")
+            if isinstance(doc.ext.get("legacy_source"), Mapping) else ())
+        learned_gongfa = {str(value) for value in learned_gongfa} \
+            if isinstance(learned_gongfa, (list, tuple, set)) else set()
+        formation_boost = (0.1 if source_field_ok else 0.0) + (
+            0.15 if "组字秘" in learned_gongfa else 0.0)
+        player_atk = int(source_combatant["atk"])
+        player_bao = float(st.bao)
+        if formation_mods.get("atk_mult"):
+            player_atk = max(1, math.floor(player_atk * (
+                float(formation_mods["atk_mult"]) + formation_boost * 2)))
+            player_bao = min(1.0, player_bao + 0.2 + formation_boost / 2)
+        foe_atk = int(battle_profile["atk"])
+        foe_defense = int(battle_profile["defense"])
+        enemy_mod = formation_mods.get("enemy")
+        if isinstance(enemy_mod, Mapping):
+            foe_atk = max(1, math.floor(foe_atk * max(
+                0.0, float(enemy_mod.get("atk", 1.0) or 0) - formation_boost)))
+            foe_defense = max(0, math.floor(foe_defense * max(
+                0.0, float(enemy_mod.get("def", 1.0) or 0) - formation_boost)))
+        me = battle.Unit(doc.name or doc.uid[:8], player_atk,
+                         int(source_combatant["defense"]), int(hp_cur), player_bao)
         foe = battle.Unit(combat_row.get("name") or row["name"],
-                          int(battle_profile["atk"]),
-                          int(battle_profile["defense"]),
+                          foe_atk,
+                          foe_defense,
                           foe_hp, 0.05)
         rng = random.Random(f"{doc.uid}:{row['name']}:{now}:{tj_mod.hatred_of(doc, row['name'])}")
-        winner, log, a_hp, b_hp = battle.spar_full(me, foe, rng)
+        winner, log, a_hp, b_hp = battle.spar_full(
+            me, foe, rng, skip_first=(1,) if formation_mods.get("stun") else ())
         d = doc.model_copy(deep=True)
+        if used_formations:
+            d.ext["story"] = story_state
+            if "组字秘" in learned_gongfa:
+                trib.settle_battle_proficiency(d, ["组字秘"], now)
         d.ext["hp"] = max(0, int(a_hp))
         tj_mod.mark_fight(d, now)
-        # Every resolved fight grants the original resource bundle and normal
-        # drop table.  The terminal branch adds special drops below.
-        fight_rewards = tj_mod.grant_fight_rewards(d, winner == 0)
-        normal_drops = tj_mod.roll_tianjiao_drops(combat_row, rng)
-        wx = wenxian.system_of(d)
-        wenxian.record_weekly(wx, "tianjiao", 1, now)
-        d.ext["wenxian"] = wx
-        damage = max(0, min(foe_hp - int(b_hp), int(combat_max_hp * 0.4)))   # 单场至多削 40%
+        # 原版固定按胜负推进天骄共享血条；战斗实际伤害只用于贡献榜。
+        # 诛仙四剑与岁云常青同级，二者不叠加。
+        pangu_state = xt_mod.state_of(doc, now)
+        pangu_flag_until = float((pangu_state.get("flags") or {}).get("盘古开天待用", 0) or 0)
+        pangu_active = bool(xt_mod.has(doc, "盘古幡") and pangu_flag_until > now)
+        zhuxian_active = bool(xt_mod.has(doc, "诛仙四剑"))
+        suiyun_active = bool(suiyun_mod.has_tianjiao_evergreen(doc))
+        fixed_progress = (40 if (zhuxian_active or suiyun_active) else 20) if winner == 0 else (
+            2 if (zhuxian_active or suiyun_active) else 1)
+        talisman_result: dict[str, Any] = {"triggered": False}
+        pangu_shattered = False
+        if winner == 0:
+            # 原版只在玩家胜利、固定进度结算前检查护体法宝；触发后回血
+            # 10%~20%，并跳过本场固定扣血。
+            boss["currentHP"] = max(0.0, min(100.0, pct * 100.0))
+            if pangu_active:
+                pangu_live_state = xt_mod.state_of(d, now)
+                pangu_live_state.setdefault("flags", {}).pop("盘古开天待用", None)
+                pangu_live_state.setdefault("flags", {})["盘古洗劫翻倍待用"] = now + 24 * 3600
+                xt_mod.save(d, pangu_live_state)
+                pangu_shattered = tj_mod.try_pangu_shatter_talisman(boss, True, rng)
+            talisman_result = tj_mod.roll_protective_talisman(boss, row["name"], now, rng)
+            if talisman_result.get("triggered"):
+                boss["hp_pct"] = max(0.0, min(1.0, float(boss.get("currentHP", 0) or 0) / 100.0))
+        progress = 0 if talisman_result.get("triggered") else fixed_progress
+        damage = max(0, min(foe_hp - int(b_hp), int(combat_max_hp * 0.4)))
         if pct <= 0:
             damage = 0
         max_hp = combat_max_hp
-        new_pct = max(0.0, pct - damage / max_hp)
+        # A successful protective talisman heals before skipping progress; use
+        # its recovered shared HP as the next battle baseline instead of the
+        # pre-heal snapshot.
+        progress_base_pct = tj_mod.hp_pct_of(boss) if talisman_result.get("triggered") else pct
+        new_pct = max(0.0, progress_base_pct - progress / 100.0)
+        # Calculate win resources without applying them yet.  The source returns
+        # early when a protector defeats the challenger or saves the Tianjiao.
+        reward_multiplier = pangu_active if winner == 0 else False
+        fight_rewards = tj_mod.fight_reward_values(
+            d, winner == 0, reward_multiplier=2 if reward_multiplier else 1)
+        if winner != 0:
+            fight_rewards = tj_mod.grant_fight_rewards(d, False)
+        drop_multiplier = 2 if reward_multiplier else 1
+        normal_drops = tj_mod.roll_tianjiao_drops(
+            combat_row, rng, multiplier=drop_multiplier)
+        normal_drops = self._tj_apply_suiyun_drop_multiplier(d, normal_drops)
+        normal_relic_notes: list[str] = []
+        tianjiao_arts = combat_row.get("学习的功法")
+        registered_gongfa = self._tj_registered_gongfa_names()
+        source_arts = tianjiao_arts if isinstance(tianjiao_arts, (list, tuple, set)) else ()
+        learnable_tianjiao_arts = [str(name) for name in source_arts
+                                   if str(name) in registered_gongfa]
+        mimic_note = ""
+
+        def _apply_tianjiao_mimic() -> None:
+            nonlocal mimic_note
+            if winner != 0:
+                return
+            mimic_result = tj_mod.try_learn_tianjiao_gongfa(
+                d, learnable_tianjiao_arts, rng)
+            mimic_chance = float(mimic_result.get("chance", 0) or 0)
+            if mimic_chance > 0 and mimic_result.get("ok"):
+                mimic_note = (
+                    f"【斗字秘·演化万法】战中领悟天骄功法「{mimic_result['name']}」！"
+                    f"推演概率 {mimic_chance:.2%}。")
+            elif mimic_chance > 0:
+                mimic_note = f"斗字秘推演概率：{mimic_chance:.2%}。"
+        wx = wenxian.system_of(d)
+        wenxian.record_weekly(wx, "tianjiao", 1, now)
+        d.ext["wenxian"] = wx
         total = tj_mod.add_contribution(boss, doc.uid, damage)
         tail = "\n".join([x for x in log if x.startswith("【")][:3] + [log[-1]]) if log else ""
+        if used_formations:
+            tail = (f"【黑皇阵纹·{'、'.join(used_formations)}】阵纹复苏，覆盖天骄战场。\n"
+                    + tail)
+        if source_field_note:
+            tail = (tail + "\n" if tail else "") + source_field_note
 
         if winner == 0 and new_pct <= 0:
             # W22-F2：天骄求饶判定——触发则免死（气血 1%），24h 应答
+            _protector_label, _escape, protector_chance = tj_mod.level_of(hatred_before_fight)
+            protector_lines: list[str] = []
+            if rng.random() < protector_chance:
+                protector = tj_mod.protector_profile(row["name"], rng)
+                protector_mods, protector_formations = story_npc.battle_mods(story_state)
+                protector_atk = int(protector.get("攻击", 1) or 1)
+                protector_defense = int(protector.get("防御", 1) or 1)
+                protector_enemy_mod = protector_mods.get("enemy")
+                if isinstance(protector_enemy_mod, Mapping):
+                    protector_atk = max(1, math.floor(protector_atk * max(
+                        0.0, float(protector_enemy_mod.get("atk", 1.0) or 0)
+                        - formation_boost)))
+                    protector_defense = max(0, math.floor(protector_defense * max(
+                        0.0, float(protector_enemy_mod.get("def", 1.0) or 0)
+                        - formation_boost)))
+                challenger_atk = int(source_combatant["atk"])
+                challenger_bao = float(st.bao)
+                if protector_mods.get("atk_mult"):
+                    challenger_atk = max(1, math.floor(challenger_atk * (
+                        float(protector_mods["atk_mult"]) + formation_boost * 2)))
+                    challenger_bao = min(1.0, challenger_bao + 0.2 + formation_boost / 2)
+                protector_unit = battle.Unit(
+                    str(protector.get("名号") or f"{row['name']}的护道人"),
+                    protector_atk,
+                    protector_defense,
+                    int(protector.get("当前血量", 1) or 1),
+                    float(protector.get("暴击率", 0.05) or 0.05))
+                challenger_unit = battle.Unit(
+                    doc.name or doc.uid[:8], challenger_atk,
+                    int(source_combatant["defense"]), max(1, int(a_hp)), challenger_bao)
+                protector_winner, protector_log, protector_hp, _guardian_hp = battle.spar_full(
+                    challenger_unit, protector_unit,
+                    random.Random(f"{doc.uid}:{row['name']}:protector:{int(now)}:{hatred_before_fight}"),
+                    skip_first=(1,) if protector_mods.get("stun") else ())
+                if protector_formations:
+                    d.ext["story"] = story_state
+                    if "组字秘" in learned_gongfa:
+                        trib.settle_battle_proficiency(d, ["组字秘"], now)
+                    protector_lines.append(
+                        f"【黑皇阵纹·{'、'.join(protector_formations)}】阵纹复苏，覆盖护道人战场。")
+                if protector_winner == 1:
+                    _old_h, new_h, _level_name = tj_mod.add_hatred(d, row["name"], "挑战失败")
+                    boss["hp_pct"] = min(1.0, new_pct + 0.30)
+                    d.ext["hp"] = max(1, int(hp_before_pve_bonuses * 0.1))
+                    async with self.db.transaction():
+                        await self.db.save_player(d.model_dump())
+                        await self.db.save_tianjiao(world)
+                    yield event.plain_result(
+                        f"【护道人护主】{protector.get('名号')}拦下你的追击。"
+                        f"{row['name']}恢复 30% 气血至 {boss['hp_pct']:.0%}；"
+                        f"你被击退，气血降至 {d.ext['hp']}，仇恨 +{new_h - _old_h}。")
+                    return
+                if protector_winner == 0:
+                    tj_mod.add_hatred(d, row["name"], "护道失败")
+                    # The original grants this consolation in both escape and
+                    # non-escape outcomes, before returning or resuming the kill.
+                    d.stones += 8_000
+                    account = yuanshi.system_of(d)
+                    account["amount"] = int(account.get("amount", 0) or 0) + 3_000
+                    d.ext["yuanshi"] = account
+                    escaped = tj_mod.roll_independent_escape(rng)[2]
+                    protector_lines.append(
+                        f"【护道人败北】{protector.get('名号')}被击退；"
+                        + (f"{row['name']}趁乱重伤遁走，6 小时后再现。" if escaped
+                           else f"{row['name']}遁走失败，仍在此地，气血 {new_pct:.0%}。"))
+                    if escaped:
+                        boss["hp_pct"] = 1.0
+                        boss["escaped_until"] = now + tj_mod.ESCAPE_SECONDS
+                        async with self.db.transaction():
+                            await self.db.save_player(d.model_dump())
+                            await self.db.save_tianjiao(world)
+                        yield event.plain_result(
+                            "\n".join(protector_lines)
+                            + "\n护道人战额外奖励：灵石 +8,000、源石 +3,000。")
+                        return
+            # Only continue into normal victory rewards after every original
+            # protector early-return path has been ruled out.
+            _apply_tianjiao_mimic()
+            fight_rewards = tj_mod.grant_fight_rewards(
+                d, True, reward_multiplier=2 if reward_multiplier else 1)
+            normal_drops, normal_relic_notes = self._tj_materialize_relic_drops(
+                d, normal_drops, rng)
             offer_msg, _bounty = tj_mod.maybe_offer(
                 d, row["name"], boss, now, random.Random(f"{doc.uid}:offer:{int(now)}"))
             if offer_msg:
@@ -25936,7 +26666,10 @@ class ZhutianPlugin(Star):
                                f"修为/血气 +{_format_game_number(fight_rewards['exp'])}")
                 drop_line = ("\n普通掉落：" + "、".join(f"{k}×{v}" for k, v in normal_drops.items())
                              if normal_drops else "")
+                relic_line = ("\n遗珍：" + "；".join(normal_relic_notes)
+                              if normal_relic_notes else "")
                 yield event.plain_result(offer_msg + "\n" + reward_line + drop_line
+                                         + relic_line + ("\n" + mimic_note if mimic_note else "")
                                          + ("\n" + tail if tail else ""))
                 return
             # 击杀：每场胜利资源已在 fight_rewards 结算；这里仅追加特殊
@@ -25947,7 +26680,10 @@ class ZhutianPlugin(Star):
             stones = int(fight_rewards["stones"])
             exp = int(fight_rewards["exp"])
             special_drops = tj_mod.roll_tianjiao_drops(
-                combat_row, rng, drop_key="特殊掉落")
+                combat_row, rng, drop_key="特殊掉落",
+                multiplier=drop_multiplier)
+            special_drops = self._tj_apply_suiyun_drop_multiplier(d, special_drops)
+            special_drops, special_relic_notes = self._tj_materialize_relic_drops(d, special_drops, rng)
             kill_drops = dict(normal_drops)
             for item_name, quantity in special_drops.items():
                 kill_drops[item_name] = kill_drops.get(item_name, 0) + quantity
@@ -25955,6 +26691,18 @@ class ZhutianPlugin(Star):
                 boss, combat_row, doc.uid, rng)
             for item_name, quantity in (contribution_rewards.get(doc.uid) or {}).items():
                 kill_drops[item_name] = kill_drops.get(item_name, 0) + quantity
+            profile_before_rebirth = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
+            imitation = profile_before_rebirth.get("参悟仿制") if isinstance(profile_before_rebirth, Mapping) else None
+            imitation_note = ""
+            if isinstance(imitation, Mapping):
+                imitation_card = tj_mod.imitation_item_card(imitation, d.uid)
+                private = d.ext.get("tianjiao_private_equipment")
+                private = dict(private) if isinstance(private, Mapping) else {}
+                private[str(imitation_card["name"])] = imitation_card
+                d.ext["tianjiao_private_equipment"] = private
+                imitation_name = str(imitation_card["name"])
+                kill_drops[imitation_name] = kill_drops.get(imitation_name, 0) + 1
+                imitation_note = f"【参悟仿制】夺得绑定装备「{imitation_name}」，可穿戴并使用 #反哺炼化 {imitation.get('来源装备名', '')}。"
             done = set(d.ext.get("tianjiao_defeated") or [])
             done.add(row["name"])
             d.ext["tianjiao_defeated"] = sorted(done)
@@ -25967,6 +26715,7 @@ class ZhutianPlugin(Star):
             treasure = str(boss.pop("innate_treasure", "") or "")
             treasure_lines = []
             tj_mod.on_kill(boss, doc.name or doc.uid, now, source_row=row, rng=rng)
+            tj_mod.reset_reincarnation_status(boss)
             if treasure:
                 async with self._xt_world_lock:
                     async with self.db.calamity_lock:
@@ -25988,6 +26737,9 @@ class ZhutianPlugin(Star):
                                 calamity_world, row["name"], treasure):
                             treasure_lines.append(
                                 f"【至宝遁走】先天至宝【{treasure}】随天骄道身没入轮回，重新遁入诸天。")
+                            notice_id, notice_text = self._tj_treasure_rebirth_notice(
+                                row["name"], treasure, int(boss.get("kills", 0) or 0))
+                            self._tj_queue_notice(world, notice_id, notice_text)
                         xt_mod.set_world(cal, calamity_world)
                         async with self.db.transaction():
                             await self.db.save_player(d.model_dump())
@@ -26011,26 +26763,47 @@ class ZhutianPlugin(Star):
                                 and not str(reward_uid).startswith("tianjiao:")
                                 and reward_items):
                             await self.db.add_items(str(reward_uid), reward_items)
+            global_hatred_records = await self._tj_clear_all_hatred({row["name"]})
             lines = [f"「{row['name']}」道身崩灭，已入轮回！18 小时后转世归来。", *treasure_lines,
                      f"本场奖励：灵石 +{_format_game_number(stones)}、源石 +{_format_game_number(fight_rewards['source'])}、"
                      f"修为 +{_format_game_number(exp)}、血气 +{_format_game_number(fight_rewards['xueqi'])}"
                      f"{f'（贡献榜第 {rank_pos} 名）' if bonus else ''}",
                      f"你对它累计造成 {_format_game_number(total)} 伤害（本场 {_format_game_number(damage)}）。"]
+            lines.extend(protector_lines)
+            if pangu_shattered:
+                lines.insert(1, "【盘古幡·开天碎宝】斩碎本世护身法宝，胜利奖励与掉落翻倍。")
+            elif reward_multiplier:
+                lines.insert(1, "【盘古幡·开天】本场胜利奖励与掉落翻倍。")
+            if talisman_result.get("triggered"):
+                lines.insert(1, f"【护体法宝】本场触发，天骄恢复 {talisman_result.get('recovered', 0)}% 气血，固定进度未扣除。")
+            relic_notes = normal_relic_notes + special_relic_notes
+            if relic_notes:
+                lines.append("遗珍：" + "；".join(relic_notes))
             if kill_drops:
                 lines.append("天骄掉落：" + "、".join(
                     f"{item}×{int(quantity)}" for item, quantity in kill_drops.items()
                     if int(quantity or 0) > 0))
+            if imitation_note:
+                lines.append(imitation_note)
+            if mimic_note:
+                lines.append(mimic_note)
             if fixed:
                 lines.append(f"【污损复原】{fixed} 件被它污损的装备重焕灵光。")
             if cleared:
                 lines.append(f"旧怨已了，仇恨清零（原 {cleared}）。")
+            lines.append(f"全服仇恨记录已清理：{global_hatred_records} 份。")
             if wxl_trial["changed"]:
                 lines.append("问仙试炼：击败位面天骄印记已完成。")
             yield event.plain_result("\n".join(lines) + ("\n" + tail if tail else ""))
             return
 
         if winner == 0:
-            # 打赢但没打死（单场 40% 上限）：累积贡献与仇恨
+            # 打赢但没打死：固定扣除 20%/40%，实际伤害只计入贡献
+            _apply_tianjiao_mimic()
+            fight_rewards = tj_mod.grant_fight_rewards(
+                d, True, reward_multiplier=2 if reward_multiplier else 1)
+            normal_drops, normal_relic_notes = self._tj_materialize_relic_drops(
+                d, normal_drops, rng)
             _old, _new, lvl = tj_mod.add_hatred(d, row["name"], "挑战成功")
             boss["hp_pct"] = new_pct
             setback_text = ""
@@ -26051,12 +26824,131 @@ class ZhutianPlugin(Star):
                 await self.db.save_tianjiao(world)
             drop_line = ("\n普通掉落：" + "、".join(f"{k}×{v}" for k, v in normal_drops.items())
                          if normal_drops else "")
+            relic_line = ("\n遗珍：" + "；".join(normal_relic_notes)
+                          if normal_relic_notes else "")
+            progress_note = (
+                f"【护体法宝】本场触发，天骄恢复 {talisman_result.get('recovered', 0)}% 气血，固定进度未扣除。"
+                if talisman_result.get("triggered") else
+                f"固定血量 -{progress}%（实际贡献伤害 {_format_game_number(damage)}）。"
+            )
+            if reward_multiplier:
+                progress_note += "\n【盘古幡·开天】本场胜利奖励与掉落翻倍。"
+            if mimic_note:
+                progress_note += "\n" + mimic_note
             yield event.plain_result(
-                f"你重创了{row['name']}！本场削去 {_format_game_number(damage)} 气血，其残存 {new_pct:.0%}。\n"
+                f"你重创了{row['name']}！{progress_note}（残存 {new_pct:.0%}）。\n"
                 f"累计贡献 {_format_game_number(total)}｜仇恨升至 {_new}（{lvl}）\n"
                 f"「{row['name']}」负伤遁走，可再战。\n"
                 f"本场奖励：灵石 +{_format_game_number(fight_rewards['stones'])}、源石 +{_format_game_number(fight_rewards['source'])}、"
-                f"修为/血气 +{_format_game_number(fight_rewards['exp'])}{drop_line}{setback_text}\n{tail}")
+                f"修为/血气 +{_format_game_number(fight_rewards['exp'])}{drop_line}{relic_line}{setback_text}\n{tail}")
+            return
+
+        if new_pct <= 0:
+            # 原版允许战败者的最后 1%/2% 固定进度终结天骄。该终局不
+            # 触发普通战败的污损或仿制，但仍执行轮回、特殊掉落和贡献结算。
+            boss["hp_pct"] = 0.0
+            rank_pos = next((i for i, (uid, _amount) in enumerate(tj_mod.ranking(boss, 3), 1)
+                             if uid == doc.uid), 0)
+            special_drops = tj_mod.roll_tianjiao_drops(
+                combat_row, rng, drop_key="特殊掉落")
+            special_drops = self._tj_apply_suiyun_drop_multiplier(d, special_drops)
+            special_drops, relic_notes = self._tj_materialize_relic_drops(d, special_drops, rng)
+            kill_drops = dict(special_drops)
+            contribution_rewards = tj_mod.roll_contribution_rewards(
+                boss, combat_row, doc.uid, rng)
+            for item_name, quantity in (contribution_rewards.get(doc.uid) or {}).items():
+                kill_drops[item_name] = kill_drops.get(item_name, 0) + quantity
+
+            profile_before_rebirth = boss.get("profile") if isinstance(boss.get("profile"), Mapping) else {}
+            imitation = profile_before_rebirth.get("参悟仿制") if isinstance(profile_before_rebirth, Mapping) else None
+            imitation_note = ""
+            if isinstance(imitation, Mapping):
+                imitation_card = tj_mod.imitation_item_card(imitation, d.uid)
+                private = d.ext.get("tianjiao_private_equipment")
+                private = dict(private) if isinstance(private, Mapping) else {}
+                private[str(imitation_card["name"])] = imitation_card
+                d.ext["tianjiao_private_equipment"] = private
+                kill_drops[str(imitation_card["name"])] = (
+                    kill_drops.get(str(imitation_card["name"]), 0) + 1)
+                imitation_note = (
+                    f"【参悟掉落】获得绑定装备「{imitation_card['name']}」，可用"
+                    f" #反哺炼化 {imitation.get('来源装备名', '')}。")
+
+            treasure = str(boss.pop("innate_treasure", "") or "")
+            treasure_lines: list[str] = []
+            tj_mod.on_kill(boss, doc.name or doc.uid, now, source_row=row, rng=rng)
+            tj_mod.reset_reincarnation_status(boss)
+            tj_mod.clear_hatred(d, row["name"])
+            fixed = tj_mod.repair_by_source(d, row["name"])
+            if treasure:
+                async with self._xt_world_lock:
+                    async with self.db.calamity_lock:
+                        cal = await self.db.get_calamity()
+                        calamity_world = xt_mod.world_of(cal)
+                        if (rng.random() < tj_mod.TREASURE_RECOVERY_CHANCE
+                                and tj_mod.recover_tianjiao_treasure(
+                                    calamity_world, row["name"], treasure,
+                                    d.uid, d.name or d.uid, now)):
+                            treasure_state = xt_mod.ensure(d)
+                            if treasure not in treasure_state["owned"]:
+                                treasure_state["owned"].append(treasure)
+                            if not treasure_state.get("current"):
+                                treasure_state["current"] = treasure
+                            xt_mod.save(d, treasure_state)
+                            treasure_lines.append(
+                                f"【至宝夺回】你从「{row['name']}」手中夺回先天至宝【{treasure}】！")
+                        elif tj_mod.release_tianjiao_treasure(
+                                calamity_world, row["name"], treasure):
+                            treasure_lines.append(
+                                f"【至宝遁走】先天至宝【{treasure}】随天骄道身没入轮回，重新遁入诸天。")
+                            notice_id, notice_text = self._tj_treasure_rebirth_notice(
+                                row["name"], treasure, int(boss.get("kills", 0) or 0))
+                            self._tj_queue_notice(world, notice_id, notice_text)
+                        xt_mod.set_world(cal, calamity_world)
+                        async with self.db.transaction():
+                            await self.db.save_player(d.model_dump())
+                            await self.db.save_tianjiao(world)
+                            await self.db.save_calamity(cal)
+                            if kill_drops:
+                                await self.db.add_items(d.uid, kill_drops)
+                            for reward_uid, reward_items in contribution_rewards.items():
+                                if (str(reward_uid) != str(d.uid)
+                                        and not str(reward_uid).startswith("tianjiao:")
+                                        and reward_items):
+                                    await self.db.add_items(str(reward_uid), reward_items)
+            else:
+                async with self.db.transaction():
+                    await self.db.save_player(d.model_dump())
+                    await self.db.save_tianjiao(world)
+                    if kill_drops:
+                        await self.db.add_items(d.uid, kill_drops)
+                    for reward_uid, reward_items in contribution_rewards.items():
+                        if (str(reward_uid) != str(d.uid)
+                                and not str(reward_uid).startswith("tianjiao:")
+                                and reward_items):
+                            await self.db.add_items(str(reward_uid), reward_items)
+            global_hatred_records = await self._tj_clear_all_hatred({row["name"]})
+            lines = [
+                f"你未能战胜{row['name']}，但它也在交战中耗尽最后一丝生机，道身崩灭，已入轮回！",
+                *treasure_lines,
+                f"本场战败奖励：灵石 +{_format_game_number(fight_rewards['stones'])}、"
+                f"源石 +{_format_game_number(fight_rewards['source'])}、"
+                f"修为/血气 +{_format_game_number(fight_rewards['exp'])}。",
+                f"累计贡献 {_format_game_number(total)}（本场 {_format_game_number(damage)}）。",
+            ]
+            if kill_drops:
+                lines.append("特殊掉落/贡献奖励：" + "、".join(
+                    f"{item}×{int(quantity)}" for item, quantity in kill_drops.items()
+                    if int(quantity or 0) > 0))
+            if relic_notes:
+                lines.append("遗珍：" + "；".join(relic_notes))
+            if imitation_note:
+                lines.append(imitation_note)
+            if fixed:
+                lines.append(f"【污损复原】{fixed} 件被它污损的装备重焕灵光。")
+            lines.append(
+                f"与全服玩家的 {global_hatred_records} 笔旧怨已清空；18 小时后转世归来。")
+            yield event.plain_result("\n".join(lines) + ("\n" + tail if tail else ""))
             return
 
         # 战败：仇恨 +5、污损 20%、护道人回血、按仇恨档逃脱
@@ -26065,9 +26957,16 @@ class ZhutianPlugin(Star):
         _ln, escape_chance, protector_chance = tj_mod.level_of(new_h)
         lines = [f"你不敌{row['name']}，血战脱身（气血 {int(d.ext['hp'])}）。",
                  f"仇恨 +{new_h - _old} → {new_h}（{lvl}）"]
-        if damage:
-            boss["hp_pct"] = new_pct
-            lines.append(f"仍削去其 {_format_game_number(damage)} 气血（残存 {new_pct:.0%}），累计贡献 {_format_game_number(total)}。")
+        imitation_profile = boss.get("profile") if isinstance(boss.get("profile"), dict) else boss
+        imitation = tj_mod.try_create_imitation(
+            d, imitation_profile, row["name"],
+            lambda item_name: self._item_card(d, item_name), now, rng)
+        if imitation:
+            lines.append(
+                f"【天骄参悟】{row['name']}观摩你的「{imitation.get('来源装备名')}」，"
+                f"悟出仿制品「{imitation.get('仿制名')}」；击杀它可夺回并使用 #反哺炼化。")
+        boss["hp_pct"] = new_pct
+        lines.append(f"天骄固定血量 -{progress}%（残存 {new_pct:.0%}），本场贡献伤害 {_format_game_number(damage)}。")
         roll = rng.random()
         if roll < tj_mod.TAINT_CHANCE:
             slot = tj_mod.pick_taint_slot(d, self.item_index.get, rng)
@@ -26085,13 +26984,9 @@ class ZhutianPlugin(Star):
             lines.append(f"【遁走】{row['name']}借秘术遁走，6 小时内不会再现。")
         async with self.db.transaction():
             await self.db.save_player(d.model_dump())
-            if normal_drops:
-                await self.db.add_items(d.uid, normal_drops)
             await self.db.save_tianjiao(world)
         lines.append(f"本场奖励：灵石 +{_format_game_number(fight_rewards['stones'])}、源石 +{_format_game_number(fight_rewards['source'])}、"
                      f"修为/血气 +{_format_game_number(fight_rewards['exp'])}")
-        if normal_drops:
-            lines.append("普通掉落：" + "、".join(f"{k}×{v}" for k, v in normal_drops.items()))
         yield event.plain_result("\n".join(lines) + ("\n" + tail if tail else ""))
 
     @filter.command(CMD_TJ_HATRED, "天骄仇恨")
@@ -40244,7 +41139,7 @@ class ZhutianPlugin(Star):
 
     # ------------------------------------------------ W15-F1：职业补全
 
-    @filter.command(CMD_OCC_FIELD, "布置源石场 位面名（源地师/源天师，源石×10，24h）")
+    @filter.command(CMD_OCC_FIELD, "布置源石场（源地师100万/源天师300万源石，当前坐标，24小时3场PVE）")
     async def handle_occ_field(self, event: AstrMessageEvent, arg: str = ""):
         if not self._allowed(event):
             return
@@ -40252,23 +41147,45 @@ class ZhutianPlugin(Star):
         if err:
             yield event.plain_result(err)
             return
-        inv = await self.db.get_inventory(doc.uid)
-        if int(inv.get(oe_mod.FIELD_COST_ITEM, 0) or 0) < oe_mod.FIELD_COST_QTY:
-            yield event.plain_result(f"布置源石场需「{oe_mod.FIELD_COST_ITEM}」×{oe_mod.FIELD_COST_QTY}。")
-            return
-        state = await self.db.get_calamity()
-        ok, msg = oe_mod.place_field(doc, state, arg, time.time())
+        # Source parity: the field belongs to the player, costs the source-stone
+        # account (1m/3m by profession), and binds to the current exact coordinate.
+        now = time.time()
+        legacy = oe_mod.migrate_legacy_global_source_field(
+            doc, await self.db.get_calamity(), now)
+        if legacy:
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+        ok, msg, _field = oe_mod.prepare_source_stone_field(doc, now)
         if ok:
             async with self.db.transaction():
-                await self.db.remove_item(doc.uid, oe_mod.FIELD_COST_ITEM, oe_mod.FIELD_COST_QTY)
-                await self.db.save_calamity(state)
+                await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
     @filter.command(CMD_OCC_FIELD_VIEW, "查看源石场")
     async def handle_occ_field_view(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
-        yield event.plain_result(oe_mod.field_text(await self.db.get_calamity(), time.time()))
+        doc, err = await self._require_player(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        now = time.time()
+        legacy = oe_mod.migrate_legacy_global_source_field(
+            doc, await self.db.get_calamity(), now)
+        if legacy:
+            async with self.db.transaction():
+                await self.db.save_player(doc.model_dump())
+        field = oe_mod.source_stone_field_of(doc, now)
+        if not field:
+            yield event.plain_result("当前没有生效中的源石场。源地师/源天师可在正式位面坐标布阵。")
+            return
+        left = max(0, int((float(field.get("expiresAt", now)) - now) / 60))
+        coord = field.get("coordinate") if isinstance(field.get("coordinate"), Mapping) else {}
+        yield event.plain_result(
+            f"【{field.get('name', '源石场')}】\n"
+            f"阵眼：{field.get('plane', '未知')}（{coord.get('x', '?')},{coord.get('y', '?')}）\n"
+            f"攻防血：×{float(field.get('multiplier', 1) or 1):g}｜剩余讨伐 PVE：{int(field.get('remaining', 0) or 0)}/3\n"
+            f"剩余时间：{left} 分钟")
 
     @filter.command(CMD_OCC_EVILS, "查看恶人（侠客）")
     async def handle_occ_evils(self, event: AstrMessageEvent):

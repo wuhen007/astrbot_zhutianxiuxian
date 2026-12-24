@@ -229,6 +229,33 @@ def has_cultivation_lifespan_immunity(doc: Any) -> bool:
     return stage_of(doc) > 0 and not _blocked_avatar(doc)
 
 
+def has_tianjiao_evergreen(doc: Any) -> bool:
+    """Original Tianjiao progress trait (separate from lifespan immunity)."""
+    ext = getattr(doc, "ext", {}) or {}
+    legacy = ext.get("legacy_source") if isinstance(ext, Mapping) else None
+    legacy = legacy if isinstance(legacy, Mapping) else {}
+    if stage_of(doc) <= 0 or _blocked_avatar(doc):
+        return False
+    return not bool(
+        ext.get("_高境界镇杀") or ext.get("_高境界压制")
+        or legacy.get("_高境界镇杀") or legacy.get("_高境界压制")
+    )
+
+
+def loot_multiplier(doc: Any, item: Mapping[str, Any] | None = None) -> int:
+    """Original multiplySuiyunLoot: stage multiplier, excluding protected uniques."""
+    row = item if isinstance(item, Mapping) else {}
+    try:
+        from .boss import original_item_is_permanently_nontradeable
+        restricted = original_item_is_permanently_nontradeable(row)
+    except (ImportError, AttributeError, TypeError, ValueError):
+        restricted = any(bool(row.get(key)) for key in (
+            "全服唯一", "全时间线唯一", "大道至宝本体", "不可交易"))
+    if restricted:
+        return 1
+    return max(1, int(effects(doc).get("loot_mult", 1) or 1))
+
+
 def stage_name(doc: Any) -> str:
     n = stage_of(doc)
     return STAGES[n - 1]["name"] if n else ""
