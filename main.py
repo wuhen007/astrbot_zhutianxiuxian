@@ -11704,6 +11704,9 @@ class ZhutianPlugin(Star):
     async def handle_fashan_guard(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
+        if "永恒未知之地" in await self._dead_planes():
+            yield event.plain_result("【永恒未知之地】已经毁灭，修复位面后才能重新镇守。")
+            return
         now = time.time()
         async for r in self._fashan_run(event, lambda d: fashan.start_guard(d, now, "fashan")):
             yield r
@@ -11711,6 +11714,9 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_GUARD)
     async def handle_guard(self, event: AstrMessageEvent):
         if not self._allowed(event):
+            return
+        if "永恒未知之地" in await self._dead_planes():
+            yield event.plain_result("【永恒未知之地】已经毁灭，修复位面后才能重新镇守。")
             return
         now = time.time()
         async for r in self._fashan_run(event, lambda d: fashan.start_guard(d, now, "self")):
@@ -11721,7 +11727,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         now = time.time()
-        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now)):
+        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now, "fashan")):
             yield r
 
     @filter.command(CMD_GUARD_STOP)
@@ -11729,18 +11735,36 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         now = time.time()
-        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now)):
+        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now, "body")):
             yield r
 
     @filter.command(CMD_GUARD_STATUS, alias={CMD_GUARD_STATUS_ALIAS})
     async def handle_guard_status(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
+        await self._dimension_guard_tick()
         doc, err = await self._fashan_player(event)
         if err:
             yield event.plain_result(err)
             return
-        msg = fashan.guard_text(doc, time.time())
+        cal = calamity.ensure(await self.db.get_calamity())
+        state = dg_mod.ensure_state(cal.get("dimension_guard"))
+        guardians, emperor_appeared = await self._dimension_guard_players(time.time())
+        guardian_text = "、".join(row["name"] for row in guardians) or "无"
+        next_at = float(state.get("next_assault_at", 0) or 0)
+        next_text = (datetime.fromtimestamp(next_at, timezone(timedelta(hours=8)))
+                     .strftime("%Y-%m-%d %H:%M") if next_at else "尚未排定")
+        msg = "\n".join((
+            "【维度镇守·永恒未知之地】",
+            f"仙帝纪元：{'已开启' if emperor_appeared else '尚未开启，高维灾厄沉寂'}",
+            f"当前镇守仙帝：{guardian_text}",
+            ("仙帝真身与法身可分别镇守；结束后须手动重新开始。"),
+            f"成功击退维度灾厄：每名镇守玩家获得 {dg_mod.ETERNAL_GUARD_ERA_REWARD} 点纪元积累，厄土大恐怖轮次不发奖励。",
+            f"下一轮来袭：{next_text}",
+            f"来袭 {int(state.get('assault_count', 0) or 0)} 次｜击退 {int(state.get('defense_count', 0) or 0)} 次｜失守 {int(state.get('calamity_count', 0) or 0)} 次",
+            f"{CMD_GUARD} / {CMD_GUARD_STOP}",
+            f"{CMD_FASHAN_GUARD} / {CMD_FASHAN_GUARD_STOP}",
+        ))
         await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
@@ -24416,26 +24440,23 @@ class ZhutianPlugin(Star):
                     continue
                 try:
                     doc = PlayerDoc(**raw)
-                    if authority_mod.authority_21(doc) < 21:
+                    if not fashan.immortal_authority(doc):
                         continue
                     emperor_appeared = True
                     guard = doc.ext.get("guard") if isinstance(doc.ext, Mapping) else None
-                    if not isinstance(guard, Mapping) or guard.get("ended"):
-                        continue
-                    actor = str(guard.get("actor") or "self")
-                    if actor == "fashan":
-                        fs = fashan.state_of(doc)
-                        guarding = bool(fs.get("owned")) and str(
-                            fs.get("plane") or "") == "永恒未知之地"
-                    else:
-                        guarding = plane.current(plane.state_of(doc)) == "永恒未知之地"
-                    if not guarding:
-                        continue
-                    label = "法身" if actor == "fashan" else "真身"
-                    guardians.append({
-                        "id": uid,
-                        "name": f"{doc.name or uid}（{label}）",
-                    })
+                    old_schema = isinstance(guard, Mapping) and "actors" not in guard
+                    for actor in ("body", "fashan"):
+                        if not fashan.is_guarding(doc, actor):
+                            continue
+                        label = "法身" if actor == "fashan" else "真身"
+                        guardians.append({
+                            "id": uid,
+                            "actor": actor,
+                            "name": f"{doc.name or uid}（{label}）",
+                        })
+                    if old_schema:
+                        async with self.db.transaction(immediate=True):
+                            await self.db.save_player(doc.model_dump())
                 except Exception as exc:
                     logger.debug(f"[zhutian] 跳过永恒镇守者 {uid}: {exc}")
         return guardians, emperor_appeared
@@ -24525,7 +24546,7 @@ class ZhutianPlugin(Star):
                 if reward_row is None:
                     reward_row = {"due_at": due_at, "player_ids": []}
                     pending_rows.append(reward_row)
-                reward_row["player_ids"] = [str(row["id"]) for row in guardians]
+                reward_row["player_ids"] = sorted({str(row["id"]) for row in guardians})
                 state["pending_guard_rewards"] = pending_rows
                 state["pending_guard_reward"] = pending_rows[0] if pending_rows else None
             if event and event.get("type") in {
@@ -39730,6 +39751,7 @@ class ZhutianPlugin(Star):
             pass
 
         message = "角色存档不存在，请重新踏入仙途。"
+        breakthrough_succeeded = False
         missing_player = False
         inventory_changed = False
         era_state = await self._era_state()
@@ -39746,6 +39768,7 @@ class ZhutianPlugin(Star):
                     ok, message, delta, updated = mijing_mod.breakthrough(
                         current, inventory, era_cost_factor=cost_factor, now=time.time())
                     if ok:
+                        breakthrough_succeeded = True
                         for name, quantity in delta.items():
                             if quantity < 0 and not await self.db.remove_item(
                                     current.uid, name, -int(quantity)):
@@ -39763,6 +39786,24 @@ class ZhutianPlugin(Star):
         if inventory_changed:
             yield event.plain_result("纳戒物品数量刚刚发生变化，本次冲关已回滚，请重新发送。")
             return
+        if breakthrough_succeeded:
+            message += ("\n\n接下来可以继续探索秘境：发送 #降临秘境 查看可进入地点，"
+                        "发送 #沉迷秘境 查看限时历练，发送 #秘境 查看秘境类别。")
+            uid = str(event.get_sender_id() or "")
+            buttons = [
+                _uk_btn("page.cmd", "降临秘境", a1=CMD_ENTER, uid=uid),
+                _uk_btn("page.cmd", "沉迷秘境", a1=CMD_ADDICT, uid=uid),
+                _uk_btn("page.cmd", "秘境图鉴", a1=CMD_SECRET, uid=uid),
+            ]
+            row = _uk_row(
+                buttons,
+                fallback=f"{CMD_ENTER} / {CMD_ADDICT} / {CMD_SECRET}",
+            )
+            if row is not None:
+                result = self._kb(event, message, row)
+                if result is not None:
+                    yield result
+                    return
         yield event.plain_result(message)
 
     @_serialized_player_command

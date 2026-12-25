@@ -78,14 +78,24 @@ def _fashan_card(doc: Any, now: float) -> dict[str, Any] | None:
     else:
         action_text = "空闲"
     guard = raw.get("guard")
-    guard_active = isinstance(guard, Mapping) and not guard.get("ended")
-    guard_actor = str(guard.get("actor") or "") if guard_active else ""
+    guard_actors = guard.get("actors") if isinstance(guard, Mapping) else None
+    if isinstance(guard_actors, Mapping):
+        active_guard_actors = [
+            actor for actor, record in guard_actors.items()
+            if isinstance(record, Mapping) and not record.get("ended")
+        ]
+    elif isinstance(guard, Mapping) and not guard.get("ended"):
+        legacy_actor = str(guard.get("actor") or "body")
+        active_guard_actors = ["body" if legacy_actor == "self" else legacy_actor]
+    else:
+        active_guard_actors = []
     state_text = str(state.get("state") or "空闲")
     guard_rows: list[tuple[str, str]] = []
-    if guard_active:
-        actor_text = "法身" if guard_actor == "fashan" else "真身"
-        guard_rows.append(("永恒镇守", f"{actor_text}镇守中（累计纪元 +{max(0, _integer(guard.get('total')))}）"))
-        if guard_actor == "fashan":
+    if active_guard_actors:
+        labels = "、".join("法身" if actor == "fashan" else "真身"
+                          for actor in active_guard_actors)
+        guard_rows.append(("永恒镇守", f"{labels}镇守中（仅击退维度灾厄时奖励纪元积累）"))
+        if "fashan" in active_guard_actors:
             state_text = "镇守中"
             action_text = "永恒未知之地镇守"
     return _card(

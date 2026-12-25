@@ -7,13 +7,12 @@ and deterministic hourly assault transitions.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from collections.abc import Mapping
 from typing import Any
 
 from .plane_travel_rules import ALL_HEAVENS
 
-ETERNAL_GUARD_ASSAULT_MINUTE = 40
+ETERNAL_GUARD_INTERVAL_SECONDS = 60 * 60
 ETERNAL_GUARD_ERA_REWARD = 10
 ETERNAL_GUARD_DURATION_SECONDS = 99_999 * 60
 
@@ -21,15 +20,9 @@ THREAT_HIGHLAND_TERROR = "highland-terror"
 THREAT_DIMENSION_CALAMITY = "dimension-calamity"
 DIMENSION_CALAMITY_TARGETS = tuple(sorted((*ALL_HEAVENS, "上苍之上")))
 
-BEIJING = timezone(timedelta(hours=8))
-
-
-def next_assault_slot(now: float, minute: int = ETERNAL_GUARD_ASSAULT_MINUTE) -> float:
-    local = datetime.fromtimestamp(float(now), BEIJING)
-    slot = local.replace(minute=int(minute), second=0, microsecond=0)
-    if slot.timestamp() <= float(now):
-        slot += timedelta(hours=1)
-    return slot.timestamp()
+def next_assault_at(now: float) -> float:
+    """Match the source state machine: every assault is one hour after the last."""
+    return float(now) + ETERNAL_GUARD_INTERVAL_SECONDS
 
 
 def default_state() -> dict[str, Any]:
@@ -135,7 +128,7 @@ def advance_state(value: Mapping | None, *, now: float,
             state["last_outcome"] = "dormant"
             return state, None
         state["emperor_era_started_at"] = now
-        state["next_assault_at"] = next_assault_slot(now)
+        state["next_assault_at"] = next_assault_at(now)
         state["last_outcome"] = "emperor-era-started"
         return state, {"type": "emperor-era-started", "occurred_at": now}
 
@@ -150,7 +143,7 @@ def advance_state(value: Mapping | None, *, now: float,
     state["assault_count"] += 1
     state["last_assault_at"] = now
     state["last_threat_type"] = threat
-    state["next_assault_at"] = next_assault_slot(now)
+    state["next_assault_at"] = next_assault_at(now)
     if threat == THREAT_HIGHLAND_TERROR:
         state["highland_terror_count"] += 1
     else:
@@ -196,5 +189,5 @@ def defer_assault_after_quiet(state: dict, now: float,
     next_at = float(state.get("next_assault_at", 0) or 0)
     if next_at <= 0 or next_at > now:
         return False
-    state["next_assault_at"] = next_assault_slot(now)
+    state["next_assault_at"] = next_assault_at(now)
     return True
