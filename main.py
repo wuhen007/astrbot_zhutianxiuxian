@@ -1976,7 +1976,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.2.1",
+    "0.2.2",
     "",
 )
 class ZhutianPlugin(Star):
@@ -24862,6 +24862,7 @@ class ZhutianPlugin(Star):
         import random as _random
         raw = self._msg_of(event).strip()
         now = time.time()
+        closed = False
         async with self._rift_lock:
             g = await self.db.get_rift()
             if raw.startswith("#开启裂界"):
@@ -24872,6 +24873,7 @@ class ZhutianPlugin(Star):
             else:
                 name = "" if raw.startswith("#关闭所有裂界") else raw[len("#关闭裂界"):].strip()
                 g, ok, msg = rift.admin_close(g, now, name)
+                closed = bool(ok)
             if ok:
                 active_ids = {str(item.get("id") or "")
                               for item in rift.active_rifts(g, now)}
@@ -24881,6 +24883,11 @@ class ZhutianPlugin(Star):
                 ]
                 await self.db.save_rift(g)
                 await self._adm_note(event, msg)
+        if closed:
+            # An administrator close is an immediate world transition. Do not
+            # leave players in an active expedition until the 60-second loop
+            # happens to run; settle every affected player now.
+            await self._rift_settle_expired_players(now)
         yield event.plain_result(msg)
 
     @filter.command(CMD_RIFT, "裂界副本", alias={"#裂界探索"})

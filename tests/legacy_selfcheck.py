@@ -1719,7 +1719,7 @@ async def main():
     ok, msg = rift_mod.join(g, rd, t0, has_pass=False)
     assert ok and "首次免费" in msg, msg
     ok, msg = rift_mod.join(g, rd, t0, has_pass=True)
-    assert not ok and "未结算" in msg, msg
+    assert not ok and "已有一场裂界探索正在进行" in msg, msg
     first_expedition = dict(rd.ext["rift"])
     first_expedition.update({"status": "cleared", "settled": True})
     g["rifts"][0]["expeditions"][rd.uid] = first_expedition
