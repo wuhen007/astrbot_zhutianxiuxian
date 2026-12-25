@@ -215,6 +215,28 @@ class RiftOriginalParityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(item["id"] == manual["id"]
                             for item in self.rift.active_rifts(current, now + 10)))
 
+    async def test_admin_close_immediately_settles_all_active_players(self):
+        now = 1_700_000_123.0
+        state, opened, _message = self.rift.admin_open({}, now, _Seq(), "仙界")
+        await self.db.save_rift(state)
+        doc = self.PlayerDoc(uid="rift-player", name="裂界道友")
+        doc.ext["plane"] = {
+            "current": "仙界",
+            "coords": {"仙界": {"x": opened["x"], "y": opened["y"]}},
+        }
+        self.assertTrue(self.rift.join(state, doc, now, has_pass=False)[0])
+        await self.db.save_rift(state)
+        await self.db.save_player(doc.model_dump())
+
+        event = _Event("#关闭裂界")
+        with patch.object(self.main.time, "time", return_value=now):
+            replies = [reply async for reply in self.host.handle_rift_admin(event)]
+
+        self.assertTrue(any("已关闭裂界" in reply for reply in replies))
+        saved = self.PlayerDoc(**(await self.db.get_player("rift-player")))
+        self.assertIsNone(saved.ext.get("rift"))
+        self.assertEqual(saved.ext.get("rift_last", {}).get("status"), "expired")
+
     async def test_player_mutating_rift_handlers_share_player_lock(self):
         entered = []
 

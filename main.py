@@ -35,7 +35,7 @@ from .core import dispatch as dispatch_mod, wallet as wallet_mod
 
 from .core.player import PlayerDoc, create_player, next_realm_entry, realm_entry
 from .core import night_quiet as night_quiet_mod
-from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dimension_guard as dg_mod, dungeon, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, gongfa_teaching as gft_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_destruction as pd_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
+from .core import adventure, alchemy, ancient, battle, blessing, boss, calamity, catalog, cultivate, daofa, dibing, dimension_guard as dg_mod, dungeon, era_schedule, equipment, era as era_mod, extras, faction, other_shore_forge as osf, other_shore_world, relic as relic_mod, gongfa_teaching as gft_mod, fishing as fish_mod, voyage as voyage_mod, reincarnation as rein_mod, bloodline, memory as mem_mod, inner_world as iw_mod, yuanshen as ysh_mod, flower as flower_mod, suiyun as suiyun_mod, zhengdao as dz_mod, daolu as dl_mod, wudao as wd_mod, supreme as sp_mod, bengming as bm_mod, xtzb as xt_mod, daotreasure as dt_mod, duanzao as dzl_mod, auction as xg_mod, sacrifice as ss_mod, authority as authority_mod, tianjiao as tj_mod, tuanben as tb_mod, teamboss as dr_mod, revival as rv_mod, sword_magic as sm_mod, admin as adm_mod, worldline as wl_mod, superdim as sd_mod, shengxu as sx_mod, shangcang as sc_mod, puppet as pup_mod, sect_deep as sec_mod, tiandibang as tdb_mod, realm_event as rev_mod, ownway as ow_mod, physique as ph_mod, exclusive_set as ex_mod, zhutian_extra as zx_mod, occupation_extra as oe_mod, activity as ac_mod, reinc_state as rs_mod, plane_destruction as pd_mod, plane_events as pe_mod, games_mini as gm_mod, xtzb_birth as xb_mod, auto_task as at_mod, easter_eggs as eg_mod, plane_relay as pr_mod, sect_extra as se_mod, assistant as as_mod, bounty as bt_mod, xiangu as xgm_mod, xiangu_npc as xn_mod, xiangu_camp as xc_mod, xiangu_dao as xdd_mod, xiangu_baodi as xbd_mod, academy as acd_mod, social as soc_mod, abilities as ab_mod, tianji as tjge_mod, sellall as sa_mod, fashan, items, lifespan, linggen, market, mingge, river, addict, endless, lingjie, motou, npc, occupation, plane, pet, pvp, quest, raid, rift, secret, sect, shenjie, story_npc, trib, universe, wenxian, world_deep, xiaoshijie, yuanshi, zhutian
 from .core import other_shore_true_world
 from .core import dungeon_location_events, river_team
 
@@ -1976,7 +1976,7 @@ ITEM_TABLES = (
     PLUGIN_NAME,
     "wuhen",
     "诸天万界修仙（Python 重构版）",
-    "0.2.0",
+    "0.2.2",
     "",
 )
 class ZhutianPlugin(Star):
@@ -3057,6 +3057,36 @@ class ZhutianPlugin(Star):
         """时代变化仅推送到群管理员明确订阅的群。"""
         return await self._push_to_subscribers("era", text)
 
+    async def _wait_for_era_boundary(self) -> None:
+        """Anchor on startup, then sleep to the next Beijing wall-clock slot."""
+        now = time.time()
+        span, _step = self._era_tick_args()
+        span = max(1, int(span))
+        quiet_settings = self._night_quiet_settings()
+        async with self._era_tick_lock:
+            raw = await self.db.get_era()
+            schedule = raw.get("wall_schedule") if isinstance(raw, Mapping) else None
+            try:
+                schedule_span = int(schedule.get("span", 0) or 0)
+                schedule_version = int(schedule.get("version", 0) or 0)
+                last_slot = int(schedule.get("last_slot", 0) or 0)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                schedule_span, schedule_version, last_slot = 0, 0, 0
+            if (not isinstance(schedule, Mapping)
+                    or schedule_span != span
+                    or schedule_version != era_schedule.SCHEDULE_VERSION):
+                anchored = era_schedule.initialize(raw, now, span)
+                await self.db.save_era(anchored)
+                next_at = era_schedule.next_wakeup(now, span)
+            else:
+                next_at = era_schedule.next_wakeup(
+                    now, span, last_slot=last_slot,
+                    quiet_enabled=quiet_settings[0],
+                    quiet_start_hour=quiet_settings[1],
+                    quiet_end_hour=quiet_settings[2],
+                    quiet_utc_offset=quiet_settings[3])
+        await asyncio.sleep(max(0.0, next_at - time.time()))
+
     async def _qq_group_can_push(self, platform_id: str, group_id: str) -> bool | None:
         """读取 QQ 官方群主动推送开关；其他平台或接口无权限时返回 None。"""
         key = (str(platform_id), str(group_id))
@@ -3098,8 +3128,8 @@ class ZhutianPlugin(Star):
         """
         try:
             while True:
-                await asyncio.sleep(60)
                 try:
+                    await self._wait_for_era_boundary()
                     async with self._era_tick_lock:
                         now = time.time()
                         quiet = self._night_quiet(now)
@@ -3111,14 +3141,12 @@ class ZhutianPlugin(Star):
                         except (TypeError, ValueError, OverflowError):
                             raw_clock_version = 0
                         quiet_settings = self._night_quiet_settings()
-                        st, info = era_mod.tick_with_quiet(
-                            raw, now, tick_seconds=span, years_per_tick=step,
+                        st, info = era_schedule.claim(
+                            raw, now, tick_seconds=int(span), years_per_tick=step,
                             quiet_enabled=quiet_settings[0],
                             quiet_start_hour=quiet_settings[1],
                             quiet_end_hour=quiet_settings[2],
-                            quiet_utc_offset=quiet_settings[3],
-                            allow_tick=not quiet,
-                        )
+                            quiet_utc_offset=quiet_settings[3])
                         try:
                             raw_version = int((raw or {}).get("schedule_version", 0) or 0)
                         except (TypeError, ValueError, OverflowError):
@@ -3132,53 +3160,51 @@ class ZhutianPlugin(Star):
                                 await self.db.save_era(st)
                             continue
 
-                        # Stage era notices before dependent side effects. If the
-                        # process stops while generating an event or opening
-                        # Xiangu, the notification remains durable and the next
-                        # loop can retry the world-year reconciliation.
+                        # Era notices are one-shot. Clear older durable backlog and
+                        # retain only notices produced by this exact scheduler pass.
+                        push_state = st.get("push_state")
+                        if not isinstance(push_state, dict):
+                            base = era_mod.ensure(raw, now)
+                            push_state = {
+                                "era_key": era_mod.era_key(base),
+                                "pushed_years": int(base.get("years_total", 0) or 0),
+                                "pending": [],
+                            }
+                            st["push_state"] = push_state
+                        legacy_pending = push_state.get("pending")
+                        had_legacy_pending = (
+                            isinstance(legacy_pending, list) and bool(legacy_pending))
+                        push_state["pending"] = []
+                        if had_legacy_pending:
+                            previous = era_mod.ensure(raw, now)
+                            push_state["era_key"] = era_mod.era_key(previous)
+                            push_state["pushed_years"] = int(
+                                previous.get("years_total", 0) or 0)
+                        era_notices: list[dict[str, Any]] = []
                         if info["ticks"]:
-                            push_state = st.get("push_state")
-                            if not isinstance(push_state, dict):
-                                base = era_mod.ensure(raw, now)
-                                push_state = {
-                                    "era_key": era_mod.era_key(base),
-                                    "pushed_years": int(base.get("years_total", 0) or 0),
-                                    "pending": [],
-                                }
-                                st["push_state"] = push_state
-                            pending = push_state.get("pending")
-                            if not isinstance(pending, list):
-                                pending = []
-                                push_state["pending"] = pending
                             key = era_mod.era_key(st)
                             changed_text = era_mod.push_text(info)
                             if changed_text and key != str(push_state.get("era_key") or ""):
-                                notice_id = f"era:{int(st.get('last_tick_slot', 0) or 0)}:{key}"
-                                if not any(str(row.get("id") or "") == notice_id
-                                           for row in pending if isinstance(row, Mapping)):
-                                    pending.append({"id": notice_id, "kind": "era",
-                                                    "key": key,
-                                                    "years": int(st.get("years_total", 0) or 0),
-                                                    "created_at": now,
-                                                    "text": changed_text})
+                                era_notices.append({
+                                    "id": f"era:{int(st.get('last_tick_slot', 0) or 0)}:{key}",
+                                    "kind": "era", "key": key,
+                                    "years": int(st.get("years_total", 0) or 0),
+                                    "text": changed_text,
+                                })
                             pushed_years = int(push_state.get("pushed_years", 0) or 0)
-                            queued_years = max(
-                                [pushed_years] + [int(row.get("years", 0) or 0)
-                                                  for row in pending
-                                                  if isinstance(row, Mapping)
-                                                  and row.get("kind") == "progress"])
                             if (self._val("ERA_PROGRESS_PUSH", 1)
-                                    and int(st.get("years_total", 0) or 0) - queued_years >= step):
-                                notice_id = f"progress:{int(st.get('last_tick_slot', 0) or 0)}"
-                                if not any(str(row.get("id") or "") == notice_id
-                                           for row in pending if isinstance(row, Mapping)):
-                                    pending.append({"id": notice_id, "kind": "progress",
-                                                    "years": int(st.get("years_total", 0) or 0),
-                                                    "created_at": now,
-                                                    "text": era_mod.progress_text(
-                                                        info["new"], info["years"])})
-                            push_state["pending"] = pending[-48:]
-                            await self.db.save_era(st)
+                                    and int(st.get("years_total", 0) or 0) - pushed_years >= step):
+                                era_notices.append({
+                                    "id": f"progress:{int(st.get('last_tick_slot', 0) or 0)}",
+                                    "kind": "progress",
+                                    "years": int(st.get("years_total", 0) or 0),
+                                    "text": era_mod.progress_text(
+                                        info["new"], info["years"]),
+                                })
+                            push_state["era_key"] = key
+                            if any(row["kind"] == "progress" for row in era_notices):
+                                push_state["pushed_years"] = int(
+                                    st.get("years_total", 0) or 0)
 
                         if info["ticks"]:
                             step = max(1, int(self._era_tick_args()[1]))
@@ -3191,8 +3217,16 @@ class ZhutianPlugin(Star):
                             # last_tick_year, and realm-event randomness is year-seeded.
                             for tick_index in range(int(info["ticks"])):
                                 tick_year = first_year + (tick_index + 1) * step
-                                await self._era_apply_world_year(
-                                    tick_year, now, scheduled=True)
+                                try:
+                                    side_effect_text = await self._era_apply_world_year(
+                                        tick_year, now, scheduled=True)
+                                    if side_effect_text:
+                                        await self._push_to_subscribers(
+                                            "game", side_effect_text)
+                                except Exception as exc:
+                                    logger.warning(
+                                        f"[zhutian] 世界年 {tick_year} 副作用处理异常，"
+                                        f"继续发送时代通知并等待后续对账：{exc}")
                         elif int(st.get("years_total", 0) or 0) > 0:
                             # Reconcile a world year already advanced by an older
                             # multi-writer build. Subsystems keep their own processed
@@ -3212,97 +3246,48 @@ class ZhutianPlugin(Star):
                                     processed_year = -1
                                 needs_event_reconcile = current_year > processed_year
                             if needs_event_reconcile:
-                                await self._call_realm_event_era_tick(
-                                    current_year, now, notify=True, scheduled=True)
-                            await self._xg_world(
-                                world_year=current_year, notify=False, scheduled=True)
+                                try:
+                                    await self._call_realm_event_era_tick(
+                                        current_year, now, notify=True, scheduled=True)
+                                except Exception as exc:
+                                    logger.warning(
+                                        f"[zhutian] 位面事件世界年 {current_year} 对账失败：{exc}")
+                            if getattr(self, "_tianjiao_battle_lock", None) is not None:
+                                try:
+                                    await self._tianjiao_growth_tick(
+                                        current_year, now, scheduled=True)
+                                except Exception as exc:
+                                    logger.warning(
+                                        f"[zhutian] 天骄世界年 {current_year} 对账失败：{exc}")
+                            try:
+                                await self._xg_world(
+                                    world_year=current_year, notify=False, scheduled=True)
+                            except Exception as exc:
+                                logger.warning(
+                                    f"[zhutian] 仙古世界年 {current_year} 对账失败：{exc}")
 
                         if (not raw or info["ticks"]
+                                or had_legacy_pending
                                 or raw_clock_version < era_mod.QUIET_CLOCK_VERSION
                                 or raw_version < era_mod.SCHEDULE_VERSION
                                 or (raw or {}).get("last_tick_slot") != st.get("last_tick_slot")):
                             await self.db.save_era(st)
 
                         # Drop legacy night-generated notices from older builds before
-                        # retrying daytime delivery. Daytime send failures remain retryable.
+                        # clearing them. Scheduled world notices are one-shot.
                         await self._drop_night_realm_event_notices(now)
-                        await self._flush_pending_realm_event_broadcasts()
                         await self._bz_tick_and_notify(now, scheduled=True)
                         if not quiet:
                             await self._flush_xiangu_lifecycle_notice()
-
-                        # Pending era notices live in the era row with the tick so a
-                        # failed route does not consume the only notification attempt.
-                        push_state = st.get("push_state")
-                        if not isinstance(push_state, dict):
-                            base = era_mod.ensure(raw, now)
-                            push_state = {
-                                "era_key": era_mod.era_key(base),
-                                "pushed_years": int(base.get("years_total", 0) or 0),
-                                "pending": [],
-                            }
-                            st["push_state"] = push_state
-                        pending = push_state.get("pending")
-                        if not isinstance(pending, list):
-                            pending = []
-                            push_state["pending"] = pending
-                        if info["ticks"]:
-                            key = era_mod.era_key(st)
-                            changed_text = era_mod.push_text(info)
-                            if changed_text and key != str(push_state.get("era_key") or ""):
-                                notice_id = f"era:{int(st.get('last_tick_slot', 0) or 0)}:{key}"
-                                if not any(str(row.get("id") or "") == notice_id
-                                           for row in pending if isinstance(row, Mapping)):
-                                    pending.append({"id": notice_id, "kind": "era",
-                                                    "key": key,
-                                                    "years": int(st.get("years_total", 0) or 0),
-                                                    "created_at": now,
-                                                    "text": changed_text})
-                            pushed_years = int(push_state.get("pushed_years", 0) or 0)
-                            queued_years = max(
-                                [pushed_years] + [int(row.get("years", 0) or 0)
-                                                  for row in pending
-                                                  if isinstance(row, Mapping)
-                                                  and row.get("kind") == "progress"])
-                            if (self._val("ERA_PROGRESS_PUSH", 1)
-                                    and int(st.get("years_total", 0) or 0) - queued_years >= step):
-                                notice_id = f"progress:{int(st.get('last_tick_slot', 0) or 0)}"
-                                if not any(str(row.get("id") or "") == notice_id
-                                           for row in pending if isinstance(row, Mapping)):
-                                    pending.append({"id": notice_id, "kind": "progress",
-                                                    "years": int(st.get("years_total", 0) or 0),
-                                                    "created_at": now,
-                                                    "text": era_mod.progress_text(
-                                                        info["new"], info["years"])})
-                        # Bound recovery after a long offline period; the newest
-                        # daytime progress/change notices remain available for delivery.
-                        pending = [row for row in pending if not (
-                            isinstance(row, Mapping)
-                            and self._era_notice_was_created_in_quiet(row, span))]
-                        push_state["pending"] = pending[-48:]
-                        if push_state["pending"]:
-                            await self.db.save_era(st)
                         if not quiet:
-                            for notice in list(push_state["pending"]):
-                                delivered = await self._era_broadcast(str(notice.get("text") or ""))
+                            for notice in era_notices:
+                                delivered = await self._era_broadcast(
+                                    str(notice.get("text") or ""))
                                 if not delivered:
-                                    break
-                                latest = era_mod.ensure(await self.db.get_era())
-                                latest_push = latest.get("push_state")
-                                if not isinstance(latest_push, dict):
-                                    break
-                                latest_pending = list(latest_push.get("pending") or [])
-                                latest_push["pending"] = [
-                                    row for row in latest_pending
-                                    if str(row.get("id") or "") != str(notice.get("id") or "")
-                                ]
-                                if notice.get("kind") == "era":
-                                    latest_push["era_key"] = str(notice.get("key") or "")
-                                if notice.get("kind") == "progress":
-                                    latest_push["pushed_years"] = max(
-                                        int(latest_push.get("pushed_years", 0) or 0),
-                                        int(notice.get("years", 0) or 0))
-                                await self.db.save_era(latest)
+                                    logger.warning(
+                                        f"[zhutian] 时代通知当次发送未成功，按单次投递规则跳过："
+                                        f"{notice.get('kind', 'unknown')}"
+                                    )
                         dark_notes = await self._dark_world_tick(scheduled=True)
                         if dark_notes:
                             await self._push_to_subscribers("game", "\n".join(dark_notes))
@@ -3314,27 +3299,9 @@ class ZhutianPlugin(Star):
                                 await self._flush_pending_tianjiao_notices()
                 except Exception as exc:
                     logger.warning(f"[zhutian] 时代推送轮询异常：{exc}")
+                    await asyncio.sleep(5)
         except asyncio.CancelledError:
             pass
-
-    def _era_notice_was_created_in_quiet(self, notice: Mapping,
-                                         span: float) -> bool:
-        """Recognize durable notices produced by older builds during quiet hours."""
-        try:
-            created_at = float(notice.get("created_at", 0) or 0)
-        except (TypeError, ValueError, OverflowError):
-            created_at = 0.0
-        if created_at > 0:
-            return self._night_quiet(created_at)
-        notice_id = str(notice.get("id") or "")
-        parts = notice_id.split(":")
-        if len(parts) < 2 or parts[0] not in {"era", "progress"}:
-            return False
-        try:
-            slot = int(parts[1])
-        except (TypeError, ValueError, OverflowError):
-            return False
-        return self._night_quiet(era_mod.slot_timestamp(slot, span))
 
     async def _drop_night_realm_event_notices(self, now: float) -> None:
         """Discard legacy scheduled event announcements created in quiet hours."""
@@ -3414,22 +3381,23 @@ class ZhutianPlugin(Star):
             )
             if changed and text:
                 active_event = (events.get("active") or [{}])[-1]
-                pending = events.setdefault("pending_broadcasts", [])
-                pending.append({
-                    "id": str(active_event.get("id") or ""),
-                    "text": text,
-                    "created_at": float(now),
-                    "quiet_policy": "scheduled" if scheduled else "manual",
-                    "expires_at": float(active_event.get("expires_at") or now),
-                    "attempts": 0,
-                    "next_attempt_at": float(now),
-                })
-                events["pending_broadcasts"] = pending[-32:]
+                if not scheduled:
+                    pending = events.setdefault("pending_broadcasts", [])
+                    pending.append({
+                        "id": str(active_event.get("id") or ""),
+                        "text": text,
+                        "created_at": float(now),
+                        "quiet_policy": "manual",
+                        "expires_at": float(active_event.get("expires_at") or now),
+                        "attempts": 0,
+                        "next_attempt_at": float(now),
+                    })
+                    events["pending_broadcasts"] = pending[-32:]
             if fresh or changed or int(world_year) != processed_year:
                 cal[rev_mod.EVENT_KEY] = events
                 async with self.db.transaction():
                     await self.db.save_calamity(cal)
-        if changed and text and notify:
+        if changed and text and notify and not scheduled:
             await self._flush_pending_realm_event_broadcasts()
         return text if changed else ""
 
@@ -3440,17 +3408,32 @@ class ZhutianPlugin(Star):
         Caller must hold ``_era_tick_lock``. Each subsystem persists its own
         processed-year watermark, making retries after an era save safe.
         """
-        event_text = await self._call_realm_event_era_tick(
-            int(world_year), float(now), notify=True, scheduled=scheduled)
+        event_text = ""
+        try:
+            event_text = await self._call_realm_event_era_tick(
+                int(world_year), float(now), notify=True, scheduled=scheduled)
+        except Exception as exc:
+            logger.warning(f"[zhutian] 位面事件世界年 {world_year} 处理失败：{exc}")
         tianjiao_text = ""
         if getattr(self, "_tianjiao_battle_lock", None) is not None:
+            try:
                 tianjiao_text = await self._tianjiao_growth_tick(
                     int(world_year), float(now), scheduled=scheduled)
-        await self._xg_world(
-            world_year=int(world_year), notify=False, scheduled=scheduled)
+            except Exception as exc:
+                logger.warning(f"[zhutian] 天骄世界年 {world_year} 处理失败：{exc}")
+        xiangu_text = ""
+        try:
+            _, _, xiangu_text = await self._xg_world(
+                world_year=int(world_year), notify=False, scheduled=scheduled)
+        except Exception as exc:
+            logger.warning(f"[zhutian] 仙古世界年 {world_year} 处理失败：{exc}")
         if not scheduled:
-            await self._flush_xiangu_lifecycle_notice()
-        return "\n\n".join(text for text in (event_text, tianjiao_text) if text)
+            try:
+                await self._flush_xiangu_lifecycle_notice()
+            except Exception as exc:
+                logger.warning(f"[zhutian] 仙古生命周期通知发送失败：{exc}")
+        return "\n\n".join(text for text in (
+            event_text, tianjiao_text, xiangu_text) if text)
 
     async def _tianjiao_growth_tick(self, world_year: int, now: float,
                                     *, scheduled: bool = False) -> str:
@@ -3568,7 +3551,7 @@ class ZhutianPlugin(Star):
             if bloodline_notices:
                 blocks.append("\n".join(["【天骄血脉·本源蜕变】", *bloodline_notices]))
             message = "\n\n".join(blocks)
-            if message:
+            if message and not scheduled:
                 self._tj_queue_notice(
                     world, f"growth:{year}", message,
                     created_at=now, quiet_policy="scheduled" if scheduled else "manual")
@@ -3578,7 +3561,8 @@ class ZhutianPlugin(Star):
 
         if not message:
             return ""
-        await self._flush_pending_tianjiao_notices()
+        if not scheduled:
+            await self._flush_pending_tianjiao_notices()
         return message
 
     async def _realm_event_candidate_context(self, world_year: int,
@@ -11720,6 +11704,9 @@ class ZhutianPlugin(Star):
     async def handle_fashan_guard(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
+        if "永恒未知之地" in await self._dead_planes():
+            yield event.plain_result("【永恒未知之地】已经毁灭，修复位面后才能重新镇守。")
+            return
         now = time.time()
         async for r in self._fashan_run(event, lambda d: fashan.start_guard(d, now, "fashan")):
             yield r
@@ -11727,6 +11714,9 @@ class ZhutianPlugin(Star):
     @filter.command(CMD_GUARD)
     async def handle_guard(self, event: AstrMessageEvent):
         if not self._allowed(event):
+            return
+        if "永恒未知之地" in await self._dead_planes():
+            yield event.plain_result("【永恒未知之地】已经毁灭，修复位面后才能重新镇守。")
             return
         now = time.time()
         async for r in self._fashan_run(event, lambda d: fashan.start_guard(d, now, "self")):
@@ -11737,7 +11727,7 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         now = time.time()
-        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now)):
+        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now, "fashan")):
             yield r
 
     @filter.command(CMD_GUARD_STOP)
@@ -11745,18 +11735,36 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         now = time.time()
-        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now)):
+        async for r in self._fashan_run(event, lambda d: fashan.stop_guard(d, now, "body")):
             yield r
 
     @filter.command(CMD_GUARD_STATUS, alias={CMD_GUARD_STATUS_ALIAS})
     async def handle_guard_status(self, event: AstrMessageEvent):
         if not self._allowed(event):
             return
+        await self._dimension_guard_tick()
         doc, err = await self._fashan_player(event)
         if err:
             yield event.plain_result(err)
             return
-        msg = fashan.guard_text(doc, time.time())
+        cal = calamity.ensure(await self.db.get_calamity())
+        state = dg_mod.ensure_state(cal.get("dimension_guard"))
+        guardians, emperor_appeared = await self._dimension_guard_players(time.time())
+        guardian_text = "、".join(row["name"] for row in guardians) or "无"
+        next_at = float(state.get("next_assault_at", 0) or 0)
+        next_text = (datetime.fromtimestamp(next_at, timezone(timedelta(hours=8)))
+                     .strftime("%Y-%m-%d %H:%M") if next_at else "尚未排定")
+        msg = "\n".join((
+            "【维度镇守·永恒未知之地】",
+            f"仙帝纪元：{'已开启' if emperor_appeared else '尚未开启，高维灾厄沉寂'}",
+            f"当前镇守仙帝：{guardian_text}",
+            ("仙帝真身与法身可分别镇守；结束后须手动重新开始。"),
+            f"成功击退维度灾厄：每名镇守玩家获得 {dg_mod.ETERNAL_GUARD_ERA_REWARD} 点纪元积累，厄土大恐怖轮次不发奖励。",
+            f"下一轮来袭：{next_text}",
+            f"来袭 {int(state.get('assault_count', 0) or 0)} 次｜击退 {int(state.get('defense_count', 0) or 0)} 次｜失守 {int(state.get('calamity_count', 0) or 0)} 次",
+            f"{CMD_GUARD} / {CMD_GUARD_STOP}",
+            f"{CMD_FASHAN_GUARD} / {CMD_FASHAN_GUARD_STOP}",
+        ))
         await self.db.save_player(doc.model_dump())
         yield event.plain_result(msg)
 
@@ -24432,26 +24440,23 @@ class ZhutianPlugin(Star):
                     continue
                 try:
                     doc = PlayerDoc(**raw)
-                    if authority_mod.authority_21(doc) < 21:
+                    if not fashan.immortal_authority(doc):
                         continue
                     emperor_appeared = True
                     guard = doc.ext.get("guard") if isinstance(doc.ext, Mapping) else None
-                    if not isinstance(guard, Mapping) or guard.get("ended"):
-                        continue
-                    actor = str(guard.get("actor") or "self")
-                    if actor == "fashan":
-                        fs = fashan.state_of(doc)
-                        guarding = bool(fs.get("owned")) and str(
-                            fs.get("plane") or "") == "永恒未知之地"
-                    else:
-                        guarding = plane.current(plane.state_of(doc)) == "永恒未知之地"
-                    if not guarding:
-                        continue
-                    label = "法身" if actor == "fashan" else "真身"
-                    guardians.append({
-                        "id": uid,
-                        "name": f"{doc.name or uid}（{label}）",
-                    })
+                    old_schema = isinstance(guard, Mapping) and "actors" not in guard
+                    for actor in ("body", "fashan"):
+                        if not fashan.is_guarding(doc, actor):
+                            continue
+                        label = "法身" if actor == "fashan" else "真身"
+                        guardians.append({
+                            "id": uid,
+                            "actor": actor,
+                            "name": f"{doc.name or uid}（{label}）",
+                        })
+                    if old_schema:
+                        async with self.db.transaction(immediate=True):
+                            await self.db.save_player(doc.model_dump())
                 except Exception as exc:
                     logger.debug(f"[zhutian] 跳过永恒镇守者 {uid}: {exc}")
         return guardians, emperor_appeared
@@ -24541,7 +24546,7 @@ class ZhutianPlugin(Star):
                 if reward_row is None:
                     reward_row = {"due_at": due_at, "player_ids": []}
                     pending_rows.append(reward_row)
-                reward_row["player_ids"] = [str(row["id"]) for row in guardians]
+                reward_row["player_ids"] = sorted({str(row["id"]) for row in guardians})
                 state["pending_guard_rewards"] = pending_rows
                 state["pending_guard_reward"] = pending_rows[0] if pending_rows else None
             if event and event.get("type") in {
@@ -24857,6 +24862,7 @@ class ZhutianPlugin(Star):
         import random as _random
         raw = self._msg_of(event).strip()
         now = time.time()
+        closed = False
         async with self._rift_lock:
             g = await self.db.get_rift()
             if raw.startswith("#开启裂界"):
@@ -24867,6 +24873,7 @@ class ZhutianPlugin(Star):
             else:
                 name = "" if raw.startswith("#关闭所有裂界") else raw[len("#关闭裂界"):].strip()
                 g, ok, msg = rift.admin_close(g, now, name)
+                closed = bool(ok)
             if ok:
                 active_ids = {str(item.get("id") or "")
                               for item in rift.active_rifts(g, now)}
@@ -24876,6 +24883,11 @@ class ZhutianPlugin(Star):
                 ]
                 await self.db.save_rift(g)
                 await self._adm_note(event, msg)
+        if closed:
+            # An administrator close is an immediate world transition. Do not
+            # leave players in an active expedition until the 60-second loop
+            # happens to run; settle every affected player now.
+            await self._rift_settle_expired_players(now)
         yield event.plain_result(msg)
 
     @filter.command(CMD_RIFT, "裂界副本", alias={"#裂界探索"})
@@ -26152,6 +26164,7 @@ class ZhutianPlugin(Star):
         if scheduled and self._night_quiet(now):
             return
         changed = False
+        scheduled_notices: list[str] = []
         async with self._tianjiao_battle_lock:
             world = await self._tj_world()
             for row in self._tianjiao_rows():
@@ -26184,14 +26197,18 @@ class ZhutianPlugin(Star):
                     "旧世因果俱消，新敌四起，诸天修士当心，天骄已归来！",
                     "「纵死一次，大道不灭」",
                 ))
-                self._tj_queue_notice(
-                    world, f"reincarnation:{name}:{int(revive_at)}", notice,
-                    created_at=now,
-                    quiet_policy="scheduled" if scheduled else "manual")
+                if scheduled:
+                    scheduled_notices.append(notice)
+                else:
+                    self._tj_queue_notice(
+                        world, f"reincarnation:{name}:{int(revive_at)}", notice,
+                        created_at=now, quiet_policy="manual")
                 changed = True
             if changed:
                 async with self.db.transaction():
                     await self.db.save_tianjiao(world)
+        for notice in scheduled_notices:
+            await self._push_to_subscribers("game", notice)
 
     async def _tj_clear_all_hatred(self, names: set[str]) -> int:
         changed = []
@@ -39741,6 +39758,7 @@ class ZhutianPlugin(Star):
             pass
 
         message = "角色存档不存在，请重新踏入仙途。"
+        breakthrough_succeeded = False
         missing_player = False
         inventory_changed = False
         era_state = await self._era_state()
@@ -39757,6 +39775,7 @@ class ZhutianPlugin(Star):
                     ok, message, delta, updated = mijing_mod.breakthrough(
                         current, inventory, era_cost_factor=cost_factor, now=time.time())
                     if ok:
+                        breakthrough_succeeded = True
                         for name, quantity in delta.items():
                             if quantity < 0 and not await self.db.remove_item(
                                     current.uid, name, -int(quantity)):
@@ -39774,6 +39793,24 @@ class ZhutianPlugin(Star):
         if inventory_changed:
             yield event.plain_result("纳戒物品数量刚刚发生变化，本次冲关已回滚，请重新发送。")
             return
+        if breakthrough_succeeded:
+            message += ("\n\n接下来可以继续探索秘境：发送 #降临秘境 查看可进入地点，"
+                        "发送 #沉迷秘境 查看限时历练，发送 #秘境 查看秘境类别。")
+            uid = str(event.get_sender_id() or "")
+            buttons = [
+                _uk_btn("page.cmd", "降临秘境", a1=CMD_ENTER, uid=uid),
+                _uk_btn("page.cmd", "沉迷秘境", a1=CMD_ADDICT, uid=uid),
+                _uk_btn("page.cmd", "秘境图鉴", a1=CMD_SECRET, uid=uid),
+            ]
+            row = _uk_row(
+                buttons,
+                fallback=f"{CMD_ENTER} / {CMD_ADDICT} / {CMD_SECRET}",
+            )
+            if row is not None:
+                result = self._kb(event, message, row)
+                if result is not None:
+                    yield result
+                    return
         yield event.plain_result(message)
 
     @_serialized_player_command
@@ -47695,25 +47732,28 @@ class ZhutianPlugin(Star):
                 lc = xgm_mod.lifecycle_of(world)
                 tr = xgm_mod.advance_lifecycle(lc, year, random.Random(f"xiangu:lifecycle:{year}"))
                 if tr:
-                    note = {
-                        "preparing": (
+                    if tr == "preparing":
+                        note = (
                             "【仙古秘境·花蕾现世】\n"
                             "九天十地上空，仙古花蕾自混沌雾霭中显化，古老道音隐约传来。\n"
                             "门户尚未开启，预计约一千年后绽放；请诸位道友提前整备。"
-                        ),
-                        "opened": (
+                        )
+                    elif tr == "opened":
+                        note = (
                             "【仙古秘境·门户开启】\n"
                             "三千道州气运汇聚，花蕾绽放，仙虹照亮九天十地。\n"
                             "仙古境界在第 5 境铭文至第 7 境尊者之间、且身处九天十地的道友，"
                             f"可发送「{CMD_XGM_ENTER}」入境探索。"
-                        ),
-                        "closed": (
+                        )
+                    elif tr == "closed":
+                        note = (
                             "【仙古秘境·门户关闭】\n"
                             "万年一期，花蕾凋零，新的入口已关闭。\n"
-                            f"仍在秘境中的道友，请尽快使用「{CMD_XGM_FORCE_LEAVE}」离开；"
+                            f"仍在秘境中的道友，请尽快使用「{CMD_XGM_EMERGENCY}」撤离；"
                             f"发送「{CMD_XGM_STATUS}」查看个人状态。"
-                        ),
-                    }.get(tr, "")
+                        )
+                    else:
+                        note = ""
                     notice_id = {
                         "preparing": f"preparing:{int(lc.get('prep_end_year', 0) or 0)}",
                         "opened": f"opened:{lc.get('session') or year}",
@@ -47721,11 +47761,12 @@ class ZhutianPlugin(Star):
                     }.get(tr, f"{tr}:{year}")
                     lc["last_transition"] = tr
                     lc["last_transition_id"] = notice_id
-                    world["lifecycle_notice"] = {
-                        "id": notice_id, "stage": tr, "text": note,
-                        "created_at": time.time(),
-                        "quiet_policy": "scheduled" if scheduled else "manual",
-                    }
+                    if not scheduled:
+                        world["lifecycle_notice"] = {
+                            "id": notice_id, "stage": tr, "text": note,
+                            "created_at": time.time(),
+                            "quiet_policy": "manual",
+                        }
                     # 审计 #12：轮次闭合后清理该轮一次性认领（机缘格/NPC 死亡）
                     if tr == "closed" and world.get("lifecycle", {}).get("open_year"):
                         xgm_mod.prune_round_claims(world, f"xiangu-{world['lifecycle']['open_year']}")

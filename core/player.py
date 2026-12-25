@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 DEFAULT_REALM_TABLE = "Level/练气境界"
+DEFAULT_OPENING_POTENTIAL = 300
 
 
 class PlayerDoc(BaseModel):
@@ -124,6 +125,8 @@ def create_player(
         "base_attack": entry.get("基础攻击", 0),
         "base_defense": entry.get("基础防御", 0),
         "base_hp": entry.get("基础血量", 0),
+        # Source UserStart.js initializes DEFAULT_OPENING_POTENTIAL (300).
+        "potential": DEFAULT_OPENING_POTENTIAL,
         # New saves carry the source default explicitly; old imported/test
         # documents without this field retain their pre-heart behavior until
         # the shared dao-heart system initializes them.
