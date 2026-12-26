@@ -6728,14 +6728,18 @@ class ZhutianPlugin(Star):
         if not self._allowed(event):
             return
         markup = float(self._val("SHOP_BUY_MARKUP", 1.2))
-        page_items, pages, cur = items.shop_page(self.shop_stock, int(page or 1), 45, markup)
+        page_items, pages, cur = items.shop_page(self.shop_stock, int(page or 1), 48, markup)
         if self.render_on and page_items:
             shop_data = {
                 "title": "坊市", "sub": "商品列表", "footer": "诸天修仙",
                 "cur": cur, "pages": pages,
                 "rows": [{"name": e["name"], "cls": e.get("class", "?"),
                           "typ": e.get("type", "") or "—",
-                          "price": items.item_buy_price(e, markup)} for e in page_items],
+                          "price": items.item_buy_price(e, markup),
+                          "status_label": (f"每周限购 {int(e.get('每周限购', 0) or 0)} 颗"
+                                           if int(e.get("每周限购", 0) or 0) > 0 else ""),
+                          "description": str(e.get("desc") or "")}
+                         for e in page_items],
             }
             png = await render.render_panel("shop", shop_data, self.panel_dir)
             if png:
@@ -6746,6 +6750,8 @@ class ZhutianPlugin(Star):
             lines.append(
                 f"· {e['name']}（{e.get('class', '?')}｜{e.get('type', '')}）"
                 f" {items.item_buy_price(e, markup)} 灵石"
+                + (f"｜每周限购 {int(e.get('每周限购', 0) or 0)} 颗"
+                   if int(e.get("每周限购", 0) or 0) > 0 else "")
             )
         lines.append(f"购买：#购买 {page_items[0]['name']} 1")
         async for _r in self._smart(event, "\n".join(lines)):
@@ -6795,7 +6801,7 @@ class ZhutianPlugin(Star):
         markup = float(self._val("SHOP_BUY_MARKUP", 1.2))
 
         if mode == "buy":
-            ok, msg, d, gain = items.buy(doc, item, qty, markup)
+            ok, msg, d, gain = items.buy(doc, item, qty, markup, time.time())
             if not ok:
                 yield event.plain_result(msg)
                 return

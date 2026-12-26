@@ -7,6 +7,7 @@ import math
 import random
 import time
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import Any
 
 # W7-1：原版「道心果按品阶加道心、上限 500、按需服用不浪费」；数据表已有 6 种道心果。
@@ -170,6 +171,27 @@ SELL_PRICE_OVERRIDES = {
     "梦蝶仙酿": 440_000_000,
 }
 MAX_SQLITE_STONES = 2**63 - 1
+WEEKLY_PURCHASE_LIMITS: dict[str, int] = {"潜力丹": 10}
+
+
+def shop_week_key(ts: float) -> str:
+    """自然周键：北京时间周一日期。"""
+    local = datetime(1970, 1, 1, 8) + timedelta(seconds=float(ts))
+    return (local.date() - timedelta(days=local.weekday())).isoformat()
+
+
+def shop_weekly_used(doc: Any, item_name: str, now: float) -> int:
+    ext = getattr(doc, "ext", {}) or {}
+    state = ext.get("shop_weekly_purchases") if isinstance(ext, Mapping) else None
+    state = state if isinstance(state, Mapping) else {}
+    product = state.get(str(item_name))
+    product = product if isinstance(product, Mapping) else {}
+    if str(product.get("week") or "") != shop_week_key(now):
+        return 0
+    try:
+        return max(0, int(product.get("count", 0) or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def sell_price_of(item: dict[str, Any] | None) -> int:
@@ -185,6 +207,12 @@ def sell_price_of(item: dict[str, Any] | None) -> int:
 
 
 def item_buy_price(item: dict[str, Any], markup: float) -> int:
+    fixed = item.get("坊市售价")
+    if fixed is not None:
+        try:
+            return max(0, int(fixed))
+        except (TypeError, ValueError, OverflowError):
+            return 0
     return max(0, math.ceil(float(item.get("出售价", 0)) * markup))
 
 
@@ -202,7 +230,7 @@ def shop_page(
 
 
 def buy(
-    doc, item: dict[str, Any], qty: int, markup: float
+    doc, item: dict[str, Any], qty: int, markup: float, now: float | None = None
 ) -> tuple[bool, str, Any, dict[str, int]]:
     """购买。返回 (ok, msg, doc, 背包增量)。扣款由调用方在事务内完成。"""
     if qty < 1:
@@ -210,6 +238,16 @@ def buy(
     unit = item_buy_price(item, markup)
     if unit <= 0:
         return False, f"「{item.get('name', '该物品')}」为非卖品。", doc, {}
+    name = str(item.get("name") or "未知物品")
+    limit = max(0, int(item.get(
+        "每周限购", WEEKLY_PURCHASE_LIMITS.get(name, 0)) or 0))
+    stamp = time.time() if now is None else float(now)
+    week = shop_week_key(stamp)
+    used = shop_weekly_used(doc, name, stamp) if limit else 0
+    if limit and used + qty > limit:
+        remaining = max(0, limit - used)
+        return False, (f"「{name}」每周限购 {limit} 颗，本周已购 {used} 颗，"
+                       f"本周还可购买 {remaining} 颗。"), doc, {}
     total = unit * qty
     if doc.stones < total:
         return False, (
@@ -218,8 +256,16 @@ def buy(
         ), doc, {}
     d = doc.model_copy(deep=True)
     d.stones -= total
+    tail = ""
+    if limit:
+        weekly = d.ext.get("shop_weekly_purchases")
+        if not isinstance(weekly, dict):
+            weekly = {}
+            d.ext["shop_weekly_purchases"] = weekly
+        weekly[name] = {"week": week, "count": used + qty}
+        tail = f"｜本周限购剩余 {max(0, limit - used - qty)}/{limit}"
     return True, (
-        f"购得「{item['name']}」×{qty}，花费 {total} 灵石，剩余 {d.stones}。"
+        f"购得「{name}」×{qty}，花费 {total} 灵石，剩余 {d.stones}{tail}。"
     ), d, {item["name"]: qty}
 
 
