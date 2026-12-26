@@ -134,7 +134,7 @@ class PlayerFeedbackRouteTests(unittest.TestCase):
         shop_keywords = {item.arg: ast.unparse(item.value) for item in shop.keywords}
         self.assertIn("#坊市", shop_keywords["alias"])
         shop_source = ast.get_source_segment(MAIN_SOURCE, _method("handle_shop"))
-        self.assertIn("self.shop_stock, int(page or 1), 45", shop_source)
+        self.assertIn("self.shop_stock, int(page or 1), 48", shop_source)
 
         aliases = next(
             node.value for node in MAIN_TREE.body
