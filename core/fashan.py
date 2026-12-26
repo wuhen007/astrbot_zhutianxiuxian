@@ -32,6 +32,7 @@ MAX_COUNT = 12               # 沉迷次数上限（原版 1-12）
 MINUTES_PER_COUNT = 3
 ROUNDS_PER_COUNT = 3
 HP_COST_PER_ROUND = 0.02     # 每层消耗法身最大血量的比例
+ETERNAL_GUARD_PLANE = "永恒未知之地"
 
 
 def state_of(doc: Any) -> dict:
@@ -929,9 +930,10 @@ def status_text(doc: Any, now: float) -> str:
                 f"条件：人体秘境第 20 境 / 仙古第 18 境 / 花粉等效准仙帝、"
                 f"修为 {_format_game_number(CREATE_EXP)}、血气 {_format_game_number(CREATE_XUEQI)}\n"
                 f"指令：#凝聚无上法身")
-    guard = doc.ext.get("guard")
-    guard_active = isinstance(guard, dict) and not guard.get("ended")
-    guarding_fashan = guard_active and str(guard.get("actor") or "") == "fashan"
+    guard = _guard_state(doc)
+    actor_states = guard.get("actors") if isinstance(guard.get("actors"), Mapping) else {}
+    guarding_fashan = (isinstance(actor_states.get("fashan"), Mapping)
+                       and not actor_states["fashan"].get("ended"))
     shown_state = "镇守中" if guarding_fashan else st["state"]
     lines = ["--- 无上法身 ---",
              f"驻位面：{st['plane']}｜状态：{shown_state}",
@@ -942,10 +944,11 @@ def status_text(doc: Any, now: float) -> str:
         left = remaining(st, now)
         lines.append(f"行动：{act['kind']} {act['plane']} ×{act['count']}（{act['rounds']} 层）"
                      f"｜剩余 {int(left // 60)} 分 {int(left % 60)} 秒")
-    guard_tick(doc, now)
-    g = guard
-    if g and not g.get("ended"):
-        lines.append(f"永恒镇守：进行中（{g.get('actor')}）｜累计纪元 +{int(g.get('total', 0))}")
+    active_guards = ["法身" if actor == "fashan" else "真身"
+                     for actor, record in actor_states.items()
+                     if isinstance(record, Mapping) and not record.get("ended")]
+    if active_guards:
+        lines.append(f"永恒镇守：{'、'.join(active_guards)}镇守中")
     lines.append("指令：#法身穿梭 位面｜#法身探索 位面｜#法身沉迷 位面*次数｜#法身沉迷收获｜#法身疗伤")
     lines.append("分支：#法身遨游时间长河｜#法身探索界海 地点｜#法身探索圣墟 位面｜#法身镇守永恒未知之地")
     return "\n".join(lines)
@@ -1588,27 +1591,49 @@ def settle(doc: Any, now: float, rng: random.Random, *,
     return ok, message
 
 
+def _guard_state(doc: Any) -> dict:
+    """Normalize per-body/per-Fashan guard state and migrate the old single slot."""
+    raw = doc.ext.get("guard")
+    state = dict(raw) if isinstance(raw, Mapping) else {}
+    actors = state.get("actors")
+    if not isinstance(actors, Mapping):
+        actors = {}
+        if state and not state.get("ended"):
+            actor = str(state.get("actor") or "self")
+            if actor == "self":
+                actor = "body"
+            actors[actor] = {
+                "start": float(state.get("start", 0) or 0),
+                "ended": False,
+                "total": int(state.get("total", 0) or 0),
+            }
+            # Earlier plugin versions accepted a guard command without checking
+            # location. Preserve that already-confirmed commitment by repairing
+            # the location implied by the saved actor, matching its success reply.
+            if actor == "fashan":
+                fashan_state = doc.ext.get("fashan")
+                if isinstance(fashan_state, dict) and fashan_state.get("owned"):
+                    fashan_state["plane"] = ETERNAL_GUARD_PLANE
+            else:
+                plane_state = plane.state_of(doc)
+                plane_state["current"] = ETERNAL_GUARD_PLANE
+    state["actors"] = dict(actors)
+    doc.ext["guard"] = state
+    return state
+
+
 def guard_tick(doc: Any, now: float) -> int:
-    """镇守懒结算：每满 1 小时补发 10 纪元（无 cron，发指令时补算）。"""
-    g = doc.ext.get("guard")
-    if not isinstance(g, dict) or g.get("ended"):
-        return 0
-    last = float(g.get("last", now) or now)
-    hours = int((float(now) - last) // 3600)
-    if hours <= 0:
-        return 0
-    g["last"] = last + hours * 3600
-    gained = add_era(doc, hours * GUARD_ERA_PER_HOUR)
-    g["total"] = int(g.get("total", 0) or 0) + gained
-    return gained
+    """Retained compatibility hook; source grants only on a defended calamity."""
+    return 0
 
 
 def start_guard(doc: Any, now: float, actor: str = "fashan") -> tuple[bool, str]:
-    """#法身镇守 / #镇守永恒未知之地：双 actor 归一，只记一份。"""
-    guard_tick(doc, now)
-    g = doc.ext.get("guard")
-    if isinstance(g, dict) and not g.get("ended"):
-        return False, "已在镇守中（双身不重复领取，#永恒镇守状态 查看）。"
+    """Start one independent source-compatible body or Fashan guard action."""
+    actor = "fashan" if actor == "fashan" else "body"
+    g = _guard_state(doc)
+    actor_state = g["actors"].get(actor)
+    if isinstance(actor_state, Mapping) and not actor_state.get("ended"):
+        return False, "此身已在镇守中（#永恒镇守状态 查看）。"
     from .extra_cultivation import realm_authority_level
     if realm_authority_level(doc) < 21:
         return False, f"镇守需仙帝路线权柄 ≥21，当前 {realm_authority_level(doc)}。"
@@ -1618,26 +1643,70 @@ def start_guard(doc: Any, now: float, actor: str = "fashan") -> tuple[bool, str]
             return False, "尚未凝聚法身。"
         if st["state"] == "行动中":
             return False, "法身正在行动中，先结算再镇守。"
-    doc.ext["guard"] = {"actor": actor, "start": float(now), "last": float(now),
-                        "ended": False, "total": 0}
-    return True, f"开始镇守永恒未知之地（{actor}），每满 1 小时 +{GUARD_ERA_PER_HOUR} 纪元积累（上限 {ERA_CAP}）。"
+        if float(st.get("recover_until", 0) or 0) > float(now):
+            return False, "法身正在恢复，请待恢复后镇守。"
+        if str(st.get("plane") or "") != ETERNAL_GUARD_PLANE:
+            return False, (f"请先发送 #法身穿梭 {ETERNAL_GUARD_PLANE}，"
+                           "让法身抵达镇守位面后再开始镇守。")
+    else:
+        if doc.state != "空闲":
+            return False, f"真身正在「{doc.state}」中，请先结束当前行动再开始镇守。"
+        if plane.current(plane.state_of(doc)) != ETERNAL_GUARD_PLANE:
+            return False, f"请先发送 #穿梭 {ETERNAL_GUARD_PLANE}，让真身抵达镇守位面后再开始镇守。"
+    g["actors"][actor] = {"start": float(now), "ended": False, "total": 0}
+    if actor == "fashan":
+        st["state"] = "行动中"
+    else:
+        doc.state = "镇守永恒未知之地"
+        doc.state_start = float(now)
+    label = "法身" if actor == "fashan" else "真身"
+    return True, (f"【永恒镇守】{label}已接管防线；每次成功抵御维度灾厄获得"
+                  f"{GUARD_ERA_PER_HOUR} 点纪元积累（受当前上限约束，同一玩家每轮一次）。")
 
 
-def stop_guard(doc: Any, now: float) -> tuple[bool, str]:
-    gained = guard_tick(doc, now)
-    g = doc.ext.get("guard")
-    if not isinstance(g, dict) or g.get("ended"):
-        return False, "当前没有进行中的镇守。"
-    g["ended"] = True       # 原版：结束后暂停自动接管，须手动重发
-    return True, (f"结束镇守，本次补发纪元 +{gained}（累计 +{int(g.get('total', 0))}）。"
-                  f"结束后不再自动接管，需重新发送镇守指令。")
+def is_guarding(doc: Any, actor: str | None = None) -> bool:
+    """Whether an eligible body/Fashan is actively guarding its source location."""
+    state = _guard_state(doc)
+    actors = (actor,) if actor else ("body", "fashan")
+    for current_actor in actors:
+        record = state["actors"].get(current_actor)
+        if not isinstance(record, Mapping) or record.get("ended"):
+            continue
+        if current_actor == "fashan":
+            fashan_state = doc.ext.get("fashan")
+            if (isinstance(fashan_state, Mapping) and fashan_state.get("owned")
+                    and str(fashan_state.get("plane") or "") == ETERNAL_GUARD_PLANE):
+                return True
+        elif plane.current(plane.state_of(doc)) == ETERNAL_GUARD_PLANE:
+            return True
+    return False
+
+
+def stop_guard(doc: Any, now: float, actor: str = "body") -> tuple[bool, str]:
+    actor = "fashan" if actor == "fashan" else "body"
+    state = _guard_state(doc)
+    record = state["actors"].get(actor)
+    if not isinstance(record, dict) or record.get("ended"):
+        label = "法身" if actor == "fashan" else "真身"
+        return False, f"当前{label}没有进行中的镇守。"
+    record["ended"] = True
+    if actor == "fashan":
+        fashan_state = state_of(doc)
+        if fashan_state.get("state") == "行动中":
+            fashan_state["state"] = "空闲"
+    elif doc.state == "镇守永恒未知之地":
+        doc.state = "空闲"
+        doc.state_start = 0.0
+    label = "法身" if actor == "fashan" else "真身"
+    return True, f"【结束镇守】{label}已退出永恒镇守，位置保持不变，巡查不会自动重新接管。"
 
 
 def guard_text(doc: Any, now: float) -> str:
-    guard_tick(doc, now)
-    g = doc.ext.get("guard")
-    if not isinstance(g, dict) or g.get("ended"):
-        return f"--- 永恒镇守 ---\n当前未镇守｜纪元积累 {era_of(doc)}/{ERA_CAP}"
-    return (f"--- 永恒镇守 ---\n状态：进行中（{g.get('actor')}）"
-            f"｜累计纪元 +{int(g.get('total', 0))}｜纪元积累 {era_of(doc)}/{ERA_CAP}\n"
-            f"每小时 +{GUARD_ERA_PER_HOUR}，上限 {ERA_CAP}；#结束法身镇守永恒未知之地 可结束")
+    state = _guard_state(doc)
+    active = ["法身" if actor == "fashan" else "真身"
+              for actor, record in state["actors"].items()
+              if isinstance(record, Mapping) and not record.get("ended")]
+    guarding = "、".join(active) if active else "无"
+    return (f"--- 永恒镇守 ---\n当前镇守：{guarding}\n"
+            f"纪元积累：{era_of(doc)}（击退维度灾厄时每轮 +{GUARD_ERA_PER_HOUR}，受当前上限约束）\n"
+            "镇守仅在成功击退维度灾厄时发放奖励，厄土大恐怖轮次不发奖励。")

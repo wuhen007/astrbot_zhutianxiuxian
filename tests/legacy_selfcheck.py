@@ -1719,7 +1719,7 @@ async def main():
     ok, msg = rift_mod.join(g, rd, t0, has_pass=False)
     assert ok and "首次免费" in msg, msg
     ok, msg = rift_mod.join(g, rd, t0, has_pass=True)
-    assert not ok and "未结算" in msg, msg
+    assert not ok and "已有一场裂界探索正在进行" in msg, msg
     first_expedition = dict(rd.ext["rift"])
     first_expedition.update({"status": "cleared", "settled": True})
     g["rifts"][0]["expeditions"][rd.uid] = first_expedition
@@ -3366,7 +3366,7 @@ async def main():
     print("render ok")
 
     # 18. W6-1 补齐玩法：幸运/一键、赐福抽奖、灵市社交、独立法身
-    from core import blessing as bl, cultivate as cv, fashan as fs, market as mk
+    from core import blessing as bl, cultivate as cv, fashan as fs, market as mk, plane
 
     lv6 = store.table("Level/练气境界")
     blv6 = store.table("Level/炼体境界")
@@ -3468,10 +3468,12 @@ async def main():
     assert not ok_jiehai and "静态档案尚未接入" in msg_jiehai
     assert fb.stones == stones_before_jiehai
     assert not fs.begin_shengxu(fb, "小阴间", 1, n6)[0]  # 需花粉路线与指定位面
+    fs.state_of(fb)["plane"] = "永恒未知之地"
+    plane.state_of(fb)["current"] = "永恒未知之地"
     assert fs.start_guard(fb, n6, "fashan")[0]
-    assert fs.guard_tick(fb, n6 + 7200) == 20
-    assert fs.stop_guard(fb, n6 + 7200)[0]
-    assert fs.start_guard(fb, n6 + 7200, "self")[0]          # 结束后可手动重开
+    assert fs.guard_tick(fb, n6 + 7200) == 0  # 只在击退维度灾厄时获得纪元积累
+    assert fs.stop_guard(fb, n6 + 7200, "fashan")[0]
+    assert fs.start_guard(fb, n6 + 7200, "self")[0]          # 真身与法身可独立镇守
     print("fashan branches & guard ok")
 
     # 20. W6-3 帮助/图鉴/境界/天骄/副本 补缺

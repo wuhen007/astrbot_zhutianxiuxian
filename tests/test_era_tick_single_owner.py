@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core import era as era_mod
+from core import era as era_mod, era_schedule
 from plugin_test_support import load_plugin_entrypoint
 
 
@@ -44,13 +44,17 @@ class EraTickSingleOwnerTests(unittest.IsolatedAsyncioTestCase):
         calls = 0
         loaded_main = plugin._main_module
 
-        async def fake_sleep(_seconds):
+        async def fake_boundary():
             nonlocal calls
             calls += 1
             if calls > iterations:
                 raise asyncio.CancelledError()
+            span, _years = plugin._era_tick_args()
+            plugin._now = era_schedule.next_wakeup(plugin._now, int(span)) + 30
 
-        with patch.object(loaded_main.asyncio, "sleep", fake_sleep):
+        plugin._wait_for_era_boundary = fake_boundary
+        with \
+                patch.object(loaded_main.time, "time", side_effect=lambda: plugin._now):
             await plugin._era_push_loop()
 
     async def test_era_state_read_does_not_consume_or_persist_tick(self):
@@ -76,40 +80,39 @@ class EraTickSingleOwnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.era_state["years_total"], 0)
         self.assertEqual(db.era_saves, [])
 
-    async def test_background_loop_is_the_single_tick_consumer_and_persists_notice(self):
+    async def test_wall_clock_loop_claims_and_sends_one_notice_for_current_slot(self):
         loaded_main = plugin_module()
         now = time.time()
-        state = era_mod.default_state(now)
-        state["last_tick_slot"] -= 1
-        state["last_tick"] -= 7200
+        state = era_schedule.initialize(era_mod.default_state(now), now, 7200)
         state["push_state"] = {
             "era_key": era_mod.era_key(state), "pushed_years": 0, "pending": []}
         db = EraTickDatabase(state, {"realm_event": {"last_processed_world_year": -1}})
         plugin = object.__new__(loaded_main.ZhutianPlugin)
         plugin._main_module = loaded_main
+        plugin._now = now
         plugin.db = db
         plugin._era_tick_lock = asyncio.Lock()
         plugin._night_quiet = lambda _now: False
+        plugin._night_quiet_settings = lambda: (False, 0, 8, 8)
         plugin._era_tick_args = lambda: (7200.0, 1000)
         plugin._val = lambda _key, default: default
         effects = []
-        broadcasts = []
+        attempts = []
 
         async def realm_effect(year, _now, notify=True):
-            effects.append(("realm", year, notify, db.era_state["years_total"]))
+            effects.append(("realm", year, notify))
             cal = await db.get_calamity()
             cal.setdefault("realm_event", {})["last_processed_world_year"] = year
             await db.save_calamity(cal)
             return ""
 
         async def xiangu_effect(**kwargs):
-            effects.append(("xiangu", kwargs["world_year"], kwargs["notify"],
-                            db.era_state["years_total"]))
+            effects.append(("xiangu", kwargs["world_year"], kwargs["scheduled"]))
             return {}, {}, ""
 
         async def broadcast(text):
-            broadcasts.append(text)
-            return len(broadcasts) > 1
+            attempts.append(text)
+            return True
 
         async def empty(*_args, **_kwargs):
             return []
@@ -120,68 +123,61 @@ class EraTickSingleOwnerTests(unittest.IsolatedAsyncioTestCase):
         plugin._bz_tick_and_notify = empty
         plugin._flush_xiangu_lifecycle_notice = empty
         plugin._era_broadcast = broadcast
+        plugin._push_to_subscribers = empty
         plugin._dark_world_tick = empty
         plugin._forbidden_event_tick = empty
 
-        await self._run_loop(plugin, iterations=2)
+        await self._run_loop(plugin, iterations=1)
 
         self.assertEqual(db.era_state["years_total"], 1000)
-        self.assertEqual([row[0] for row in effects], ["realm", "xiangu", "xiangu"])
-        self.assertEqual([row[1] for row in effects], [1000, 1000, 1000])
-        self.assertTrue(all(row[2] in (True, False) for row in effects))
-        self.assertEqual([row[3] for row in effects], [1000, 1000, 1000])
-        self.assertEqual(len(broadcasts), 2)
-        self.assertIn("时代自动推进 1000 年", broadcasts[0])
-        self.assertEqual(broadcasts[0], broadcasts[1])
+        self.assertEqual(effects, [("realm", 1000, True), ("xiangu", 1000, True)])
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("时代自动推进 1000 年", attempts[0])
         self.assertEqual(db.era_state["push_state"]["pending"], [])
-        self.assertEqual(db.era_state["push_state"]["pushed_years"], 1000)
 
-    async def test_legacy_world_year_catchup_reconciles_events_once(self):
+    async def test_world_side_effect_failure_does_not_replay_failed_era_notice(self):
         loaded_main = plugin_module()
         now = time.time()
-        state = era_mod.default_state(now)
-        state["years_total"] = 633_000
-        event_state = {"last_world_year": 602_000,
-                       "last_processed_world_year": 602_000,
-                       "active": [], "pending_broadcasts": [], "history": [], "stats": {}}
-        db = EraTickDatabase(state, {"realm_event": event_state})
+        state = era_schedule.initialize(era_mod.default_state(now), now, 7200)
+        state["push_state"] = {
+            "era_key": era_mod.era_key(state), "pushed_years": 0, "pending": []}
+        db = EraTickDatabase(state)
         plugin = object.__new__(loaded_main.ZhutianPlugin)
         plugin._main_module = loaded_main
+        plugin._now = now
         plugin.db = db
         plugin._era_tick_lock = asyncio.Lock()
         plugin._night_quiet = lambda _now: False
+        plugin._night_quiet_settings = lambda: (False, 0, 8, 8)
         plugin._era_tick_args = lambda: (7200.0, 1000)
         plugin._val = lambda _key, default: default
-        calls = {"realm": [], "xiangu": []}
+        attempts = []
 
-        async def realm_effect(year, _now, notify=True):
-            calls["realm"].append(year)
-            state_now = await db.get_calamity()
-            state_now["realm_event"]["last_processed_world_year"] = year
-            await db.save_calamity(state_now)
-            return ""
+        async def broken_world(**_kwargs):
+            raise NameError("simulated Xiangu lifecycle failure")
 
-        async def xiangu_effect(**kwargs):
-            calls["xiangu"].append(kwargs["world_year"])
-            return {}, {}, ""
+        async def broadcast(text):
+            attempts.append(text)
+            return False
 
         async def empty(*_args, **_kwargs):
             return []
 
-        plugin._realm_event_era_tick = realm_effect
-        plugin._xg_world = xiangu_effect
+        plugin._realm_event_era_tick = empty
+        plugin._xg_world = broken_world
         plugin._flush_pending_realm_event_broadcasts = empty
         plugin._bz_tick_and_notify = empty
         plugin._flush_xiangu_lifecycle_notice = empty
-        plugin._era_broadcast = empty
+        plugin._era_broadcast = broadcast
+        plugin._push_to_subscribers = empty
         plugin._dark_world_tick = empty
         plugin._forbidden_event_tick = empty
 
-        await self._run_loop(plugin, iterations=2)
+        await self._run_loop(plugin, iterations=1)
 
-        self.assertEqual(calls["realm"], [633_000])
-        self.assertEqual(calls["xiangu"], [633_000, 633_000])
-        self.assertEqual(db.era_state["years_total"], 633_000)
+        self.assertEqual(db.era_state["years_total"], 1000)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(db.era_state["push_state"]["pending"], [])
 
 
 if __name__ == "__main__":

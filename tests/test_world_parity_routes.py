@@ -386,7 +386,7 @@ class WorldParityRouteTests(unittest.TestCase):
         end = source.index("    @filter.command(CMD_REV_BOARD", start)
         query_handler = source[start:end]
         self.assertNotIn("rev_mod.maybe_spawn(", query_handler)
-        self.assertIn("await self._realm_event_era_tick(", source)
+        self.assertIn("await self._call_realm_event_era_tick(", source)
 
     def test_story_rewards_require_met_npc_except_original_open_characters(self):
         from core import npc_story_ext, story_npc

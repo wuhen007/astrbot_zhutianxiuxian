@@ -8,8 +8,8 @@
 本移植：
 - **只用一条时间线**：`years_total`（世界总年数）。时代 index、时代内年份、纪元 epoch 全部推导，
   不存冗余副本 —— 历史上多份真相最容易漂移。
-- **懒推进**：读时按 `last_tick` 结算，不引入 cron（与灵市 tick / 镇守结算同思路）。
-  离线补算上限 `MAX_CATCHUP_TICKS`，防挂机几个月后一次跳完十几轮。
+- **状态兼容**：保留旧版 `last_tick`/`last_tick_slot` 与纯函数 tick API，供旧存档、
+  管理员手动推进和兼容测试读取；后台定时推进由 `core.era_schedule` 的北京时间壁钟调度负责。
 - **修正值取 EraStatusPlugin**：原版 `Level.js` 炼体支线把练气表整段复制过去（bodySuccessRate
   25/10/0/-10/-30 与 qi 完全一致），属笔误；炼体应当是「太古 +25 / 末法 +15」的非对称设计。
 
